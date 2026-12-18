@@ -218,7 +218,7 @@ disassembly + REA/Hopper pseudocode read-only inspection.
 | Window creation | `0xbf61c0` | Creates `UIWindow`; `createUIViewController` `0xbf618c`; `createViewForScreen:` `0xbf663c` selects `MainGLView` or `GenericGLView` via framework `newView:` `0xbf9b40` (`+getRenderingFrameworkWith:andUpdate:` `0xbf9b70`) |
 | Animation start | `0xbf55c8` | If not animating, `tbb` switch on `mUpdateMode-1` for modes 1..4 (else no-op): mode 1 → `CADisplayLink` `displayLinkWithTarget:selector:` with `@selector(drawView:)` + `setFrameInterval:` + `addToRunLoop:forMode:`; mode 2 → `NSTimer` repeating `drawView:`; mode 3 → `NSThread` `detachNewThreadSelector:@selector(cocoaThread:)` (update-thread object at self+0x28, vtable `0xeeae00`); mode 4 → `NSTimer` one-shot `drawViewEventPump:`. Sets `animating = 1` |
 | Update thread loop | `0xbf807c` | Checks engine global `0xf051cc`; calls `sub_bd93b0` (sets EAGL current context); calls `sub_bda418(engine, 0)` (dispatches `Prepare:` and normalizes bool); while engine field `arg0[0x5]` (`sub_bda368`) == 1: creates `NSAutoreleasePool`, calls engine vtable slot +0x28 = `0x276f4`, drains pool |
-| Engine tick/render slot +0x28 | `0x276f4` | Calls `0x27730` when global byte `0xecb6c4 != 0`; calls `0x27c88(engine, 0)`; calls `(**0x46bbe0())()`; calls `0x2cf224(0x3d8b8())`. `0x27730` contains `ldrex`/`strex` + `dmb` initialization work; `0x27c88` → `0xbda378` (prepare path `0xbd8494`/`0xbdb0c8`, tail `0xbdf28c`); first-frame `present` narrowed to wrapper `0xbdd754` (`[AppDelegate Present:]`, called via data pointer at `0xee62b4`); exact call site still open |
+| Engine tick/render slot +0x28 | `0x276f4` | Calls `0x27730` when global byte `0xecb6c4 != 0`; calls `0x27c88(engine, 0)`; calls `(**0x46bbe0())()`; calls `0x2cf224(0x3d8b8())`. `0x27730` contains `ldrex`/`strex` + `dmb` initialization work; `0x27c88` (frame tick: delta-time, then render/update subroutines `0x281f8`/`0x27e54`/`0x28d34`/`0x28218`/`0x2869c`) ends with `0xbda378` (prepare path `0xbd8494`/`0xbdb0c8`, tail `0xbdf28c`). First-frame `present` is dispatched through a C++ vtable thunk `0xbdd754` (see §4.4); exact `blx` site still open (requires runtime trace) |
 | Direct draw path | `0xbf5958` | `-[AppDelegate drawView:]`: resolves active `EAGLContext` via `0xbf7f38`; if not modal, engine non-nil, foreground, calls engine vtable +0x28 (`0x276f4`); restores previous context |
 | Delegate draw override | `0xa88c` | `-[GameDelegate drawView:]` 1,876-byte state machine; calls motion hooks and `[super drawView:]` in branches guarded by `hasEnteredLink == 0` and `b_enableRender != 0`; exact first-frame branch unresolved |
 | Event-pump variant | `0xbf5b44` / `0xbf5aa4` | `drawViewEventPump:` calls `PumpEvents:AndDraw:`; pump drains run loop (`CFRunLoopRunInMode` default mode, timeout `0xffff`) while status == 4 and calls `[self drawView:0]` when requested |
@@ -270,6 +270,48 @@ dispatches `[self drawView:0]` when requested.
 - `UIApplicationExitsOnSuspend = YES`; `LSRequiresIPhoneOS = YES`.
 - `UIPrerenderedIcon = YES`; no entitlement plist file in the extracted main
   app bundle (entitlements not yet parsed from code signature).
+
+### 4.4 First-frame `present` dispatch (corrected + narrowed)
+
+Evidence method: read-only `objdump` text disassembly, PIC (`movw`/`movt` +
+`add rX, pc`) reference reconstruction, `__DATA` byte dumps, and ObjC metadata
+cross-check. This corrects the earlier `0xee62b4` note (which conflated VA and
+file offset) and pins the dispatch mechanism.
+
+- **VA/file-offset correction.** The `Present:` thunk IMP pointer (`0xbdd755`)
+  is stored at **VA `0xeea2b4`** (`__DATA,__data`, file offset `0xee62b4`),
+  not VA `0xee62b4`. The `__data` section slides VA↔file offset by `0x4000`
+  (`addr 0xecb390` vs `fileoff 0xec7390`). The value at VA `0xee62b4` is
+  `0xac735d` — a slot of a *different* vtable (base ≈ `0xee6288`).
+- **`0xbdd754` is a thunk, not the implementation.** It decodes to
+  `objc_msgSend([0xec7d0c] = AppDelegate class, [0xec682c] = @selector("Present:"), arg)`
+  — i.e. it forwards to the **class method `+[AppDelegate Present:]`** (IMP
+  `0xbf4888`). The actual present implementation is the instance method
+  `-[AppDelegate Present:]` (IMP `0xbf5c5c`), which tail-calls the view
+  `present`.
+- **Vtable placement.** `0xbdd754` sits at vtable slot VA `0xeea2b4` =
+  offset `0x2c` of the C++ vtable at base **`0xeea288`**.
+- **Owning object (singleton).** The vtable `0xeea288` belongs to a singleton
+  object at global VA **`0xf04f48`**: allocated `operator new(0x250)` in
+  `0xbd8f00` (called from `main` at `0xbd8e8a`); base-constructed by `0xbdb518`
+  (sets vtable `0xeea298`); then re-vtabled to `0xeea288` by `0xbd8f00`;
+  stored at `0xf04f48`; returned by getter **`0xbd917c`**. Two constructor
+  args are kept at `[0x240]`/`[0x244]` (read as `argc`/`argv`-like by
+  `0xbd9404`).
+- **Call mechanism.** `Present:` (`0xbdd754`) has **no direct `bl`/`blx` site**
+  — it is reachable only through `vtable[0x2c]`. In contrast, the `Prepare:`
+  thunk `0xbda418` *is* called directly (update loop `0xbf809e`; also
+  `0xbfa4e0`, `0xbfa5e6`, `0xa665b2`, `0xa665da`). The `0xf04f48` object is
+  reached via getter `0xbd917c` (callers `0xbe638c`, `0xbe6628`, `0xbeb8f4`,
+  `0xbf15b8`, `0xbf3188`, `0xbf3208`, `0xbf3230`, `0xbf3248`, `0xbf3260`,
+  `0xbf4e3c`) or directly via global `0xf04f48` (`0xbd8f00`, `0xbd8ff0`,
+  `0xbd9404`); none of these sites performs the `vtable[+0x2c]` dispatch
+  directly — the object/sub-objects are passed interprocedurally.
+- **Remaining.** The exact first-frame `blx` (`vtable[+0x2c]` on this object)
+  is not statically decidable from the offset alone (offset `0x2c` has 671
+  static virtual-call sites across the binary; disambiguation needs
+  interprocedural dataflow). This is a **Phase-4 runtime-trace item** (see
+  U-01), consistent with the "shim-log trace" probe already planned.
 
 ## 5. Feature / middleware / adaptation evidence
 
@@ -372,7 +414,7 @@ dispatches `[self drawView:0]` when requested.
 
 | ID | Current status | Evidence |
 |---|---|---|
-| U-01 | **Partially resolved** | Entry → delegate → engine init → view/GL setup → animation/update-loop chain mapped (§4); `mUpdateMode` resolved to 4 (one-shot `drawViewEventPump:`); exact first-frame present call site and input/audio/pause/shutdown callbacks remain open |
+| U-01 | **Partially resolved** | Entry → delegate → engine init → view/GL setup → animation/update-loop chain mapped (§4); `mUpdateMode` resolved to 4 (one-shot `drawViewEventPump:`); `Present:` dispatch mechanism mapped and VA corrected (§4.4: vtable `0xeea288` slot `0x2c` → thunk `0xbdd754` → `+[AppDelegate Present:]` `0xbf4888` → `-[AppDelegate Present:]` `0xbf5c5c`); exact first-frame `blx` and input/audio/pause/shutdown callbacks remain open (runtime trace) |
 | U-02 | **Partially resolved** | 48,585 function starts: 48,503 Thumb + 82 ARM; ARM clusters=12 unique procedures; per-instruction reachability/executed-family list still needs runtime coverage trace |
 | U-03 | **Partially resolved** | Thumb/ARM FP/NEON census: 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; exact FPSCR/rounding/denormal behavior pending spike |
 | U-04 | **Partially resolved** | SJLJ call sites counted (6,394/6,371/6,397); landing-pad/LSDA mapping still pending |
@@ -396,9 +438,10 @@ dispatches `[self drawView:0]` when requested.
 1. ~~Confirm `mUpdateMode` runtime default~~ **resolved** — `CreationSettings[0x18]`
    is written `4` by `0x2a8bc` and copied into `mUpdateMode` by `0xbf4b04`
    (see §4.1); a clean boot runs **mode 4** (`NSTimer` one-shot
-   `drawViewEventPump:`). Remaining: exact first-frame render → `present` call
-   site (narrowed to `0xbdd754` via `0xee62b4`; still to trace from
-   `0x276f4`/`0x27c88`/`0x2cf224`).
+   `drawViewEventPump:`). ~~Trace first-frame `present` call site~~ **partially
+   resolved** — the dispatch mechanism is mapped and the VA corrected (§4.4);
+   the exact `blx` (`vtable[+0x2c]`) still needs the Phase-4 runtime trace
+   (offset `0x2c` has 671 static sites).
 2. Finish `GameDelegate drawView:` (`0xa88c`) and event-pump/first-frame branch
    annotation.
 3. Inspect `__TEXT,__gcc_except_tab`/typeinfo for SJLJ landing-pad ranges and
