@@ -93,8 +93,8 @@ Each meaningful progress entry should state:
 | D-004 | **Internal lifted ABI:** `void qs_fn_<VA>(QsCpu *cpu)`; guest args/results live in guest CPU state + stack; typed host bridges only | **Locked** | Avoids direct Apple ARM ABI on x64 |
 | D-005 | **Guest memory:** explicit `GuestAddr32`, 4 GiB guest address arena, no host pointers in guest memory, all guest accesses via helpers/arena | **Locked** | 32-bit pointer fidelity |
 | D-006 | **C++/exceptions:** implement observed SJLJ guest exception ABI and required `libstdc++.6`/`__cxa_*` bridges; no host exceptions across guest frames | **Locked** | SJLJ imports verified; design in ADR-0003 |
-| D-007 | **Graphics:** ANGLE → Direct3D 11 primary on Windows; host window/input via SDL; software decode/transcode for unsupported mobile texture formats | **Provisional** | Lock after Phase 2 capability spike |
-| D-008 | **Builder stack (candidate):** Tauri + Rust backend + React/TypeScript frontend, offline-only, bundled compiler toolchain | **Candidate** | ADR + spike in Phase 2 |
+| D-007 | **Graphics:** ANGLE → Direct3D 11 primary on Windows; host window/input via SDL; software decode/transcode for unsupported mobile texture formats | **Provisional** | ADR-0004 written; lock after Spike 4 (ANGLE/GPU) |
+| D-008 | **Builder stack (candidate):** Tauri + Rust backend + React/TypeScript frontend, offline-only, bundled compiler toolchain | **Candidate** | ADR-0002 written; lock after Spike 5 (clean Windows VM) |
 | D-009 | **PC Adaptation Layer** (IDs A1–A12): offline services, no IAP store, no ads/telemetry, PC controls, local saves, window/display/input adaptations; no unprompted gameplay balance changes | **Locked scope** | Details in §5.7 |
 | D-010 | **Fingerprint registry:** every supported executable build has a fingerprint + adaptation/hook manifest; unknown builds are rejected in normal mode | **Locked** | Hooks depend on exact VAs/layout |
 | D-011 | **Verification backends:** shared ISA semantics → (a) C lifter, (b) slow reference interpreter; Unicorn/QEMU used as independent oracles; no original iOS device available | **Locked** | Catch lifter bugs via first-divergence reports |
@@ -119,14 +119,14 @@ Each meaningful progress entry should state:
 
 ### 3.2 In progress
 
-- **Phase 2 (NA-09) slices 1–3 complete** — (1) ADR-0003 + Spike 1 (ABI probe): AAPCS32/softfp guest calling convention in `tests/abi/`. (2) ADR-0001 + Spike 2 (lifter micro-spike): Thumb-1 decoder + explicit-flag C emitter + reference interpreter in `lifter/` with differential tests. (3) Spike 3 (SJLJ): guest-state exception model in `runtime/sjlj.py` + `tests/sjlj/`. Remaining Phase 2: ADR-0002/0004/0005/0006 + spikes 4–6 (environment-constrained).
+- **Phase 2 (NA-09): ADRs 0001–0006 written; spikes 1–3 done.** ADRs accepted: 0001 (lifter architecture), 0003 (ABI/guest-memory/exception), 0005 (PC adaptation policy), 0006 (testing oracles). ADRs proposed (spike-gated): 0002 (builder/toolchain), 0004 (graphics/audio). Spikes done: 1 (ABI probe, `tests/abi/`), 2 (lifter micro, `lifter/`), 3 (SJLJ, `runtime/sjlj.py`). **Blocked:** spikes 4–6 need ANGLE+GPU / a clean Windows VM / an audio backend — not available on this macOS host.
 - Remaining Phase 1 sub-items deferred per plan: exact first-frame present `blx` (Phase 4), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
 
 ### 3.3 Not started
 
-- Phase 2 ADRs ADR-0002/0004/0005/0006 and capability spikes 3–6 (SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, audio/video).
+- Phase 2 spikes 4–6 (graphics/ANGLE/PVRTC, builder toolchain clean-VM, audio/video) — environment-blocked (need ANGLE+GPU, a clean Windows VM, and an audio backend).
 - Phases 3–9 and milestones M1–M9.
-- No runtime/host/builder implementation yet; current Phase 2 artifacts are the ABI model, the lifter micro-spike, and ADRs.
+- No runtime/host/builder implementation yet; current Phase 2 artifacts are the ABI model, the lifter micro-spike, the SJLJ model, and the six ADRs.
 
 ### 3.4 Milestone status
 
@@ -974,6 +974,18 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - **Blockers / unknowns:** the spike models the unwind state machine on synthetic state; per-function LSDA landing-pad *mapping* (parsing `__gcc_except_tab` LSDA entries) and the exact `jmp_buf` layout are Phase 5 work (U-04). Remaining Phase 2 spikes 4–6 are environment-constrained (Spike 4 needs ANGLE/GPU; Spike 5 needs a clean Windows VM; Spike 6 needs an audio backend).
 - **Next agent should:** write **ADR-0006 (testing oracles)** — now well-supported by the interpreter + differential harness — and the remaining ADR-0002/0004/0005. Spikes 4–6 should be scoped to what is testable on this host (e.g. a PVRTC software-decode sub-spike for Spike 4) or explicitly flagged as requiring a Windows VM/GPU.
 
+### 2026-12-18 — Phase 2 slice 4: ADR-0002/0004/0005/0006 (build mode agent, OpenCode)
+
+- **Scope / Next Action ID:** NA-09 (Phase 2) — fourth vertical slice: write the remaining four ADRs.
+- **Result:** All six Phase 2 ADRs are now written. **Accepted (with evidence):** ADR-0001 (lifter architecture), ADR-0003 (ABI/guest-memory/exception), ADR-0005 (PC adaptation policy — policy decision, not spike-gated), ADR-0006 (testing oracles + deterministic controls, backed by the interpreter + differential harness). **Proposed (spike pending):** ADR-0002 (builder/toolchain; Spike 5 clean-VM pending → D-008 stays candidate), ADR-0004 (graphics/audio; Spike 4 ANGLE/GPU pending → D-007 stays provisional).
+- **Evidence:** documents written under `docs/ADR/`; content drawn from §5/§7/§5.14/§5.15 and Phase 1 verified facts (U-06/U-07/U-08/U-11/U-12), no invented internals.
+- **Verification observed:** `python3 -m unittest discover -s tests` → 65 OK (unchanged; no code in this slice); `python3 scripts/check_clean_room.py` → 0 violations.
+- **Files changed (tracked):** `docs/ADR/ADR-0002-local-aot-builder.md`, `docs/ADR/ADR-0004-graphics-audio-host-stack.md`, `docs/ADR/ADR-0005-pc-adaptation-policy.md`, `docs/ADR/ADR-0006-testing-oracles.md`, `AGENTS.md`.
+- **Local artifacts created (ignored):** none.
+- **Clean-room check:** `python3 scripts/check_clean_room.py --staged` to run before commit.
+- **Blockers / unknowns:** Spikes 4–6 are environment-constrained: **Spike 4** needs ANGLE + D3D11 (Windows) or ANGLE+Metal/GL + GPU; **Spike 5** needs a clean Windows 10/11 VM with no dev tools; **Spike 6** needs a host audio backend. None are available on this macOS host. This is the remaining gate to *locking* D-007/D-008 per §5.6.
+- **Next agent should:** either (a) run a host-independent PVRTC software-decode sub-spike (the testable core of Spike 4), or (b) obtain a clean Windows VM to run Spike 5. If neither resource is available, Phase 2 is at a hard environment boundary and the remaining spikes must be deferred to a Windows/GPU host.
+
 ---
 
 ## 12. Active Work / Claims
@@ -1037,7 +1049,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - [ ] **NA-09 — Phase 2 ADRs + spikes.**
   - Write ADR-0001…0006; run ABI, lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, and audio/video spikes per §5.6.
   - Acceptance: ADRs accepted; D-007/D-008 locked or pivoted; tests for ABI and spikes exist; exit criteria of §5.6 observed.
-  - **In progress.** Slices 1–3 done 2026-12-18 (see §11): ADR-0003 + ABI probe, ADR-0001 + lifter micro-spike, Spike 3 (SJLJ). Remaining: ADR-0002 (builder/toolchain), ADR-0004 (graphics/audio), ADR-0005 (adaptation policy), ADR-0006 (testing oracles); spikes 4–6 (graphics/ANGLE/PVRTC, builder clean-VM, audio/video) — the latter three are environment-constrained.
+  - **In progress.** All six ADRs written (0001/0003/0005/0006 accepted; 0002/0004 proposed pending spikes). Spikes 1 (ABI), 2 (lifter micro), 3 (SJLJ) done with tests. **Blocked:** spikes 4–6 need ANGLE+GPU / a clean Windows VM / an audio backend — none available on this macOS host; D-007/D-008 therefore cannot be locked yet per §5.6. Remaining testable increment: a host-independent PVRTC software-decode sub-spike.
 
 - [ ] **NA-10 — Phase 3 scaffolding.**
   - Only after NA-09: create CMake/Cargo workspace, CLI skeletons, synthetic fixture pipeline, CI, shard codegen, VA manifest/crash mapping, Builder backend MVP per §5.7.
