@@ -119,8 +119,8 @@ Each meaningful progress entry should state:
 
 ### 3.2 In progress
 
-- **Phase 2 (NA-09) slices 1–2 complete** — (1) ADR-0003 + Spike 1 (ABI probe): AAPCS32/softfp guest calling convention verified empirically and encoded in `tests/abi/` (15 tests + compiler check). (2) ADR-0001 + Spike 2 (lifter micro-spike): minimal Thumb-1 decoder + explicit-flag C emitter + reference interpreter in `lifter/`, with 17 unit + 6 differential tests proving decode→lift→C→oracle bit-exact agreement. Remaining Phase 2: ADR-0002/0004/0005/0006 + spikes 3–6.
-- Remaining Phase 1 sub-items deferred per plan: exact first-frame present `blx` (Phase 4), SJLJ landing-pad mapping (Phase 2 spike 3), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
+- **Phase 2 (NA-09) slices 1–3 complete** — (1) ADR-0003 + Spike 1 (ABI probe): AAPCS32/softfp guest calling convention in `tests/abi/`. (2) ADR-0001 + Spike 2 (lifter micro-spike): Thumb-1 decoder + explicit-flag C emitter + reference interpreter in `lifter/` with differential tests. (3) Spike 3 (SJLJ): guest-state exception model in `runtime/sjlj.py` + `tests/sjlj/`. Remaining Phase 2: ADR-0002/0004/0005/0006 + spikes 4–6 (environment-constrained).
+- Remaining Phase 1 sub-items deferred per plan: exact first-frame present `blx` (Phase 4), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
 
 ### 3.3 Not started
 
@@ -962,6 +962,18 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - **Blockers / unknowns:** subset does not yet cover VFP/NEON, atomics/LDREX-STREX, IT blocks, ARM-mode (non-Thumb) decode, or indirect dispatch — recorded as next lifter increments (ADR-0001 §6). These are Spike 2 continuation / Phase 4.
 - **Next agent should:** continue NA-09 with **Spike 3 (SJLJ)** (synthetic setjmp/throw landing-pad emulation — de-risks risk #3) or **ADR-0006 (testing oracles)** which the interpreter/oracle work already feeds; then ADR-0002/0004/0005.
 
+### 2026-12-18 — Phase 2 slice 3: Spike 3 (SJLJ exception model) (build mode agent, OpenCode)
+
+- **Scope / Next Action ID:** NA-09 (Phase 2) — third vertical slice: Spike 3 (SJLJ).
+- **Result:** Built a guest-state SJLJ exception model and proved unwind/restore behavior. New `runtime/sjlj.py`: `SjLjContext` (linked list node: prev, saved r4-r11+SP+LR, landing-pad map) + `SjLjManager` (`register`/`unregister` ↔ `__Unwind_SjLj_Register/_Unregister`, `setjmp`/`longjmp`, and `throw` ↔ `__cxa_throw`). `throw` walks the context list, restores the nearest matching context's callee-saved registers exactly, places the exception id in r0, and resumes at the landing pad; caller-saved r0-r3/r12 are not restored. This is the runtime side of ADR-0003 §8 (SJLJ).
+- **Evidence:** `python3 -m unittest tests.sjlj.test_sjlj -v` → 8 OK (setjmp save/return-0, longjmp register restore + resume-at-LR + value-in-r0, caller-saved not restored, unwind-to-nearest pad, innermost-catch-wins, uncaught-raises, LIFO unregister, full nested main→foo→bar scenario). Full suite → 65 OK.
+- **Verification observed:** `python3 -m unittest discover -s tests` → `Ran 65 tests ... OK`; `python3 scripts/check_clean_room.py` → worktree 33 file(s), 0 violation(s).
+- **Files changed (tracked):** `runtime/__init__.py`, `runtime/sjlj.py`, `tests/sjlj/__init__.py`, `tests/sjlj/test_sjlj.py`, `AGENTS.md`.
+- **Local artifacts created (ignored):** none.
+- **Clean-room check:** `python3 scripts/check_clean_room.py --staged` to run before commit; original source/tests only.
+- **Blockers / unknowns:** the spike models the unwind state machine on synthetic state; per-function LSDA landing-pad *mapping* (parsing `__gcc_except_tab` LSDA entries) and the exact `jmp_buf` layout are Phase 5 work (U-04). Remaining Phase 2 spikes 4–6 are environment-constrained (Spike 4 needs ANGLE/GPU; Spike 5 needs a clean Windows VM; Spike 6 needs an audio backend).
+- **Next agent should:** write **ADR-0006 (testing oracles)** — now well-supported by the interpreter + differential harness — and the remaining ADR-0002/0004/0005. Spikes 4–6 should be scoped to what is testable on this host (e.g. a PVRTC software-decode sub-spike for Spike 4) or explicitly flagged as requiring a Windows VM/GPU.
+
 ---
 
 ## 12. Active Work / Claims
@@ -1025,7 +1037,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - [ ] **NA-09 — Phase 2 ADRs + spikes.**
   - Write ADR-0001…0006; run ABI, lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, and audio/video spikes per §5.6.
   - Acceptance: ADRs accepted; D-007/D-008 locked or pivoted; tests for ABI and spikes exist; exit criteria of §5.6 observed.
-  - **In progress.** Slice 1 (ADR-0003 + ABI probe) and slice 2 (ADR-0001 + lifter micro-spike) done 2026-12-18 (see §11). Remaining: ADR-0002 (builder/toolchain), ADR-0004 (graphics/audio), ADR-0005 (adaptation policy), ADR-0006 (testing oracles); spikes 3–6 (SJLJ, graphics/ANGLE/PVRTC, builder clean-VM, audio/video).
+  - **In progress.** Slices 1–3 done 2026-12-18 (see §11): ADR-0003 + ABI probe, ADR-0001 + lifter micro-spike, Spike 3 (SJLJ). Remaining: ADR-0002 (builder/toolchain), ADR-0004 (graphics/audio), ADR-0005 (adaptation policy), ADR-0006 (testing oracles); spikes 4–6 (graphics/ANGLE/PVRTC, builder clean-VM, audio/video) — the latter three are environment-constrained.
 
 - [ ] **NA-10 — Phase 3 scaffolding.**
   - Only after NA-09: create CMake/Cargo workspace, CLI skeletons, synthetic fixture pipeline, CI, shard codegen, VA manifest/crash mapping, Builder backend MVP per §5.7.
@@ -1042,7 +1054,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 | U-01 | **Partially resolved** — entry → delegate → engine init → view/GL setup → animation/update loop mapped (§4.4, `docs/PHASE1_FINDINGS.md` §4); `mUpdateMode` resolved = 4 (one-shot `drawViewEventPump:`; `startAnimation` mode switch 1..4 decoded); `Present:` dispatch mechanism mapped + VA corrected (§4.4: vtable `0xeea288` slot `0x2c` → thunk `0xbdd754` → `+[AppDelegate Present:]` `0xbf4888` → `-[AppDelegate Present:]` `0xbf5c5c`). Remaining: exact first-frame present `blx` (`vtable[+0x2c]`, 671 static sites), `GameDelegate drawView:` branch, shutdown/input/audio callbacks | Interpreter/runtime trace with shim logs to resolve the object identity at the `vtable[+0x2c]` dispatch | Phase 4–5 |
 | U-02 | **Partially resolved** — 48,585 function starts: 48,503 Thumb + 82 ARM in 2 clusters (11,766 B, 12 unique procedures). A reference interpreter now exists (`lifter/interpret.py`) but covers only a Thumb-1 subset so far | Runtime coverage trace on interpreter to freeze executed instruction families | Lifter scope |
 | U-03 | **Partially resolved** — 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; 0 system/SVC. ABI-level FP convention **resolved** (ADR-0003: softfp, FP in core registers, no HFA). Remaining: FPSCR/rounding/denormal/FTZ *lowering* semantics | Synthetic FP vector probes (Spike 2/4); xrefs to FPSCR writes | FP/NEON lowering |
-| U-04 | **Partially resolved** — SJLJ call sites 6,394/6,371/6,397; `__cxa_*` call counts recorded; `__gcc_except_tab` (~2,819 ARM-EABI-SJLJ LSDA entries) censused | Per-function landing-pad mapping + synthetic SJLJ stress test = Phase 2 spike | SJLJ manager/lifter |
+| U-04 | **Partially resolved** — SJLJ call sites 6,394/6,371/6,397; `__cxa_*` call counts recorded; `__gcc_except_tab` (~2,819 ARM-EABI-SJLJ LSDA entries) censused. Spike 3 proved the unwind/restore state machine (`runtime/sjlj.py`); remaining: per-function LSDA landing-pad *mapping* + exact `jmp_buf` layout | Parse `__gcc_except_tab` LSDA entries + synthetic SJLJ stress test | SJLJ manager/lifter |
 | U-05 | **Partially resolved** — `libstdc++.6` 234 imports (175 called, 60,312 sites); exact reached-symbol set pending. ABI probe done; ADR-0003 pins the `__cxa_*`/SJLJ/`operator new`/RTTI shim model | Xrefs to each import; ABI probes (NA-09) | C++ shim layer |
 | U-06 | **Partially resolved** — GLES 128 imports (120 called, 448 sites); 8 extension/capability probes identified; `Voxarch2` census shows 4,373 `.tga` entries; **texture-format census done** (PVRTC v1+v2/ETC1/ATC/S3TC-DXT/paletted) and **shader pipeline confirmed** (GLSL ES via 383 `.glml`). Remaining: runtime-format reachability + exact `glTexImage2D`/`glCompressedTexImage2D` codes | Phase 2 graphics spike + Phase 6 runtime census | Graphics/Phase 6 |
 | U-07 | **Resolved (static)** — AudioToolbox/AudioSession/AudioUnit 12/12 imports called (39 sites); MediaPlayer 10 imports/0 calls; AVFoundation & OpenAL unreferenced. Codecs remain a runtime/asset question | Codec/stream format probe during Phase 2/6 | Audio shim scope |
