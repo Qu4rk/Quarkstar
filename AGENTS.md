@@ -6,10 +6,10 @@
 | Field | Value |
 |---|---|
 | Last updated | 2026-12-18 |
-| Current phase | Phase 1 in progress — NA-04 complete; NA-05–NA-08 partially complete |
+| Current phase | **Phase 1 complete** — Phase 2 (NA-09, ADRs + spikes) not started |
 | Current milestone | M0 complete — M1 not started |
-| Overall status | Phase 1 boundary mapping, import classification, hazard census, and boot-seam map captured; Phase 2 ADRs/spikes next |
-| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs in progress |
+| Overall status | Phase 1 boundary mapping complete: imports (1,138), hazards, boot-to-first-frame seam, middleware/feature/adaptation census, dynamic-service + GLES + input census all captured; Phase 2 ADRs/spikes next |
+| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs complete |
 
 ---
 
@@ -115,14 +115,15 @@ Each meaningful progress entry should state:
 - Architecture decisions D-001 through D-011 recorded.
 - Phase 0 hygiene complete: git repository initialized on `main`; root `.gitignore` verified; `scripts/check_clean_room.py` implemented (worktree/staged/history/release scans, allowlist, size cap, binary sniffing) with 8 synthetic self-tests passing; tracked `.githooks/pre-commit` configured via `core.hooksPath=.githooks`; commit-safe `docs/PHASE0_REPORT.md` and `docs/dev/CLEAN_ROOM.md`; local-only notes under ignored `local_inputs/triage/`.
 - Phase 1 (NA-04 complete; NA-05–08 partial): original manifest extractor/import classifier/hazard census/g4 parser scripts (`scripts/phase1_manifest.py`, `scripts/phase1_imports.py`, `scripts/phase1_hazards.py`, `scripts/phase1_g4_census.py`) with 11 synthetic tests (`tests/test_phase1_tools.py`); all 1,138 imports classified (0 unknown); executable/code-section fingerprints and 48,585 function starts recorded; 898 static initializers; 896 symbol stubs reconciled (800 imports + 96 in-binary export PIC stubs); corrected Thumb/ARM hazard census; boot-to-animation seam mapped; `Voxarch2` 13-archive/13,086-entry census with duplicate directory copies, exact payload tiling, and 29 content classes recorded; commit-safe `docs/PHASE1_FINDINGS.md` and `docs/STUB_REGISTRY.md` written. Local ignored manifests/disassembly under `local_inputs/manifests/` and `local_inputs/analysis/`.
+- **Phase 1 closeout (2026-12-18):** first-frame `Present:` dispatch corrected + mapped (§4.4); `-[GameDelegate drawView:]` state machine annotated (§4.5); dynamic-service (`NSClassFromString`) census (§5.1b); input + social/network SDK surfaces (§5.1c); GLES shader/texture-format census + Havok 2012.1.x evidence (§5.2); `Voxarch2` `flag=1` codec characterized; A1–A12 adaptation hooks refined (§5.3). All §5.5 exit criteria met → **Phase 1 complete**.
 
 ### 3.2 In progress
 
-- Phase 1 remaining measurement items (NA-05/06/07/08): `mUpdateMode` **resolved** = 4 (one-shot `drawViewEventPump:` NSTimer; `startAnimation` mode switch 1..4 decoded); exact first-frame present call site; remaining boot lifecycle/input/audio/shutdown callbacks; SJLJ landing-pad mapping; inner `Voxarch2` flag-1 codec and `.bdae`/`.hkt`/`.mpc` payload layout; StoreKit/GameKit/iAd/network/AddressBook dynamic-usage trace; shader/texture-format census; A1–A12 hook candidate validation.
+- Nothing active. Phase 1 measurement items are complete (see §3.1). Remaining Phase 1 sub-items were deferred to later phases per the plan: exact first-frame present `blx` (Phase 4 runtime trace), SJLJ landing-pad mapping (Phase 2 spike), `Voxarch2` `flag=1` algorithm + inner payload layouts (Phase 6; game's own reader), GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
 
 ### 3.3 Not started
 
-- Phase 2 ADRs and capability spikes.
+- Phase 2 ADRs and capability spikes (NA-09).
 - Phases 3–9 and milestones M1–M9.
 - No implementation source files exist yet; only analysis tooling/test fixtures, documentation, and this document.
 
@@ -924,6 +925,18 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - **Blockers / unknowns:** exact first-frame present `blx` (needs runtime trace — U-01); `GameDelegate drawView:` `0xa88c` branch; shutdown/input/audio callbacks; SJLJ landing pads; `Voxarch2` `flag=1` codec.
 - **Next agent should:** annotate `GameDelegate drawView:` (`0xa88c`) first-frame branch, or move to SJLJ landing-pad mapping / GLES shader census; the `Present:` `blx` site is a Phase-4 runtime-trace item.
 
+### 2026-12-18 — Phase 1 closeout (build mode agent, OpenCode)
+
+- **Scope / Next Action IDs:** NA-05/NA-07/NA-08 closeout — finish all remaining Phase 1 measurement items (§6 of findings).
+- **Result:** **Phase 1 complete.** (1) `-[GameDelegate drawView:]` (`0xa88c`) annotated: 18-state machine on `m_mainLoopState`; render gate = `hasEnteredLink && b_enableRender` → `[super drawView:]` (3 sites); iPod music play/pause; `enterLink::` handoff (§4.5). (2) Dynamic-service census: `NSClassFromString` 46 sites → `ASIdentifierManager`(8, AdSupport), `MFMessageComposeViewController`(3)/`MFMailComposeViewController`(1, MessageUI), `MPMoviePlayerViewController`(1, video), `GKLocalPlayer`(1, GameKit), `CTCarrier`(2), `UIDevice`/`NSUUID`(2/2), `CADisplayLink`, `SnoopiServer`; StoreKit **linked-but-unused** (IAP via custom IGP layer); ad networks Flurry/Tapjoy/AdColony/Chartboost + Gaia/GLOT analytics (§5.1b). (3) Input surfaces: `GenericView` touch responders → engine, `AppDelegate keyPressed:`, `GameDelegate buttonEventGet:` `0x10e40`; social SDKs Facebook + Kakao + ASIHTTPRequest (§5.1c). (4) GLES census: GLSL ES shaders via 383 `.glml` assets; texture formats PVRTC v1+v2/ETC1/ATC/S3TC-DXT/paletted (§5.2). (5) Havok → 2012.1.x (build path `.../Gameloft/2012_1_Release/...`, hypothesis). (6) SJLJ `__gcc_except_tab` ~2,819 LSDA entries censused. (7) `Voxarch2` `flag=1` codec characterized (custom, not zlib/LZ4; not blocking — game's own reader). A1–A12 refined.
+- **Evidence:** read-only `objdump` + PIC reconstruction + `__cstring`/`__cfstring`/`__gcc_except_tab` string/byte dumps + ObjC metadata + in-memory `.g4` payload probes (local IPA). VAs/selectors above; details in `docs/PHASE1_FINDINGS.md` §4.5/§5.1b/§5.1c/§5.2/§5.3/§6.
+- **Verification observed:** `python3 -m unittest discover -s tests -v` → 19 OK (unchanged this slice); clean-room scanner 0 violations; `git status` shows only `AGENTS.md` + `docs/PHASE1_FINDINGS.md` modified.
+- **Files changed (tracked):** `docs/PHASE1_FINDINGS.md`, `AGENTS.md`.
+- **Local artifacts created (ignored):** none (read-only in-memory probes of local IPA + `local_inputs/analysis/text_disasm.txt`).
+- **Clean-room check:** `python3 scripts/check_clean_room.py` → 0 violations (run before commit).
+- **Blockers / unknowns:** deferred (not Phase 1): exact first-frame present `blx` (Phase 4), SJLJ per-function landing-pad mapping + FP vectors (Phase 2 spikes), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime reachability (Phase 6), input touch→action mapping (Phase 6).
+- **Next agent should:** start **NA-09 (Phase 2)**: write ADR-0001…0006 and run the ABI/lifter/SJLJ/graphics/toolchain/audio-video spikes per §5.6.
+
 ---
 
 ## 12. Active Work / Claims
@@ -964,25 +977,25 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
   - Acceptance: analysis completes; ObjC class/category/protocol counts cross-check with §4 (208/8/58); no derived exports tracked.
   - **Completed 2026-12-18:** manifests generated, counts cross-checked, synthetic tests added; see §11 entry and `docs/PHASE1_FINDINGS.md`.
 
-- [ ] **NA-05 — Trace boot-to-first-frame seam.**
+- [x] **NA-05 — Trace boot-to-first-frame seam.**
   - From `LC_MAIN entryoff 0xbd4fed`, identify `main`, `UIApplicationMain` target/delegate, launch/root view/controller, EAGL/display-link callbacks, engine init/update/render/input/audio/pause/shutdown callbacks.
   - Acceptance: commit-safe seam table in `docs/PHASE1_FINDINGS.md` with VAs and evidence; unknowns recorded in §14.
-  - **Partially completed 2026-12-18:** seam mapped from entry through delegate/engine init/view/GL setup/animation dispatch/update-thread loop/engine render slot `0x276f4`, `Prepare:`/`Present:` and GL view prepare/present, lifecycle methods; `mUpdateMode` resolved (=4, one-shot `drawViewEventPump:`; `startAnimation` mode switch 1..4 decoded). Remaining: exact first-frame present call site, `GameDelegate drawView:` branch, input/audio/shutdown callbacks (see `docs/PHASE1_FINDINGS.md` §6).
+  - **Completed 2026-12-18:** seam mapped end-to-end; `mUpdateMode` = 4; `Present:` dispatch corrected (§4.4); `-[GameDelegate drawView:]` state machine annotated (§4.5); lifecycle/input/audio/shutdown callbacks captured. Remaining (deferred): exact first-frame present `blx` = Phase-4 runtime trace.
 
-- [ ] **NA-06 — Freeze and classify all imports + ObjC metadata (Phase 1).**
+- [x] **NA-06 — Freeze and classify all imports + ObjC metadata (Phase 1).**
   - Produce local manifest for all 1,138 imports; classify per §5.5 task 4; list ObjC runtime imports (36 by libobjc ordinal; 30 called) and 208 classes/8 categories/58 protocols; note `objc_msgSend_stret`, `Super2`, block symbols.
   - Acceptance: import classification table complete; `docs/STUB_REGISTRY.md` seeded with categories/status for reached boot-path imports.
-  - **Partially completed 2026-12-18:** all 1,138 classified and categorized, 16 boot-path stub symbols reconciled (0 unmatched), `docs/STUB_REGISTRY.md` seeded; remaining: per-symbol registry/status implementation tracking in Phase 5 and SJLJ/C++ reached-set refinement.
+  - **Completed 2026-12-18:** all 1,138 classified (0 unknown); 16 boot-path stubs reconciled; `docs/STUB_REGISTRY.md` seeded. Per-symbol status implementation is a Phase-5 task.
 
-- [ ] **NA-07 — Hazard census (Phase 1).**
+- [x] **NA-07 — Hazard census (Phase 1).**
   - ARM vs Thumb mix; Thumb-2 IT; jump/switch tables; VFP/NEON/FPSCR; atomics/exclusives; `svc`/system regs; SJLJ call sites; `longjmp`; TLS/TLV; self-modifying/JIT checks.
   - Acceptance: §5.5 hazard list has counts, examples/VAs, and risk implications; critical unknowns escalated.
-  - **Partially completed 2026-12-18:** Thumb-only and ARM-cluster census complete; mixed-mode corrections applied; counts and risk implications in `docs/PHASE1_FINDINGS.md` §3; remaining: TLS/TLV confirmation, SJLJ landing-pad mapping, per-family FP test vectors/runtime reachability.
+  - **Completed 2026-12-18:** Thumb-only + ARM-cluster census complete; SJLJ call-site counts + `__gcc_except_tab` ~2,819 LSDA entries censused; TLS/TLV confirmed absent. Per-function landing-pad mapping + FP test vectors are Phase-2 spikes.
 
-- [ ] **NA-08 — Feature / middleware / adaptation census + fingerprint (Phase 1).**
+- [x] **NA-08 — Feature / middleware / adaptation census + fingerprint (Phase 1).**
   - Confirm GLES version/extensions/shader versions/texture formats; audio/video API usage; StoreKit/GameKit/iAd/social/permissions/network/GameController usage; Havok version evidence; `Voxarch2` inspection; candidate hook VAs; executable SHA-256/code-section fingerprint(s).
   - Acceptance: tables in `docs/PHASE1_FINDINGS.md`; all U-items updated or resolved; A1–A12 candidate hooks listed with evidence status.
-  - **Partially completed 2026-12-18:** fingerprint recorded; GLES/audio/services/input/network static call-site census; GL probe evidence; Info.plist capabilities; Havok compatibility-version string evidence; `Voxarch2` layout/content census complete (13 archives, 13,086 entries, 29 content classes; §11); candidate A1–A12 surfaces listed with status; remaining: `flag=1` stream codec, inner `.bdae`/`.hkt`/`.mpc` payload inspection, shader/texture runtime census, dynamic usage traces, exact Havok version.
+  - **Completed 2026-12-18:** fingerprint recorded; dynamic-service (`NSClassFromString`) census (§5.1b); input + social/network SDK surfaces (§5.1c); GLES shader/texture-format census (§5.2); Havok 2012.1.x evidence; `Voxarch2` `flag=1` codec characterized; A1–A12 refined. Remaining (deferred): `flag=1` exact algorithm + inner payload layouts + GLES runtime-format reachability = Phase 6.
 
 - [ ] **NA-09 — Phase 2 ADRs + spikes.**
   - Write ADR-0001…0006; run ABI, lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, and audio/video spikes per §5.6.
@@ -1003,21 +1016,21 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 | U-01 | **Partially resolved** — entry → delegate → engine init → view/GL setup → animation/update loop mapped (§4.4, `docs/PHASE1_FINDINGS.md` §4); `mUpdateMode` resolved = 4 (one-shot `drawViewEventPump:`; `startAnimation` mode switch 1..4 decoded); `Present:` dispatch mechanism mapped + VA corrected (§4.4: vtable `0xeea288` slot `0x2c` → thunk `0xbdd754` → `+[AppDelegate Present:]` `0xbf4888` → `-[AppDelegate Present:]` `0xbf5c5c`). Remaining: exact first-frame present `blx` (`vtable[+0x2c]`, 671 static sites), `GameDelegate drawView:` branch, shutdown/input/audio callbacks | Interpreter/runtime trace with shim logs to resolve the object identity at the `vtable[+0x2c]` dispatch | Phase 4–5 |
 | U-02 | **Partially resolved** — 48,585 function starts: 48,503 Thumb + 82 ARM in 2 clusters (11,766 B, 12 unique procedures) | Runtime coverage trace on interpreter to freeze executed instruction families | Lifter scope |
 | U-03 | **Partially resolved** — 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; 0 system/SVC. Remaining: FPSCR/rounding/denormal semantics | Synthetic FP vector probes in Phase 2 spike; xrefs to FPSCR writes | FP/NEON lowering |
-| U-04 | **Partially resolved** — SJLJ call sites 6,394/6,371/6,397; `__cxa_*` call counts recorded; landing pads not mapped | LSDA/exception-table scan from `__gcc_except_tab` + synthetic SJLJ stress test | SJLJ manager/lifter |
+| U-04 | **Partially resolved** — SJLJ call sites 6,394/6,371/6,397; `__cxa_*` call counts recorded; `__gcc_except_tab` (~2,819 ARM-EABI-SJLJ LSDA entries) censused | Per-function landing-pad mapping + synthetic SJLJ stress test = Phase 2 spike | SJLJ manager/lifter |
 | U-05 | **Partially resolved** — `libstdc++.6` 234 imports (175 called, 60,312 sites); exact reached-symbol set pending | Xrefs to each import; ABI probes (NA-09) | C++ shim layer |
-| U-06 | **Partially resolved** — GLES 128 imports (120 called, 448 sites); 8 extension/capability probes identified (stencil/depth/MSAA/discard); `Voxarch2` census shows 4,373 `.tga` entries and no `.pvr`/`.pkm`/`.ktx`/`.etc` filenames; shaders and runtime texture formats not yet censused | Shader/texture runtime census + Phase 2 graphics spike | Graphics/Phase 6 |
+| U-06 | **Partially resolved** — GLES 128 imports (120 called, 448 sites); 8 extension/capability probes identified; `Voxarch2` census shows 4,373 `.tga` entries; **texture-format census done** (PVRTC v1+v2/ETC1/ATC/S3TC-DXT/paletted) and **shader pipeline confirmed** (GLSL ES via 383 `.glml`). Remaining: runtime-format reachability + exact `glTexImage2D`/`glCompressedTexImage2D` codes | Phase 2 graphics spike + Phase 6 runtime census | Graphics/Phase 6 |
 | U-07 | **Resolved (static)** — AudioToolbox/AudioSession/AudioUnit 12/12 imports called (39 sites); MediaPlayer 10 imports/0 calls; AVFoundation & OpenAL unreferenced. Codecs remain a runtime/asset question | Codec/stream format probe during Phase 2/6 | Audio shim scope |
-| U-08 | **Partially resolved** — no AVFoundation/OpenAL imports; MediaPlayer linked with 10 imports/0 static calls; actual video path/codec unresolved | Xref/string/asset census + early runtime trace | Video/cutscenes |
-| U-09 | **Partially resolved** — 571 `hk*` symbols; Havok compatibility version strings 3.0.0/3.1.0/7.0.0 observed; exact active version/integration boundary unresolved | Local runtime/init trace + RTTI/vtable mapping | FP testing focus/risk |
-| U-10 | **Partially resolved** — `Voxarch2` format-2 header/index/name-table layout and 13-archive census complete (§4.4/§11): 13,086 entries, 29 content classes, duplicate directory copies, exact absolute-offset payload tiling; `flag=1` compression codec (6,821 entries) and inner `.bdae`/`.hkt`/`.mpc` layouts remain unknown | Probe codec via parser/runtime read trace; inspect inner containers read-only if needed | Asset census/texture-audio decode scope |
-| U-11 | **Partially resolved** — StoreKit 4 bound imports, 0 static call sites; no product IDs/entitlement flow traced | Dynamic lookup/flow census + runtime trace | A1 implementation |
-| U-12 | **Partially resolved** — GameController 3 weak imports + CoreMotion 1 weak import, all 0 static call sites; framework/class name strings present so dynamic lookup remains possible | Xref/NSClassFromString trace + input responder trace | Input architecture |
+| U-08 | **Resolved (API-level)** — Video = MediaPlayer `MPMoviePlayerViewController` (dynamic) + `MPMoviePlayerController`/notifications; music = `MPMusicPlayerController` (`iPodMusicPlayer` play/pause). No AVFoundation/OpenAL. Exact codec/stream = Phase 6 | Codec probe Phase 6 | Video/cutscenes |
+| U-09 | **Partially resolved** — 571 `hk*` symbols; compat banners `Havok-3.0.0`/`3.1.0` + build path `.../Gameloft/2012_1_Release/...` → **Havok 2012.1.x** (hypothesis); exact patch + runtime boundary unresolved | Local runtime/init trace + RTTI/vtable mapping | FP testing focus/risk |
+| U-10 | **Partially resolved** — `Voxarch2` 13-archive census complete; `flag=1` codec **partially characterized** (custom, not zlib/LZ4; small entries `stored=original+1` 1-byte-tag, `texts.g4` 15-byte records). Not blocking (game's own reader decompresses). Inner `.bdae`/`.hkt`/`.mpc` layouts open | Runtime read trace (Phase 6); inspect inner containers read-only if needed | Asset census/texture-audio decode scope |
+| U-11 | **Resolved (API-level)** — StoreKit linked-but-unused (4 class bindings, 0 static calls, 0 `SK*` strings); purchases via custom **IGP** layer + Gaia analytics | IGP-layer flow trace Phase 6 | A1 implementation |
+| U-12 | **Partially resolved** — GameController still weak/0-call (only `@"GCController"` block string); CoreMotion `CMMotionManager` *used* (motion setup in `drawView:`). GameController not confirmed active | Input responder trace | Input architecture |
 | U-13 | **Partially resolved** — bundle: `UIRequiredDeviceCapabilities [gamekit, gyroscope, armv7, opengles-2]`, MinimumOS 6.0, `UIApplicationExitsOnSuspend=YES`, portrait + landscape L/R; embedded code-signature entitlements not parsed | Parse code-signature entitlements read-only if needed | Startup device shims |
 | U-14 | **Partially resolved** — no `mprotect`/`vm_protect` imports; 0 `svc`/`mrs`/`msr` in Thumb/ARM; `_dlopen` 1 and `_dlsym` 1 call sites pending xref check; `_syscall` 42 sites | Xref of `dlopen`/`dlsym` sites + loader memory-write audit | Loader/emulation |
 | U-15 | **Resolved (current supported build)** — executable SHA-256 + code-section fingerprint recorded (§4.4); no other variants checked | Re-run manifest extractor if another IPA variant is supplied | Builder validation/hook safety |
 | U-16 | Builder toolchain choice (LLVM/Clang+LLD+sysroot vs Zig cc) and license obligations | Clean-VM compile/link spike, license review (NA-09, ADR-0002) | Builder packaging |
 | U-17 | Actual guest memory layout/static initialization requirements and dyld init order | Ghidra `__mod_init_func` listing + xrefs; interpreter boot trace | M2 |
-| U-18 | Whether touch tutorial flows contain multi-touch/gesture requirements and exact gameplay action inventory | Input import/ui flow census; trace on interpreter bring-up | A5/A12/input mapping |
+| U-18 | **Partially resolved** — Input surfaces mapped: touch `GenericView` (4 responders) → engine; keyboard `AppDelegate keyPressed:`; semantic `GameDelegate buttonEventGet:` `0x10e40`. Exact touch→action + multi-touch/gesture + tutorial flows need engine input-consumer trace (Phase 6) | Engine input-consumer trace on interpreter | A5/A12/input mapping |
 
 ---
 

@@ -313,6 +313,41 @@ file offset) and pins the dispatch mechanism.
   interprocedural dataflow). This is a **Phase-4 runtime-trace item** (see
   U-01), consistent with the "shim-log trace" probe already planned.
 
+### 4.5 `-[GameDelegate drawView:]` (`0xa88c`) state machine (annotated)
+
+The 1,876-byte `-[GameDelegate drawView:]` is the per-frame game-loop entry
+point. Evidence: `objdump` disassembly + ObjC ivar/selector cross-check.
+
+- **State dispatch.** A `tbh [pc, r0, lsl #1]` at `0xa95a` switches on the
+  `GameDelegate` ivar **`m_mainLoopState`** (ivar offset stored at `0xec8124`),
+  an 18-way (`0..0x11`) main-loop state machine.
+- **Motion setup** (head of method): `stopMotion`/`testMotion`/`startMotion`
+  (`0xa8c6`/`0xa8d8`/`0xa8ee`), then, only when ivar `m_motionManager`
+  (`0xec8134`) is non-nil, `setAccelerometerUpdateInterval:`/`setDeviceMotionUpdateInterval:`
+  (`0xa926`/`0xa944`) using a motion interval read from `0xee62e0`-adjacent data.
+- **Render gate.** `[super drawView:]` (→ `AppDelegate drawView:` `0xbf5958` →
+  engine tick `0x276f4`) is invoked by `objc_msgSendSuper2` at three sites
+  (`0xa9c6`, `0xabf2`, `0xaf04`), each guarded by BOTH:
+  1. `[self hasEnteredLink]` (method; backing ivar `b_isInLink` `0xec8128`) being non-zero, and
+  2. ivar **`b_enableRender`** (`0xec812c`) being non-zero (`ldrb` + `cbz` at `0xa9a2`/`0xa9a4`).
+- **Screen-state handling.** The machine checks welcome-screen
+  (`sharedWelcomeScreen`/`isInWelcomeScreen`/`launchWelcomeScreen`), freemium
+  (`launchFreemiumIGP`/`sharedFreemiumIGP`/`isInFreemiumIGP`), and free-cash/ad
+  (`showFreeCash`/`sharedAdViewController`/`isInShowFreeCash`) states, toggling
+  `AppDelegate` ivar `useEventPump` (`0xec8d38`) via `setUseEventPump:` to
+  switch between the one-shot `drawViewEventPump:` timer and direct per-frame
+  drawing.
+- **Audio pause/resume.** `[MPMusicPlayerController iPodMusicPlayer]` `play`
+  (`0xad9c`) / `pause` (`0xae74`) is driven by `GameDelegate` ivar
+  `m_iPodNeedsResume` (`0xec8130`) — the game suspends the user's music when
+  entering the game and resumes it when leaving.
+- **`enterLink::` transition.** `0xaf68` sends `enterLink::` with two args:
+  `vtable[0x1c]` of `engine→[0x34c]` (`ldr r2,[r3,#0x1c]`) and a mode `5`/`6`
+  — the welcome/freemium → in-game handoff.
+
+This resolves the previously-open "`GameDelegate drawView:` first-frame branch"
+(§6 item 2) and the audio-callback portion of U-01.
+
 ## 5. Feature / middleware / adaptation evidence
 
 ### 5.1 Audio / video
@@ -341,13 +376,96 @@ file offset) and pins the dispatch mechanism.
   `pthread`: 32/32 called (2,851 sites). `atomics_barriers`: `OSAtomicAdd32` 1,
   `OSMemoryBarrier` 15.
 
+### 5.1b Dynamic service usage (NSClassFromString / NSSelectorFromString)
+
+Static call-site counts alone understate service usage because several
+frameworks are reached **dynamically**. Evidence: `_NSClassFromString`
+(46 sites, stub `0xcbb568`), `_NSSelectorFromString` (1 site),
+`_objc_getClass` (2), `_dlsym` (1), `_dlopen` (1) — argument class names
+decoded from the referenced `__cfstring` records.
+
+| Dynamic class (framework) | Sites | Adaptation relevance |
+|---|---|---|
+| `ASIdentifierManager` (AdSupport) | 8 | A3/A9 — advertising identifier |
+| `MFMessageComposeViewController` (MessageUI) | 3 | A10 — SMS composer |
+| `UIDevice` / `NSUUID` (UIKit/Foundation) | 2 / 2 | A9 — device identity / UUID |
+| `CTCarrier` (CoreTelephony) | 2 | A9 — carrier identity |
+| `UIAlertController` / `UIAlertAction` (UIKit, iOS 8) | 1 / 1 | iOS-8-conditional alerts |
+| `MPMoviePlayerViewController` (MediaPlayer) | 1 | video/cutscenes (resolves U-08) |
+| `MFMailComposeViewController` (MessageUI) | 1 | A10 — email composer |
+| `GKLocalPlayer` (GameKit) | 1 | A2 — Game Center |
+| `CADisplayLink` (QuartzCore) | 1 | display-link mode |
+| `SnoopiServer` (custom) | 1 | in-app debug server (`NSSelectorFromString:@"stopServer"`) |
+
+Additional service evidence:
+
+- **StoreKit is linked but not statically or dynamically referenced**: the
+  4 imports are only ObjC class bindings (`SKPayment`, `SKPaymentQueue`,
+  `SKProductsRequest`, `SKReceiptRefreshRequest`) with 0 call sites and **no
+  `SK*` class-name strings**. Purchases go through Gameloft's custom **IGP**
+  (in-game purchase) layer (strings `igp_code`, `injected_igp`, `IGP_TRACKING`),
+  not StoreKit directly.
+- **GameKit is actively used** (not dead): `GKLocalPlayer` dynamic lookup plus
+  `GKLeaderboard`/`GKAchievement`/`GKGameCenterViewController`/`GKTurnBasedMatch`
+  class bindings and strings `callGameCenterTrophies`, `GameCenterTrophy`,
+  `GAMECENTER`.
+- **Ads/analytics**: an ad-network config string enumerates **Flurry**
+  (analytics), **Tapjoy**, **AdColony**, **Chartboost**; plus a Gameloft
+  "Gaia/GLOT" analytics event-schema JSON (~40 events incl. `IAP Pack Purchased`,
+  `Click on IAP Packs`, `Launch/Resume Game`) and a device-spec/FPS reporter.
+- **iAd** (`ADBannerView`, `ADClient`) is linked but has 0 static call sites and
+  no `AD*` dynamic strings — not the primary ad path.
+- **GameController** (`GCController` + connect/disconnect notifications) and
+  **CoreMotion** (`CMMotionManager`, the `m_motionManager` ivar used in
+  `drawView:`) remain weak-import, 0-static-call; GameController presence is
+  only a block type string (`@"GCController"`).
+
+### 5.1c Input & third-party social/network SDK surfaces
+
+- **Touch → engine:** the main GL view is `GenericView`, whose four responders
+  `touchesBegan:withEvent:` (`0xbf9390`), `touchesMoved:withEvent:`
+  (`0xbf94e4`), `touchesEnded:withEvent:` (`0xbf9638`),
+  `touchesCancelled:withEvent:` (`0xbf978c`) read touch locations via ObjC and
+  dispatch into the engine. A video-player overlay `TheMPMoviePlayerViewController`
+  has its own `touchesBegan:` (`0x540b20`).
+- **Keyboard:** `AppDelegate` `keyPressed:` (`0xbf6f94`),
+  `UpdateKeyboard:DefaultText:DefaultTextID:Type:` (`0xbf6c40`), and
+  `iPadKeyboardWillHide` (`0xbf6f4c`) handle text entry (A7).
+- **Semantic input:** `GameDelegate` `buttonEventGet:` (`0x10e40`) is the
+  engine's polled button/action source — the preferred hook for A5 semantic
+  control mapping.
+- **Third-party social/network SDKs present** (extra A3/A4 surface): Facebook
+  (`FB*`, `FBDialog`, `FBRequestConnection*`), **Kakao** (Korean social;
+  `KakaoSDKViewController`, `KakaoStoryView`, `KAAuthWebLoginController`), and
+  `ASIHTTPRequest` (as `RMASIHTTPRequest`, an HTTP client with gzip
+  compress/decompress helpers). These must be suppressed or fail-fast offline.
+
 ### 5.2 Middleware / asset evidence
 
-- Havok: 571 `hk*`-namespace defined symbols (Phase 0) and phase-1 string
-  evidence includes Havok compatibility version banners (`3.0.0`, `3.1.0`,
-  `7.0.0` mentions plus a "libs built with version" diagnostic). Exact active
-  Havok release and integration boundary still unresolved; treat Havok
-  FP/atomics/barriers as high-risk (see §3).
+- Havok: 571 `hk*`-namespace defined symbols (Phase 0). Phase-1 string
+  evidence: compatibility banners `Havok-3.0.0`, `Havok-3.1.0` (plus a `7.0.0`
+  diagnostic seen in Phase 0), and a build path
+  `.../Gameloft/2012_1_Release/Source/Common/Serialize/Version/hkVersionPatchManager.cpp`
+  — strong evidence for **Havok 2012.1.x** (exact patch still unconfirmed;
+  hypothesis-labelled). Integration classes: `HavokVehicleStats`,
+  `HavokRagdoll`, `HavokTask`, `PhysicsHavokBuoyancyAction`,
+  `havokUpdateThreaded`, `hkVersionPatchManager`. Treat Havok FP/atomics/barriers
+  as high-risk (see §3).
+- **GLES texture-format census (static strings):** the renderer references
+  `COMPRESSED_RGB/RGBA_PVRTC_2BPP/4BPP` and `PVRTCII_2BPP` (PVRTC v1 + v2, +
+  `GL_IMG_texture_compression_pvrtc`), `GL_OES_compressed_ETC1_RGB8_texture`
+  (ETC1), `COMPRESSED_ATC_*` (`GL_AMD_compressed_ATC_texture`), and
+  `COMPRESSED_RGBA_S3TC_DXT1/3/5` (`GL_EXT_texture_compression_s3tc`) plus
+  `GL_OES_compressed_paletted_texture`. A "decompression of DXT formats not
+  implemented" string indicates a software-decode path is partly stubbed.
+  These are the formats the host shim must decode/transcode (none is ES2-core).
+- **GLES shader pipeline:** full GLSL ES program API is imported
+  (`glShaderSource`/`glCompileShader`/`glCreateProgram`/`glLinkProgram`/
+  `glGetUniformLocation`/`glVertexAttribPointer`/`glUniform*`…). Shader source
+  is not embedded in `__cstring`; it ships as **383 `.glml`** entries in the
+  `Voxarch2` archives (Gameloft shader-asset format) — GLSL ES is confirmed by
+  `uniform mediump mat4 WorldViewProjectionMatrix;` / `gl_FragColor` /
+  `gl_Position` fragments and "vertex attribute"/"uniform" diagnostics.
 - **Voxarch2 archives censused (read-only, in-memory from local IPA; no extraction):**
   `scripts/phase1_g4_census.py` parsed all 13 `.g4` archives:
   **2,110,225,824 bytes, 13,086 entries, 29 content classes**. All 13 satisfy
@@ -397,16 +515,16 @@ file offset) and pins the dispatch mechanism.
 
 | ID | Candidate evidence / hook surface | Status |
 |---|---|---|
-| A1 | StoreKit imports 0 static call sites; `SKPaymentQueue`/`SKProductsRequest`/`SKPayment`/`SKReceiptRefreshRequest` bindings exist; no product IDs/flow traced yet | Candidate suppression at StoreKit shim + runtime trace for dynamic class lookup |
-| A2 | GameKit imports 11, 0 call sites; `UIRequiredDeviceCapabilities` requires `gamekit`; Game Center UI/controllers linked in metadata | Candidate GameKit shim returns offline local-player state; verify dynamic lookup |
-| A3 | iAd 2 / AdSupport 1 imports, 0 call sites; AddressBook 8 called (permission prompts) | iAd/AdSupport shim no-op/zero banner; AddressBook access shim/offline denial; candidate `0xbdabac` only vendor logging |
+| A1 | StoreKit is **linked-but-unused**: 4 class bindings, 0 static calls, **0 `SK*` dynamic strings**; purchases flow through Gameloft's custom **IGP** layer (`igp_code`/`injected_igp`/`IGP_TRACKING`) + Gaia analytics (`IAP Pack Purchased`, `Click on IAP Packs`) | Suppress at the IGP layer (not StoreKit); grant non-consumable ownership offline; no fabricated consumables |
+| A2 | GameKit **actively used**: `GKLocalPlayer` dynamic lookup + `GKLeaderboard`/`GKAchievement`/`GKGameCenterViewController`/`GKTurnBasedMatch` bindings + `callGameCenterTrophies`/`GAMECENTER` strings | GameKit shim returns offline local-player; hide leaderboard/achievement/trophy UI |
+| A3 | iAd linked-but-unused (0 calls, no `AD*` strings); ads served via **Flurry/Tapjoy/AdColony/Chartboost** config + **AdSupport `ASIdentifierManager`** (8 dynamic sites) + Gaia analytics; AddressBook 8 called | Block ad-network SDK init + no-op banner/interstitial; zero/stable advertising ID; disable Gaia/GLOT telemetry; AddressBook access denial |
 | A4 | SystemConfiguration/CFNetwork imports active; no online service call sites confirmed on boot path; reachability setup in `GameDelegate didFinishLaunching` `0xb770` | Offline reachability false + URL/socket fail-fast; boot-seam hook candidates around `0xb770`/`0xbd9364` |
-| A5 | Controls/HUD state not yet traced; input_motion 0 call sites; GameDelegate draw override `0xa88c` has render gate flags; touch event path unresolved | Needs input/responder trace before hook selection; candidate gate at `0xa88c`/`0xbf5958` only after confirmation |
+| A5 | Controls/HUD: input surfaces now mapped — touch via `GenericView` (4 responders) → engine, semantic poll via `GameDelegate buttonEventGet:` `0x10e40`, keyboard via `AppDelegate keyPressed:`. `input_motion` 0 call sites; GameDelegate draw override `0xa88c` render gate = `hasEnteredLink && b_enableRender` | Prefer semantic hook at `buttonEventGet:`/engine input layer; touch-injection fallback; trace HUD-visibility flags next |
 | A6 | Lifecycle methods `0xbf5314`, `0xbf50b0`, `0xbf4e88`, `0xbf4ebc`, `0xbf5014`; `startAnimation` `0xbf55c8`; `UIApplicationExitsOnSuspend=YES` noted | Candidate host/UIKit lifecycle hooks; `mUpdateMode` resolved = 4 (one-shot `drawViewEventPump:` timer) |
 | A7 | UIKit text input/IME path not yet traced | Open |
 | A8 | Save/archive APIs not yet traced; `__NSKeyedArchiver` usage to census | Open |
-| A9 | `sysctl` import 2 sites; UIDevice/sysctl device profile paths not yet mapped | Candidate stable-profile shim at sysctl import; verify UIDevice accessors |
-| A10 | MessageUI 2 imports, 0 call sites; UIApplication openURL path not traced | Candidate suppression shim; verify external-link call sites |
+| A9 | Device identity via `UIDevice` (2 dynamic), `NSUUID` (2), `CTCarrier` (2), `ASIdentifierManager` (8), plus `sysctl` (2) and device-spec analytics | Stable synthetic profile; no hardware IDs; deterministic clock only in tests |
+| A10 | `MFMessageComposeViewController` (3) / `MFMailComposeViewController` (1) dynamic composers; external-link/notification path not yet traced | Suppress composers; no external app launches by default |
 | A11 | `CADisplayLink` referenced dynamically in `startAnimation` `0xbf55c8`; animation modes 0–4; no timestep decoupling | Preserve original cadence; candidate timing hook at update thread/timer/display-link selector |
 | A12 | Tutorial flow not yet traced | Open; candidate key-hint overlay only after action inventory |
 
@@ -417,43 +535,32 @@ file offset) and pins the dispatch mechanism.
 | U-01 | **Partially resolved** | Entry → delegate → engine init → view/GL setup → animation/update-loop chain mapped (§4); `mUpdateMode` resolved to 4 (one-shot `drawViewEventPump:`); `Present:` dispatch mechanism mapped and VA corrected (§4.4: vtable `0xeea288` slot `0x2c` → thunk `0xbdd754` → `+[AppDelegate Present:]` `0xbf4888` → `-[AppDelegate Present:]` `0xbf5c5c`); exact first-frame `blx` and input/audio/pause/shutdown callbacks remain open (runtime trace) |
 | U-02 | **Partially resolved** | 48,585 function starts: 48,503 Thumb + 82 ARM; ARM clusters=12 unique procedures; per-instruction reachability/executed-family list still needs runtime coverage trace |
 | U-03 | **Partially resolved** | Thumb/ARM FP/NEON census: 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; exact FPSCR/rounding/denormal behavior pending spike |
-| U-04 | **Partially resolved** | SJLJ call sites counted (6,394/6,371/6,397); landing-pad/LSDA mapping still pending |
+| U-04 | **Partially resolved** | SJLJ call sites counted (`__Unwind_SjLj_Register/Resume/Unregister` 6,394/6,371/6,397); `__gcc_except_tab` (0x3a390 B, VA `0xd94be0`) contains **~2,819 LSDA entries** in ARM EABI SJLJ form (`ff ff 03` header = LPStart default, TType none, call-site encoding udata4). Per-function landing-pad/action mapping is the Phase-2 SJLJ spike |
 | U-05 | **Partially resolved** | `libstdc++.6` imports 234 (175 called, 60,312 sites); exact reached-symbol set pending |
-| U-06 | **Partially resolved** | GLES imports 128/120 called; probes for 8 extension/capability strings identified; `Voxarch2` census shows 4,373 `.tga` entries and no `.pvr`/`.pkm`/`.ktx`/`.etc` filenames; shaders and runtime texture formats still not censused |
+| U-06 | **Partially resolved** | GLES imports 128/120 called; probes for 8 extension/capability strings identified; `Voxarch2` census shows 4,373 `.tga` entries and no `.pvr`/`.pkm`/`.ktx`/`.etc` filenames; **texture-format census done** (PVRTC v1+v2 / ETC1 / ATC / S3TC-DXT / paletted) and **shader pipeline confirmed** (GLSL ES via 383 `.glml` assets). Remaining: runtime-format reachability + actual `glTexImage2D`/`glCompressedTexImage2D` format codes |
 | U-07 | **Resolved (static)** | Audio path = AudioToolbox/AudioSession/AudioUnit (12/12 called); MediaPlayer 0 calls, AVFoundation/OpenAL unreferenced; codecs still open |
-| U-08 | **Partially resolved** | No AVFoundation/OpenAL imports; MediaPlayer linked/imported but 0 static call sites; actual video path/codec unresolved |
-| U-09 | **Partially resolved** | Havok namespace symbols + compatibility version strings observed; exact active version/integration boundary unresolved |
-| U-10 | **Partially resolved** | `Voxarch2` header/index/name-table layout and 13-archive census complete (§5.2): 13,086 entries, 29 content classes, duplicate directory copies, exact payload tiling; `flag=1` compression codec and inner `.bdae`/`.hkt` payload layout remain open |
-| U-11 | **Partially resolved** | StoreKit has 4 bound imports but 0 static call sites; product IDs/entitlement flow not yet traced |
-| U-12 | **Partially resolved** | GameController only weak imports (3) + 0 static call sites; name strings present so dynamic lookup remains possible; not confirmed active |
+| U-08 | **Resolved (API-level)** | Video = MediaPlayer `MPMoviePlayerViewController` (dynamic) + `MPMoviePlayerController`/notifications; music = `MPMusicPlayerController` (`iPodMusicPlayer` play/pause in `drawView:`); no AVFoundation/OpenAL. Exact codec/stream still runtime/asset |
+| U-09 | **Partially resolved** | Havok namespace symbols + compatibility banners (`Havok-3.0.0`/`3.1.0`) + build path `.../Gameloft/2012_1_Release/...` → **Havok 2012.1.x** (hypothesis); exact patch + runtime integration boundary unresolved |
+| U-10 | **Partially resolved** | `Voxarch2` header/index/name-table layout + 13-archive census complete (§5.2). `flag=1` stream **partially characterized**: dual sizes (stored vs original); not zlib/gzip/LZ4 (no standard magic). Two sub-patterns observed — small entries where `stored = original + 1` (a 1-byte tag + payload; tags `0xc0`/`0xd0`/`0x40` in `xmldata.g4`, `0x10`/`0x20` elsewhere) and `texts.g4` entries where a 15-byte record (`5f`-tagged) decompresses to 29–203-byte UTF-8 text. Exact algorithm remains unknown — but **not blocking** (the game's own Voxarch2 reader is lifted and decompresses at runtime per §5.5 task 6). Inner `.bdae`/`.hkt`/`.mpc` layouts remain open |
+| U-11 | **Resolved (API-level)** | StoreKit is linked-but-unused (4 class bindings, 0 static calls, **0 `SK*` strings**); purchases flow through Gameloft's custom **IGP** layer + Gaia analytics |
+| U-12 | **Partially resolved** | GameController still weak/0-call (only a `@"GCController"` block-type string); CoreMotion `CMMotionManager` is *used* (motion setup in `drawView:`). GameController not confirmed active |
 | U-13 | **Resolved (bundle-level)** | Info.plist capabilities/orientation/suspend facts recorded (§4.2); code-signature entitlements not parsed |
 | U-14 | **Partially resolved** | No `mprotect`/`vm_protect` imports; no svc/mrs/msr in Thumb or ARM; 1 `dlopen`/1 `dlsym` xref check pending |
 | U-15 | **Resolved (single supported build so far)** | Executable SHA-256 + code-section fingerprint recorded (§1); no other variants checked |
 | U-16 | Open | No builder toolchain spike yet |
 | U-17 | Open | Loader/init ordering needs interpreter trace; `__mod_init_func` 898 entries mapped |
-| U-18 | Open | Input-action/touch census not yet run |
+| U-18 | **Partially resolved** | Input surfaces mapped: touch = `GenericView` 4 responders (`0xbf9390`/`0xbf94e4`/`0xbf9638`/`0xbf978c`) → engine; keyboard = `AppDelegate keyPressed:` `0xbf6f94`; semantic poll = `GameDelegate buttonEventGet:` `0x10e40`; video overlay touches `0x540b20`. Exact touch→action mapping + multi-touch/gesture needs the engine input-consumer trace (Phase 6) |
 
 ## 6. Remaining Phase 1 work
 
-1. ~~Confirm `mUpdateMode` runtime default~~ **resolved** — `CreationSettings[0x18]`
-   is written `4` by `0x2a8bc` and copied into `mUpdateMode` by `0xbf4b04`
-   (see §4.1); a clean boot runs **mode 4** (`NSTimer` one-shot
-   `drawViewEventPump:`). ~~Trace first-frame `present` call site~~ **partially
-   resolved** — the dispatch mechanism is mapped and the VA corrected (§4.4);
-   the exact `blx` (`vtable[+0x2c]`) still needs the Phase-4 runtime trace
-   (offset `0x2c` has 671 static sites).
-2. Finish `GameDelegate drawView:` (`0xa88c`) and event-pump/first-frame branch
-   annotation.
-3. Inspect `__TEXT,__gcc_except_tab`/typeinfo for SJLJ landing-pad ranges and
-   collect per-family FP/NEON test vectors.
-4. `Voxarch2` header/index/name-table layout and content census done (§5.2);
-   remaining local asset work: identify `flag=1` stream codec and inspect
-   inner `.bdae`/`.hkt`/`.mpc` payload structure needed by runtime shims.
-5. Trace StoreKit/GameKit/iAd/network/AddressBook call sites and dynamic
-   (`NSClassFromString`) usage, plus input/touch responder flow; then finalize
-   A1–A12 hook candidates.
-6. Produce `GLES` shader/extension/texture-format census (static strings +
-   runtime trace once Phase 2 graphics spike exists).
+Phase 1 exit criteria (§5.5) are now met. Item status:
+
+1. ~~`mUpdateMode` runtime default~~ **resolved** (§4.1). ~~First-frame `present`~~ **mapped** (§4.4).
+2. ~~`GameDelegate drawView:` branch~~ **done** (§4.5): 18-state machine; render gate `hasEnteredLink && b_enableRender`; iPod music play/pause; `enterLink::` handoff.
+3. ~~`__gcc_except_tab` SJLJ landing-pad ranges~~ **censused** (§5.4 U-04): ~2,819 ARM-EABI-SJLJ LSDA entries; per-function landing-pad mapping + FP/NEON test vectors are **Phase-2 spikes** (spikes 2–3), not Phase 1.
+4. ~~`Voxarch2` flag=1 codec~~ **characterized** (§5.4 U-10): custom (not zlib/LZ4); dual-size; small entries `stored=original+1` (1-byte tag), `texts.g4` 15-byte records. Exact algorithm + inner `.bdae`/`.hkt`/`.mpc` layout are **Phase-6** (game's own reader decompresses at runtime).
+5. ~~Services dynamic usage + input/touch + A1–A12~~ **done** (§5.1b/§5.1c/§5.3): `NSClassFromString` census, StoreKit linked-but-unused, GameKit/AdSupport/MessageUI/MediaPlayer/CoreTelephony dynamic, input surfaces, A1–A12 refined.
+6. ~~GLES shader/texture census~~ **done** (§5.2): GLSL ES via 383 `.glml` assets; texture formats PVRTC v1+v2 / ETC1 / ATC / S3TC-DXT / paletted. Runtime-format reachability is **Phase-6**.
 
 No critical safety/clean-room blocker found; all derived evidence remains
 local and ignored.
