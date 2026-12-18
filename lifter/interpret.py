@@ -8,20 +8,29 @@ a flat little-endian ``bytearray``; test programs use in-bounds addresses.
 
 from __future__ import annotations
 
+import math
+import struct
+
 from . import flags as f
 
 
 class QsCpu:
-    """Guest CPU state: 16 registers (r0-r15) + N/Z/C/V flags."""
+    """Guest CPU state: 16 registers (r0-r15) + N/Z/C/V flags + VFP registers.
 
-    __slots__ = ("r", "n", "z", "c", "v")
+    ``vfp`` is the 128-byte VFP register file: 32 single-precision registers
+    (s0-s31) aliased as 16 double-precision registers (d0-d15), little-endian
+    (s(2n), s(2n+1) are the low/high halves of d(n)).
+    """
+
+    __slots__ = ("r", "n", "z", "c", "v", "vfp")
 
     def __init__(self) -> None:
         self.r = [0] * 16
         self.n = self.z = self.c = self.v = 0
+        self.vfp = bytearray(128)
 
     def state(self) -> tuple:
-        return (tuple(self.r), self.n, self.z, self.c, self.v)
+        return (tuple(self.r), self.n, self.z, self.c, self.v, bytes(self.vfp))
 
 
 def _set_nz(cpu: QsCpu, result: int) -> None:
@@ -51,7 +60,7 @@ def run(cpu: QsCpu, memory: bytearray, instrs: list[dict], entry: int = 0, max_s
             pc = instr["target"] if _cond_holds(cpu, instr["cond"]) else pc + 2
         else:
             _step(cpu, memory, instr)
-            pc += 2
+            pc += instr.get("size", 2)
         steps += 1
         if steps > max_steps:
             raise RuntimeError("interpreter step limit exceeded (infinite loop?)")
@@ -156,8 +165,54 @@ def _step(cpu: QsCpu, mem: bytearray, i: dict) -> None:
     elif op == "str":
         addr = r[i["rn"]] + i["imm5"] * 4
         _store32(mem, addr, r[i["rd"]])
+    elif op in ("vadd_f32", "vsub_f32", "vmul_f32"):
+        a = _s_read(cpu, i["vn"])
+        b = _s_read(cpu, i["vm"])
+        res = {"vadd_f32": a + b, "vsub_f32": a - b, "vmul_f32": a * b}[op]
+        _s_write(cpu, i["vd"], res)
+    elif op in ("vadd_f64", "vsub_f64", "vmul_f64"):
+        a = _d_read(cpu, i["vn"])
+        b = _d_read(cpu, i["vm"])
+        res = {"vadd_f64": a + b, "vsub_f64": a - b, "vmul_f64": a * b}[op]
+        _d_write(cpu, i["vd"], res)
+    elif op in ("vcmp_f32", "vcmp_f64"):
+        a = _s_read(cpu, i["vd"]) if op == "vcmp_f32" else _d_read(cpu, i["vd"])
+        b = _s_read(cpu, i["vm"]) if op == "vcmp_f32" else _d_read(cpu, i["vm"])
+        _vcmp_flags(cpu, a, b)
     else:
         raise ValueError(f"unknown op {op!r}")
+
+
+def _vcmp_flags(cpu: QsCpu, a: float, b: float) -> None:
+    """Set N/Z/C/V for a VFP compare (vcmp + vmrs APSR_nzcv, FPSCR semantics)."""
+    if math.isnan(a) or math.isnan(b):
+        cpu.n = cpu.z = 0
+        cpu.c = cpu.v = 1
+    elif a == b:
+        cpu.n = cpu.v = 0
+        cpu.z = cpu.c = 1
+    elif a > b:
+        cpu.n = cpu.z = cpu.v = 0
+        cpu.c = 1
+    else:
+        cpu.n = 1
+        cpu.z = cpu.c = cpu.v = 0
+
+
+def _s_read(cpu: QsCpu, n: int) -> float:
+    return struct.unpack_from("<f", cpu.vfp, 4 * n)[0]
+
+
+def _s_write(cpu: QsCpu, n: int, val: float) -> None:
+    struct.pack_into("<f", cpu.vfp, 4 * n, val)
+
+
+def _d_read(cpu: QsCpu, n: int) -> float:
+    return struct.unpack_from("<d", cpu.vfp, 8 * n)[0]
+
+
+def _d_write(cpu: QsCpu, n: int, val: float) -> None:
+    struct.pack_into("<d", cpu.vfp, 8 * n, val)
 
 
 def _load32(mem: bytearray, addr: int) -> int:

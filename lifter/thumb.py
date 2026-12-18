@@ -83,6 +83,60 @@ def _encode_instr(item: tuple) -> int:
     raise ValueError(f"unknown instruction {op!r}")
 
 
+# VFP/NEON (32-bit Thumb-2) operations supported by the micro-spike. Encodings
+# were derived from clang --target=armv7-apple-ios output (see the ADR/notes);
+# single vs double register field positions differ (VFP splits the 5th register
+# bit across the two halfwords).
+VFP_OPS = {
+    "vadd_f32", "vadd_f64", "vsub_f32", "vsub_f64",
+    "vmul_f32", "vmul_f64", "vcmp_f32", "vcmp_f64",
+}
+
+
+def _encode_vfp(item: tuple) -> list:
+    op = item[0]
+    kind, sz = {
+        "vadd_f32": ("add", 0), "vadd_f64": ("add", 1),
+        "vsub_f32": ("sub", 0), "vsub_f64": ("sub", 1),
+        "vmul_f32": ("mul", 0), "vmul_f64": ("mul", 1),
+        "vcmp_f32": ("cmp", 0), "vcmp_f64": ("cmp", 1),
+    }[op]
+    if kind == "cmp":
+        _, vd, vm = item
+        vn = 0  # vcmp's Vn field is fixed (not a register)
+    else:
+        _, vd, vn, vm = item
+
+    if kind == "cmp":
+        hw1 = 0xEEB4
+        if sz == 0:
+            hw1 |= (vd & 1) << 6
+        hw2 = (0xA << 8 if sz == 0 else 0xB << 8) | (1 << 6)
+    else:
+        hw1 = 0xEE20  # bit5 set; bit4 = 0 for mul
+        if kind in ("add", "sub"):
+            hw1 |= 1 << 4
+        if sz == 0:
+            hw1 |= ((vn >> 1) & 0xF) | ((vd & 1) << 6)
+        else:
+            hw1 |= vn & 0xF
+        hw2 = 0xA << 8 if sz == 0 else 0xB << 8
+        if kind == "sub":
+            hw2 |= 1 << 6
+    if sz == 0:
+        hw2 |= ((vd >> 1) & 0xF) << 12 | ((vn & 1) << 7) | ((vm & 1) << 5) | ((vm >> 1) & 0xF)
+    else:
+        hw2 |= (vd & 0xF) << 12 | (vm & 0xF)
+    return [hw1, hw2]
+
+
+def _halfwords(item: tuple) -> list:
+    """Return the 16-bit halfwords for a non-label, non-branch instruction."""
+    if item[0] in VFP_OPS:
+        return _encode_vfp(item)
+    return [_encode_instr(item)]
+
+
 def encode(program: list) -> bytes:
     """Assemble a program (list of instruction tuples and ("label", name) items)."""
     labels: dict[str, int] = {}
@@ -91,7 +145,7 @@ def encode(program: list) -> bytes:
         if item[0] == "label":
             labels[item[1]] = addr
         else:
-            addr += 2
+            addr += 4 if item[0] in VFP_OPS else 2
 
     out = bytearray()
     addr = 0
@@ -103,11 +157,12 @@ def encode(program: list) -> bytes:
             target = labels[label]
             off = (target - addr - 4) >> 1
             assert -128 <= off <= 127, f"branch out of range: {off}"
-            hw = (0b1101 << 12) | (COND[cond] << 8) | (off & 0xFF)
+            hws = [(0b1101 << 12) | (COND[cond] << 8) | (off & 0xFF)]
         else:
-            hw = _encode_instr(item)
-        out += struct.pack("<H", hw)
-        addr += 2
+            hws = _halfwords(item)
+        for hw in hws:
+            out += struct.pack("<H", hw)
+            addr += 2
     return bytes(out)
 
 
@@ -120,10 +175,41 @@ def decode(data: bytes) -> list[dict]:
     instrs: list[dict] = []
     addr = 0
     while addr + 2 <= len(data):
-        hw = struct.unpack_from("<H", data, addr)[0]
-        instrs.append(_decode_halfword(hw, addr))
-        addr += 2
+        hw1 = struct.unpack_from("<H", data, addr)[0]
+        if (hw1 >> 11) >= 0b11101:  # 32-bit Thumb-2 (VFP/NEON)
+            hw2 = struct.unpack_from("<H", data, addr + 2)[0]
+            d = _decode_vfp(hw1, hw2, addr)
+            addr += 4
+        else:
+            d = _decode_halfword(hw1, addr)
+            addr += 2
+        d["size"] = 4 if d["op"] in VFP_OPS else 2
+        instrs.append(d)
     return instrs
+
+
+def _decode_vfp(hw1: int, hw2: int, addr: int) -> dict:
+    """Decode a 32-bit VFP instruction (vadd/vsub/vmul/vcmp, single & double)."""
+    sz = (hw2 >> 8) & 1  # 0 = single, 1 = double
+    if sz == 0:
+        vd = (((hw2 >> 12) & 0xF) << 1) | ((hw1 >> 6) & 1)
+        vn = ((hw1 & 0xF) << 1) | ((hw2 >> 7) & 1)
+        vm = ((hw2 & 0xF) << 1) | ((hw2 >> 5) & 1)
+    else:
+        vd = (hw2 >> 12) & 0xF
+        vn = hw1 & 0xF
+        vm = hw2 & 0xF
+
+    if ((hw1 >> 4) & 0xF) == 0b1011:  # vcmp
+        op = "vcmp"
+    elif (hw1 >> 4) & 1:  # add/sub
+        op = "vsub" if (hw2 >> 6) & 1 else "vadd"
+    else:  # mul
+        op = "vmul"
+    name = f"{op}_{'f64' if sz else 'f32'}"
+    if op == "vcmp":
+        return {"op": name, "vd": vd, "vm": vm, "addr": addr}
+    return {"op": name, "vd": vd, "vn": vn, "vm": vm, "addr": addr}
 
 
 def _decode_halfword(hw: int, addr: int) -> dict:

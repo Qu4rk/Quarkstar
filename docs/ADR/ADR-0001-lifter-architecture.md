@@ -71,15 +71,20 @@ is not settled here.
 - **Cost:** flag semantics and the `QsCpu` boundary must be kept explicit in every
   future instruction family; the interpreter and emitter must stay independent to
   preserve the oracle's value.
-- **Open:** VFP/NEON lowering, atomics/exclusives, IT blocks, ARM-mode (non-Thumb)
-  decode, and indirect dispatch are not yet in the subset — they are the next
-  lifter increments (Spike 2 continuation / Phase 4).
+- **Open:** NEON *vector* lowering, atomics/exclusives, IT blocks, ARM-mode
+  (non-Thumb) decode, and indirect dispatch are not yet in the subset. VFP
+  *scalar* FP is now covered: `vadd/vsub/vmul/vcmp` (single + double) with
+  explicit IEEE-754 semantics and FPSCR→NZCV flag mapping (vcmp), whose Thumb-2
+  encodings were derived byte-exact from clang `armv7-apple-ios`. Still deferred:
+  `vmov`/`vcvt`, full FPSCR (rounding-mode/FTZ/denormal) control, and NEON
+  vectors — the next lifter increments (Spike 2 continuation / Phase 4).
 
 ## Verification
 
 ```bash
 python3 -m unittest tests.lift.test_thumb -v        # 17 decoder/flag/interpreter tests
 python3 -m unittest tests.lift.test_lift_micro -v   # 6 differential tests (clang)
+python3 -m unittest tests.lift.test_vfp -v          # 13 VFP encoding + FP-semantics differential tests
 ```
 
-Both observed passing on 2026-12-18 (see the Phase 2 progress-log entry).
+Observed passing on 2026-12-18 (see the Phase 2 progress-log entry).

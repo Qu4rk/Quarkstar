@@ -119,7 +119,7 @@ Each meaningful progress entry should state:
 
 ### 3.2 In progress
 
-- **Phase 2 (NA-09): ADRs 0001–0006 written; spikes 1–3 done.** ADRs accepted: 0001 (lifter architecture), 0003 (ABI/guest-memory/exception), 0005 (PC adaptation policy), 0006 (testing oracles). ADRs proposed (spike-gated): 0002 (builder/toolchain), 0004 (graphics/audio). Spikes done: 1 (ABI probe, `tests/abi/`), 2 (lifter micro, `lifter/`), 3 (SJLJ, `runtime/sjlj.py`). **Blocked:** spikes 4–6 need ANGLE+GPU / a clean Windows VM / an audio backend — not available on this macOS host.
+- **Phase 2 (NA-09): ADRs 0001–0006 written; spikes 1–3 done + VFP scalar FP added to the lifter.** ADRs accepted: 0001 (lifter architecture), 0003 (ABI/guest-memory/exception), 0005 (PC adaptation policy), 0006 (testing oracles). ADRs proposed (spike-gated): 0002 (builder/toolchain), 0004 (graphics/audio). Spikes done: 1 (ABI probe, `tests/abi/`), 2 (lifter micro, `lifter/`), 3 (SJLJ, `runtime/sjlj.py`); the lifter now also covers VFP scalar FP (`vadd/vsub/vmul/vcmp`, single+double, `tests/lift/test_vfp.py`). **Blocked:** spikes 4–6 need ANGLE+GPU / a clean Windows VM / an audio backend — not available on this macOS host.
 - Remaining Phase 1 sub-items deferred per plan: exact first-frame present `blx` (Phase 4), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
 
 ### 3.3 Not started
@@ -986,6 +986,18 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - **Blockers / unknowns:** Spikes 4–6 are environment-constrained: **Spike 4** needs ANGLE + D3D11 (Windows) or ANGLE+Metal/GL + GPU; **Spike 5** needs a clean Windows 10/11 VM with no dev tools; **Spike 6** needs a host audio backend. None are available on this macOS host. This is the remaining gate to *locking* D-007/D-008 per §5.6.
 - **Next agent should:** either (a) run a host-independent PVRTC software-decode sub-spike (the testable core of Spike 4), or (b) obtain a clean Windows VM to run Spike 5. If neither resource is available, Phase 2 is at a hard environment boundary and the remaining spikes must be deferred to a Windows/GPU host.
 
+### 2026-12-18 — Phase 2 slice 5: VFP/NEON lifter extension (Spike 2 continuation) (build mode agent, OpenCode)
+
+- **Scope / Next Action ID:** NA-09 (Phase 2) — fifth vertical slice: extend the lifter to VFP scalar FP (the "VFP/NEON sample" in Spike 2's scope).
+- **Result:** Added a VFP register file (128 bytes = 32 singles / 16 doubles) to `QsCpu` and implemented `vadd`/`vsub`/`vmul`/`vcmp` (single + double) across the full pipeline — assembler/decoder (`lifter/thumb.py`), reference interpreter (`lifter/interpret.py`), and C emitter (`lifter/emit_c.py`) — with explicit IEEE-754 semantics and FPSCR→NZCV flag mapping for `vcmp` (incl. NaN → unordered C=V=1). The Thumb-2 VFP encodings (and the scattered single-precision register-bit layout) were derived byte-exact from clang `armv7-apple-ios` output, not guessed.
+- **Evidence:** `python3 -m unittest tests.lift.test_vfp -v` → 13 OK (14/14 encodings match clang bytes; decode round-trips; differential interpreter-vs-lifted-C on f32/f64 add/sub/mul rounding, signed zero, subnormal, inf/NaN, vcmp flags equal/less/unordered, and FP-flag→conditional-branch). Full suite → 78 OK.
+- **Verification observed:** `python3 -m unittest discover -s tests` → `Ran 78 tests ... OK`; `python3 scripts/check_clean_room.py` → worktree 38 file(s), 0 violation(s).
+- **Files changed (tracked):** `lifter/thumb.py`, `lifter/interpret.py`, `lifter/emit_c.py`, `tests/lift/test_vfp.py`, `docs/ADR/ADR-0001-lifter-architecture.md`, `AGENTS.md`.
+- **Local artifacts created (ignored):** none (generated C written to temp dirs during tests).
+- **Clean-room check:** `python3 scripts/check_clean_room.py --staged` to run before commit; original source/tests only.
+- **Blockers / unknowns:** `vmov`/`vcvt`, full FPSCR control (rounding mode/FTZ/denormal), and NEON *vector* ops remain (U-03); atomics/LDREX-STREX, IT blocks, ARM-mode decode, indirect dispatch remain. These are the next lifter increments (Phase 4).
+- **Next agent should:** continue with the next lifter increment (ARM-mode decode / IT blocks / atomics) or Spike 4's host-independent PVRTC decode; spikes 4–6 remain environment-gated.
+
 ---
 
 ## 12. Active Work / Claims
@@ -1049,7 +1061,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - [ ] **NA-09 — Phase 2 ADRs + spikes.**
   - Write ADR-0001…0006; run ABI, lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, and audio/video spikes per §5.6.
   - Acceptance: ADRs accepted; D-007/D-008 locked or pivoted; tests for ABI and spikes exist; exit criteria of §5.6 observed.
-  - **In progress.** All six ADRs written (0001/0003/0005/0006 accepted; 0002/0004 proposed pending spikes). Spikes 1 (ABI), 2 (lifter micro), 3 (SJLJ) done with tests. **Blocked:** spikes 4–6 need ANGLE+GPU / a clean Windows VM / an audio backend — none available on this macOS host; D-007/D-008 therefore cannot be locked yet per §5.6. Remaining testable increment: a host-independent PVRTC software-decode sub-spike.
+  - **In progress.** All six ADRs written (0001/0003/0005/0006 accepted; 0002/0004 proposed pending spikes). Spikes 1 (ABI), 2 (lifter micro), 3 (SJLJ) done with tests; lifter also covers VFP scalar FP (`vadd/vsub/vmul/vcmp`, single+double). **Blocked:** spikes 4–6 need ANGLE+GPU / a clean Windows VM / an audio backend — none available on this macOS host; D-007/D-008 therefore cannot be locked yet per §5.6. Remaining testable increment: further lifter families (ARM-mode/IT/atomics) or a host-independent PVRTC decode sub-spike.
 
 - [ ] **NA-10 — Phase 3 scaffolding.**
   - Only after NA-09: create CMake/Cargo workspace, CLI skeletons, synthetic fixture pipeline, CI, shard codegen, VA manifest/crash mapping, Builder backend MVP per §5.7.
@@ -1065,7 +1077,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 |---|---|---|---|
 | U-01 | **Partially resolved** — entry → delegate → engine init → view/GL setup → animation/update loop mapped (§4.4, `docs/PHASE1_FINDINGS.md` §4); `mUpdateMode` resolved = 4 (one-shot `drawViewEventPump:`; `startAnimation` mode switch 1..4 decoded); `Present:` dispatch mechanism mapped + VA corrected (§4.4: vtable `0xeea288` slot `0x2c` → thunk `0xbdd754` → `+[AppDelegate Present:]` `0xbf4888` → `-[AppDelegate Present:]` `0xbf5c5c`). Remaining: exact first-frame present `blx` (`vtable[+0x2c]`, 671 static sites), `GameDelegate drawView:` branch, shutdown/input/audio callbacks | Interpreter/runtime trace with shim logs to resolve the object identity at the `vtable[+0x2c]` dispatch | Phase 4–5 |
 | U-02 | **Partially resolved** — 48,585 function starts: 48,503 Thumb + 82 ARM in 2 clusters (11,766 B, 12 unique procedures). A reference interpreter now exists (`lifter/interpret.py`) but covers only a Thumb-1 subset so far | Runtime coverage trace on interpreter to freeze executed instruction families | Lifter scope |
-| U-03 | **Partially resolved** — 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; 0 system/SVC. ABI-level FP convention **resolved** (ADR-0003: softfp, FP in core registers, no HFA). Remaining: FPSCR/rounding/denormal/FTZ *lowering* semantics | Synthetic FP vector probes (Spike 2/4); xrefs to FPSCR writes | FP/NEON lowering |
+| U-03 | **Partially resolved** — 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; 0 system/SVC. ABI-level FP convention **resolved** (ADR-0003: softfp, FP in core registers, no HFA). Scalar VFP arithmetic/compare lowering **proven** (Spike 2 continuation: `vadd/vsub/vmul/vcmp` single+double, IEEE-754 + NaN/±0/subnormal, FPSCR→NZCV). Remaining: FPSCR *control* (rounding mode/FTZ/denormal), `vmov`/`vcvt`, NEON vector ops | Synthetic FP vector probes + FPSCR-write xrefs (Phase 4) | FP/NEON lowering |
 | U-04 | **Partially resolved** — SJLJ call sites 6,394/6,371/6,397; `__cxa_*` call counts recorded; `__gcc_except_tab` (~2,819 ARM-EABI-SJLJ LSDA entries) censused. Spike 3 proved the unwind/restore state machine (`runtime/sjlj.py`); remaining: per-function LSDA landing-pad *mapping* + exact `jmp_buf` layout | Parse `__gcc_except_tab` LSDA entries + synthetic SJLJ stress test | SJLJ manager/lifter |
 | U-05 | **Partially resolved** — `libstdc++.6` 234 imports (175 called, 60,312 sites); exact reached-symbol set pending. ABI probe done; ADR-0003 pins the `__cxa_*`/SJLJ/`operator new`/RTTI shim model | Xrefs to each import; ABI probes (NA-09) | C++ shim layer |
 | U-06 | **Partially resolved** — GLES 128 imports (120 called, 448 sites); 8 extension/capability probes identified; `Voxarch2` census shows 4,373 `.tga` entries; **texture-format census done** (PVRTC v1+v2/ETC1/ATC/S3TC-DXT/paletted) and **shader pipeline confirmed** (GLSL ES via 383 `.glml`). Remaining: runtime-format reachability + exact `glTexImage2D`/`glCompressedTexImage2D` codes | Phase 2 graphics spike + Phase 6 runtime census | Graphics/Phase 6 |
