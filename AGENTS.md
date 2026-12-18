@@ -6,10 +6,10 @@
 | Field | Value |
 |---|---|
 | Last updated | 2026-12-18 |
-| Current phase | **Phase 2 in progress** — NA-09 slice 1 done (ADR-0003 + ABI probe); ADR-0001/0002/0004/0005/0006 + spikes 2–6 remain |
+| Current phase | **Phase 2 in progress** — NA-09 slices 1–2 done (ADR-0001 + ADR-0003; ABI + lifter micro-spikes); ADR-0002/0004/0005/0006 + spikes 3–6 remain |
 | Current milestone | M0 complete — M1 not started |
-| Overall status | Phase 1 complete; Phase 2 underway: AAPCS32/softfp guest ABI verified empirically and encoded in `tests/abi/` + ADR-0003 accepted; remaining ADRs and capability spikes next |
-| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs complete; Phase 2 ABI model/tests added |
+| Overall status | Phase 1 complete; Phase 2 underway: AAPCS32/softfp guest ABI encoded in `tests/abi/` (ADR-0003) and a working decode→lift→C→oracle lifter loop in `lifter/` + `tests/lift/` (ADR-0001); remaining ADRs and spikes next |
+| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs complete; Phase 2 ABI model + lifter micro-spike added |
 
 ---
 
@@ -119,14 +119,14 @@ Each meaningful progress entry should state:
 
 ### 3.2 In progress
 
-- **Phase 2 (NA-09) slice 1 complete** — ADR-0003 (ABI/guest-memory/exception model) accepted + Spike 1 (ABI probe) done: AAPCS32/softfp guest calling convention verified empirically (clang `armv7-apple-ios` cross-compile + disassembly) and encoded as `tests/abi/aapcs32.py` (reference model) + `tests/abi/test_aapcs32.py` (15 tests) + `tests/abi/check_compiler.py` (empirical re-derivation). Remaining Phase 2: ADR-0001/0002/0004/0005/0006 + spikes 2–6.
+- **Phase 2 (NA-09) slices 1–2 complete** — (1) ADR-0003 + Spike 1 (ABI probe): AAPCS32/softfp guest calling convention verified empirically and encoded in `tests/abi/` (15 tests + compiler check). (2) ADR-0001 + Spike 2 (lifter micro-spike): minimal Thumb-1 decoder + explicit-flag C emitter + reference interpreter in `lifter/`, with 17 unit + 6 differential tests proving decode→lift→C→oracle bit-exact agreement. Remaining Phase 2: ADR-0002/0004/0005/0006 + spikes 3–6.
 - Remaining Phase 1 sub-items deferred per plan: exact first-frame present `blx` (Phase 4), SJLJ landing-pad mapping (Phase 2 spike 3), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
 
 ### 3.3 Not started
 
-- Phase 2 ADRs ADR-0001/0002/0004/0005/0006 and capability spikes 2–6 (lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, audio/video).
+- Phase 2 ADRs ADR-0002/0004/0005/0006 and capability spikes 3–6 (SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, audio/video).
 - Phases 3–9 and milestones M1–M9.
-- No implementation source files exist yet; only analysis tooling/test fixtures, documentation, and this document.
+- No runtime/host/builder implementation yet; current Phase 2 artifacts are the ABI model, the lifter micro-spike, and ADRs.
 
 ### 3.4 Milestone status
 
@@ -950,6 +950,18 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - **Blockers / unknowns:** residual risk recorded in ADR-0003 + §14: composite *tight-packing* matches modern clang but the AAPCS32 spec text phrases it as "store+LDM"; re-verify against the actual binary in Phase 5 for mixed-member structs (uniform-member structs like CGRect/CGPoint/CGSize are unaffected). Modern clang may differ from the 2013–2014 game compiler.
 - **Next agent should:** continue NA-09 with **ADR-0001 (lifter architecture)** and/or **Spike 2 (lifter micro-spike)**, or Spike 3 (SJLJ) — the ABI model above is the input to lifter/bridge codegen.
 
+### 2026-12-18 — Phase 2 slice 2: ADR-0001 + lifter micro-spike (build mode agent, OpenCode)
+
+- **Scope / Next Action ID:** NA-09 (Phase 2) — second vertical slice: ADR-0001 (lifter architecture) + Spike 2 (lifter micro-spike).
+- **Result:** Built a working decode→lift→C→oracle loop and wrote ADR-0001. New `lifter/` package: `thumb.py` (Thumb-1 assembler + decoder for a 16-instruction subset: movs/cmp_imm/adds/subs imm+reg, adcs/sbcs/cmp_reg, lsls/lsrs/asrs, ldr/str, b<c>, bx), `flags.py` (explicit 32-bit flag semantics: add32/sub32 with N/Z/C/V including signed overflow; sub = add(a,~b,cin)), `interpret.py` (reference interpreter/oracle), `emit_c.py` (C emitter producing `void qs_fn(QsCpu*)` with goto control flow and no host-flag dependence). The lifted C matches the interpreter bit-exactly on registers, flags, and a memory checksum.
+- **Evidence:** `python3 -m unittest tests.lift.test_thumb -v` → 17 OK (encoder/decoder round-trips + flag edge cases + interpreter programs incl. 64-bit carry chain and conditional-branch loop); `python3 -m unittest tests.lift.test_lift_micro -v` → 6 OK (differential: interpreter vs compiled lifted C on arithmetic-flags/overflow, 64-bit ADC chain, subtract-borrow, load/store roundtrip, shift-carry, conditional loop). Full suite `python3 -m unittest discover -s tests` → 57 OK.
+- **Verification observed:** 57/57 tests pass; `python3 scripts/check_clean_room.py` → worktree 28 file(s), 0 violation(s).
+- **Files changed (tracked):** `lifter/__init__.py`, `lifter/thumb.py`, `lifter/flags.py`, `lifter/interpret.py`, `lifter/emit_c.py`, `tests/lift/__init__.py`, `tests/lift/test_thumb.py`, `tests/lift/test_lift_micro.py`, `docs/ADR/ADR-0001-lifter-architecture.md`, `AGENTS.md`.
+- **Local artifacts created (ignored):** none (generated C written to temp dirs during tests, not the workspace).
+- **Clean-room check:** `python3 scripts/check_clean_room.py --staged` to run before commit; all files original source/tests/docs, no game data.
+- **Blockers / unknowns:** subset does not yet cover VFP/NEON, atomics/LDREX-STREX, IT blocks, ARM-mode (non-Thumb) decode, or indirect dispatch — recorded as next lifter increments (ADR-0001 §6). These are Spike 2 continuation / Phase 4.
+- **Next agent should:** continue NA-09 with **Spike 3 (SJLJ)** (synthetic setjmp/throw landing-pad emulation — de-risks risk #3) or **ADR-0006 (testing oracles)** which the interpreter/oracle work already feeds; then ADR-0002/0004/0005.
+
 ---
 
 ## 12. Active Work / Claims
@@ -1013,7 +1025,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - [ ] **NA-09 — Phase 2 ADRs + spikes.**
   - Write ADR-0001…0006; run ABI, lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, and audio/video spikes per §5.6.
   - Acceptance: ADRs accepted; D-007/D-008 locked or pivoted; tests for ABI and spikes exist; exit criteria of §5.6 observed.
-  - **In progress.** Slice 1 done 2026-12-18: **ADR-0003 accepted** + **Spike 1 (ABI probe)** — AAPCS32/softfp model encoded in `tests/abi/` (see §11 entry). Remaining: ADR-0001 (lifter architecture), ADR-0002 (builder/toolchain), ADR-0004 (graphics/audio), ADR-0005 (adaptation policy), ADR-0006 (testing oracles); spikes 2–6 (lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder clean-VM, audio/video).
+  - **In progress.** Slice 1 (ADR-0003 + ABI probe) and slice 2 (ADR-0001 + lifter micro-spike) done 2026-12-18 (see §11). Remaining: ADR-0002 (builder/toolchain), ADR-0004 (graphics/audio), ADR-0005 (adaptation policy), ADR-0006 (testing oracles); spikes 3–6 (SJLJ, graphics/ANGLE/PVRTC, builder clean-VM, audio/video).
 
 - [ ] **NA-10 — Phase 3 scaffolding.**
   - Only after NA-09: create CMake/Cargo workspace, CLI skeletons, synthetic fixture pipeline, CI, shard codegen, VA manifest/crash mapping, Builder backend MVP per §5.7.
@@ -1028,7 +1040,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 | ID | Unknown | Probe | Blocking |
 |---|---|---|---|
 | U-01 | **Partially resolved** — entry → delegate → engine init → view/GL setup → animation/update loop mapped (§4.4, `docs/PHASE1_FINDINGS.md` §4); `mUpdateMode` resolved = 4 (one-shot `drawViewEventPump:`; `startAnimation` mode switch 1..4 decoded); `Present:` dispatch mechanism mapped + VA corrected (§4.4: vtable `0xeea288` slot `0x2c` → thunk `0xbdd754` → `+[AppDelegate Present:]` `0xbf4888` → `-[AppDelegate Present:]` `0xbf5c5c`). Remaining: exact first-frame present `blx` (`vtable[+0x2c]`, 671 static sites), `GameDelegate drawView:` branch, shutdown/input/audio callbacks | Interpreter/runtime trace with shim logs to resolve the object identity at the `vtable[+0x2c]` dispatch | Phase 4–5 |
-| U-02 | **Partially resolved** — 48,585 function starts: 48,503 Thumb + 82 ARM in 2 clusters (11,766 B, 12 unique procedures) | Runtime coverage trace on interpreter to freeze executed instruction families | Lifter scope |
+| U-02 | **Partially resolved** — 48,585 function starts: 48,503 Thumb + 82 ARM in 2 clusters (11,766 B, 12 unique procedures). A reference interpreter now exists (`lifter/interpret.py`) but covers only a Thumb-1 subset so far | Runtime coverage trace on interpreter to freeze executed instruction families | Lifter scope |
 | U-03 | **Partially resolved** — 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; 0 system/SVC. ABI-level FP convention **resolved** (ADR-0003: softfp, FP in core registers, no HFA). Remaining: FPSCR/rounding/denormal/FTZ *lowering* semantics | Synthetic FP vector probes (Spike 2/4); xrefs to FPSCR writes | FP/NEON lowering |
 | U-04 | **Partially resolved** — SJLJ call sites 6,394/6,371/6,397; `__cxa_*` call counts recorded; `__gcc_except_tab` (~2,819 ARM-EABI-SJLJ LSDA entries) censused | Per-function landing-pad mapping + synthetic SJLJ stress test = Phase 2 spike | SJLJ manager/lifter |
 | U-05 | **Partially resolved** — `libstdc++.6` 234 imports (175 called, 60,312 sites); exact reached-symbol set pending. ABI probe done; ADR-0003 pins the `__cxa_*`/SJLJ/`operator new`/RTTI shim model | Xrefs to each import; ABI probes (NA-09) | C++ shim layer |
