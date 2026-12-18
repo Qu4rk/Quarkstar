@@ -1,0 +1,87 @@
+# Quarkstar clean-room ignores.
+# Game-derived and locally generated material must never be tracked (see AGENTS.md §0).
+
+# Local / generated working directories
+local_inputs
+local_run
+build
+out
+dist
+target
+node_modules
+.cache
+cmake-build-*
+
+# Game inputs, bundles, archives, and RE artifacts
+*.ipa
+*.g4
+*.app
+*.appex
+Payload
+SC_Info
+*.gpr
+*.gpr.lock
+*.rep
+*.gzf
+
+# Generated lifted code, captures, and local golden material
+generated
+shards
+captures
+golden
+*.log
+
+# Compiled binaries, objects, and toolchain caches
+*.o
+*.obj
+*.a
+*.lib
+*.lo
+*.la
+*.exe
+*.dll
+*.dylib
+*.so
+*.so.*
+*.dSYM
+*.pdb
+*.idb
+*.ilk
+*.exp
+*.class
+*.pyc
+__pycache__
+*.gch
+*.pch
+*.pcm
+*.module
+CMakeCache.txt
+CMakeFiles
+cmake_install.cmake
+compile_commands.json
+*.ninja
+.ninja_deps
+.ninja_log
+*.tlog
+*.ipch
+*.sdf
+*.suo
+*.user
+*.vcxproj.*
+*.xcodeproj
+*.xcworkspace
+DerivedData
+
+# OS / editor junk
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN
+.idea
+.vscode
+*.swp
+*~
