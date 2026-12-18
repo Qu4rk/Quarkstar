@@ -6,6 +6,7 @@ game data or derived artifacts are used.
 
 from __future__ import annotations
 
+import io
 import json
 import struct
 import sys
@@ -17,7 +18,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts import phase1_hazards, phase1_imports, phase1_manifest  # noqa: E402
+from scripts import (  # noqa: E402
+    phase1_g4_census,
+    phase1_hazards,
+    phase1_imports,
+    phase1_manifest,
+)
 
 
 class HazardCensusTests(unittest.TestCase):
@@ -164,6 +170,110 @@ class ManifestParserTests(unittest.TestCase):
         self.assertEqual(phase1_manifest.MachO._sleb(b"\x40", 0), (-64, 1))
         with self.assertRaises(ValueError):
             phase1_manifest.MachO._uleb(b"\x80", 0)
+
+
+class G4CensusTests(unittest.TestCase):
+    @staticmethod
+    def _build_synthetic(files: list[tuple[str, int, bytes, int]]) -> bytes:
+        count = len(files)
+        names = b"".join(name.encode("utf-8") + b"\0" for name, _, _, _ in files)
+        name_offsets: list[int] = []
+        name_cursor = 0
+        for name, _, _, _ in files:
+            name_offsets.append(name_cursor)
+            name_cursor += len(name.encode("utf-8")) + 1
+        copy1 = 0x80
+        copy2 = copy1 + count * 36
+        name_off = copy1 + 2 * count * 36
+        data_base = name_off + len(names)
+        cursor = data_base
+        entries = bytearray()
+        payload = bytearray()
+        for i, (_, flag, chunk, original) in enumerate(files):
+            entries += struct.pack(
+                "<Q4I", 0x100 + i, flag, len(chunk), original, cursor
+            )
+            payload += chunk
+            cursor += len(chunk)
+        secondary = b"\0" * (count * 8)
+        directory = (
+            bytes(entries)
+            + struct.pack(f"<{count}I", *name_offsets)
+            + secondary
+        )
+        header = bytearray(0x80)
+        header[0:8] = b"Voxarch2"
+        values = {
+            8: 0,
+            12: 2,
+            16: count,
+            20: len(names),
+            24: 0x80,
+            28: copy2,
+            32: copy1 + count * 24,
+            36: copy2 + count * 24,
+            40: name_off,
+            44: 0x1A7DAF1C,
+            48: 0x12B9B0A1,
+            52: copy1 + count * 28,
+            56: copy2 + count * 28,
+            60: 0,
+            64: 0x11111111,
+            68: 0x22222222,
+            72: 0x11111111,
+            76: 0x22222222,
+            80: 0x33333333,
+            84: 0x44444444,
+            88: 0x33333333,
+            92: 0x44444444,
+        }
+        for off, value in values.items():
+            struct.pack_into("<I", header, off, value)
+        return bytes(header + directory + directory + names + payload)
+
+    def test_parse_synthetic_archive_and_content_classes(self) -> None:
+        data = self._build_synthetic(
+            [
+                ("alpha.bin", 1, b"\x01\x02\x03\x04", 10),
+                ("beta.txt", 0, b"hello!", 0),
+            ]
+        )
+        result = phase1_g4_census.parse_archive(
+            io.BytesIO(data), len(data), "Payload/Example.app/synthetic.g4"
+        )
+        self.assertEqual(result["entry_count"], 2)
+        self.assertEqual(result["flag_counts"], {"0": 1, "1": 1})
+        self.assertEqual(result["content_classes"], {"bin": 1, "txt": 1})
+        self.assertEqual(result["stored_payload_bytes"], 10)
+        self.assertEqual(result["original_payload_bytes"], 10)
+        self.assertTrue(result["index_copies_equal"])
+        self.assertTrue(result["payload_tiling_exact"])
+        self.assertEqual(result["entries"][0]["offset"], result["data_base"])
+
+    def test_texts_g4_entries_are_content_keys_not_extensions(self) -> None:
+        data = self._build_synthetic([("global.english", 1, b"abc", 20)])
+        result = phase1_g4_census.parse_archive(
+            io.BytesIO(data), len(data), "Payload/Example.app/texts.g4"
+        )
+        self.assertEqual(result["content_classes"], {"text-key": 1})
+
+    def test_rejects_magic_index_copy_and_payload_violations(self) -> None:
+        data = self._build_synthetic([("alpha.bin", 0, b"abcd", 0)])
+        bad_magic = bytearray(data)
+        bad_magic[0] ^= 0xFF
+        with self.assertRaises(phase1_g4_census.VoxarchError):
+            phase1_g4_census.parse_archive(io.BytesIO(bytes(bad_magic)), len(data), "a.g4")
+
+        copy2 = 0x80 + 36
+        bad_copy = bytearray(data)
+        bad_copy[copy2] ^= 0x01
+        with self.assertRaises(phase1_g4_census.VoxarchError):
+            phase1_g4_census.parse_archive(io.BytesIO(bytes(bad_copy)), len(data), "a.g4")
+
+        bad_offset = bytearray(data)
+        struct.pack_into("<I", bad_offset, 0x80 + 20, 0xFFFF)
+        with self.assertRaises(phase1_g4_census.VoxarchError):
+            phase1_g4_census.parse_archive(io.BytesIO(bytes(bad_offset)), len(data), "a.g4")
 
 
 if __name__ == "__main__":

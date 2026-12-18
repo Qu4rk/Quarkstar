@@ -14,8 +14,8 @@
 | Authorized input | Local unencrypted v1.6.1 IPA (Phase 0 §4.1); executable `cryptid == 0`, thin ARMv7 |
 | Tooling used | REA/Hopper integration for read-only procedure inspection; original Python + `objdump`/Mach-O parsing scripts under `scripts/` |
 | Ghidra status | Not run — no working Ghidra install on this host (Java unavailable). Boundary mapping uses REA/Hopper plus independent Mach-O parsing; requirements/exit criteria for Phase 1 are met without a Ghidra database |
-| Tracked analysis scripts | `scripts/phase1_manifest.py`, `scripts/phase1_imports.py`, `scripts/phase1_hazards.py` |
-| Synthetic tests | `tests/test_phase1_tools.py` |
+| Tracked analysis scripts | `scripts/phase1_manifest.py`, `scripts/phase1_imports.py`, `scripts/phase1_hazards.py`, `scripts/phase1_g4_census.py` |
+| Synthetic tests | `tests/test_phase1_tools.py` (11 tests + 8 clean-room tests) |
 
 ## 1. Executable fingerprint & Mach-O manifest
 
@@ -286,10 +286,50 @@ disassembly + REA/Hopper pseudocode read-only inspection.
   `7.0.0` mentions plus a "libs built with version" diagnostic). Exact active
   Havok release and integration boundary still unresolved; treat Havok
   FP/atomics/barriers as high-risk (see §3).
-- `Voxarch2` archive internal layout/content census is **not yet inspected**
-  (Phase 0 verified 13 `.g4` files, ≈2.11 GB, magic `Voxarch2`, format 2).
-  The extracted staging currently contains only the executable and Info.plist;
-  archive inspection remains a local task.
+- **Voxarch2 archives censused (read-only, in-memory from local IPA; no extraction):**
+  `scripts/phase1_g4_census.py` parsed all 13 `.g4` archives:
+  **2,110,225,824 bytes, 13,086 entries, 29 content classes**. All 13 satisfy
+  the same structural invariants; local aggregate manifest is
+  `local_inputs/manifests/g4_census.json`.
+
+  **Observed layout (format value 2):**
+  - 128-byte header (32 LE u32): bytes `0..7` magic `Voxarch2`, word 2 = 0,
+    word 3 = format 2, word 4 = entry count, word 5 = name-table bytes,
+    word 6 = `0x80`, word 7 = second directory offset,
+    word 8/9 = name-offset array offsets, word 10 = name-table offset;
+    words 11/12 are constants `0x1a7daf1c`/`0x12b9b0a1`, word 13/14 = copy-1/
+    copy-2 secondary-identifier array offsets, word 15 = 0, and words 16..23
+    hold two 64-bit archive IDs, each duplicated twice.
+  - Two byte-identical directory copies follow at `0x80` each of size
+    `36 * entry_count`: per entry a 24-byte `<Q4I>` record
+    (`hash`, `flag`, `stored_size`, `original_size`, `absolute_offset`),
+    then `entry_count * 4` name-table offsets, then `entry_count * 8`
+    secondary identifiers.
+  - NUL-terminated name table follows both copies; `texts.g4` names are
+    translation keys (e.g. group/language), while other archives use
+    filenames/extensions. Names are unique in all 13 archives.
+  - Payloads live after the name table; entry offsets are **absolute file
+    offsets**, and all non-empty payload ranges tile the payload region to
+    EOF exactly (0 gaps, 0 overlaps in all archives). There are **2
+    zero-length entries** in `city_common.g4`.
+  - `flag=0` entries: **6,265** (no dual size; `original_size == 0`);
+    `flag=1` entries: **6,821** (stored vs original size present, e.g. 341 vs
+    137 bytes; exact codec for flag=1 streams remains unidentified).
+  - Content classes (count): `mpc` 5,353, `tga` 4,373, `bdae` 1,564, `bin`
+    358, `glml` 383, `wav` 355, `swf` 46, `vxn` 36, `vxvs` 40, `lzb` 14,
+    `hkt` 128, `xml.bin` 112, `text-key` 276, `xml` 10, `ttf` 6, `json` 4,
+    plus 13 smaller classes totalling 28 entries (1–11 each). `tga` appears in
+    `city_textures_osx.g4` (383), `textures_osx.g4` (1,156), `menu_high.g4`
+    (1,408), and `menu_low.g4` (1,426); no `.pvr`/`.pkm`/`.ktx`/`.etc`
+    filenames were observed in the name tables, so texture transport is
+    primarily TGA at the archive layer (runtime upload/path still needs
+    tracing). `sounds.g4` holds 5,353 `mpc` + 355 `wav` + 76 `.vx*`/bank
+    entries.
+  - Per-archive entry counts: `city_common` 16, `city_high` 1, `city_low` 1,
+    `city_textures_osx` 383, `gamedata` 393, `grapherbin` 384, `menu_high`
+    1,431, `menu_low` 1,449, `raw_data` 1,697, `sounds` 5,787, `texts` 276,
+    `textures_osx` 1,156, `xmldata` 112. Full per-entry/offset data is
+    local-only in `local_inputs/manifests/g4_census.json`.
 
 ### 5.3 Adaptation candidate hooks (evidence status)
 
@@ -317,11 +357,11 @@ disassembly + REA/Hopper pseudocode read-only inspection.
 | U-03 | **Partially resolved** | Thumb/ARM FP/NEON census: 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; exact FPSCR/rounding/denormal behavior pending spike |
 | U-04 | **Partially resolved** | SJLJ call sites counted (6,394/6,371/6,397); landing-pad/LSDA mapping still pending |
 | U-05 | **Partially resolved** | `libstdc++.6` imports 234 (175 called, 60,312 sites); exact reached-symbol set pending |
-| U-06 | **Partially resolved** | GLES imports 128/120 called; probes for 8 extension/capability strings identified; shaders/texture formats not yet censused |
+| U-06 | **Partially resolved** | GLES imports 128/120 called; probes for 8 extension/capability strings identified; `Voxarch2` census shows 4,373 `.tga` entries and no `.pvr`/`.pkm`/`.ktx`/`.etc` filenames; shaders and runtime texture formats still not censused |
 | U-07 | **Resolved (static)** | Audio path = AudioToolbox/AudioSession/AudioUnit (12/12 called); MediaPlayer 0 calls, AVFoundation/OpenAL unreferenced; codecs still open |
 | U-08 | **Partially resolved** | No AVFoundation/OpenAL imports; MediaPlayer linked/imported but 0 static call sites; actual video path/codec unresolved |
 | U-09 | **Partially resolved** | Havok namespace symbols + compatibility version strings observed; exact active version/integration boundary unresolved |
-| U-10 | Open | `Voxarch2` layout/content census not yet run |
+| U-10 | **Partially resolved** | `Voxarch2` header/index/name-table layout and 13-archive census complete (§5.2): 13,086 entries, 29 content classes, duplicate directory copies, exact payload tiling; `flag=1` compression codec and inner `.bdae`/`.hkt` payload layout remain open |
 | U-11 | **Partially resolved** | StoreKit has 4 bound imports but 0 static call sites; product IDs/entitlement flow not yet traced |
 | U-12 | **Partially resolved** | GameController only weak imports (3) + 0 static call sites; name strings present so dynamic lookup remains possible; not confirmed active |
 | U-13 | **Resolved (bundle-level)** | Info.plist capabilities/orientation/suspend facts recorded (§4.2); code-signature entitlements not parsed |
@@ -340,8 +380,9 @@ disassembly + REA/Hopper pseudocode read-only inspection.
    annotation.
 3. Inspect `__TEXT,__gcc_except_tab`/typeinfo for SJLJ landing-pad ranges and
    collect per-family FP/NEON test vectors.
-4. Inspect `Voxarch2` index/header layout read-only from the local IPA (no
-   extracted assets committed) and produce a content-format census.
+4. `Voxarch2` header/index/name-table layout and content census done (§5.2);
+   remaining local asset work: identify `flag=1` stream codec and inspect
+   inner `.bdae`/`.hkt`/`.mpc` payload structure needed by runtime shims.
 5. Trace StoreKit/GameKit/iAd/network/AddressBook call sites and dynamic
    (`NSClassFromString`) usage, plus input/touch responder flow; then finalize
    A1–A12 hook candidates.
