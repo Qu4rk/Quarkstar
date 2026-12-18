@@ -213,12 +213,12 @@ disassembly + REA/Hopper pseudocode read-only inspection.
 | App launch | `0xbf4e3c` | Stores delegate self at global `0xf051c8`; sets foreground flag; allocates engine object (0x410 B) via `sub_2b9b0`/`0x2b9b0` → constructor `0x23ed4` (vtable `0xe40538`); stores pointer at `0xf051cc`; calls `sub_bd9364` |
 | Engine bring-up | `0xbd9364` | Calls `sub_be2f88`, `sub_be324c`, `sub_be37cc`, `sub_bd93b0`; invokes engine vtable slot +0x14 (`0x2a8bc`) with platform info pointer; if returns 1 calls `sub_be3be8` |
 | Engine init slot +0x14 | `0x2a8bc` (`0x276f4` is slot +0x28) | Builds platform info; calls `0xbd9404` → `0xbdabac` (queries `glGetString(GL_VENDOR)` for `gfx.gl.vendor` logging) and `-[AppDelegate InitView:infos:]` `0xbf4b04`; also `sub_bda738`, `sub_becac8`, `sub_2a6f4`, `operator new(0x7c)` |
-| View/controller init | `0xbf4b04` | Copies 0x294-byte `CreationSettings`; creates `GLRenderingFramework` via `getRenderingFrameworkWith:andUpdate:` if absent; sets `mUpdateMode = CreationSettings[0x18]` (`r10[0x6]`); if mode 1 and iOS < 3.1 → mode 2 (not triggered on min iOS 6.0); calls `createMainWindow`; registers orientation notifications; calls `startAnimation`; calls `0xbeb968`/`0xbdf214` based on status-bar orientation |
+| View/controller init | `0xbf4b04` | Copies 0x294-byte `CreationSettings` into a new object; creates `GLRenderingFramework` via `getRenderingFrameworkWith:andUpdate:` if absent; sets `mUpdateMode` (self+0x20) = `CreationSettings[0x18]` (`0xbf4c4a`/`0xbf4c50`); calls `createMainWindow`; registers orientation notifications; calls `startAnimation`; calls `0xbeb968`/`0xbdf214` based on status-bar orientation |
 | Rendering framework init | `0xbf9920` | Creates `EAGLContext` with API 2 when settings flags have bit 2, else API 1 when bit 0 + flag bit 1; creates shared contexts via `initWithAPI:sharegroup:`; stores context; sets current context |
 | Window creation | `0xbf61c0` | Creates `UIWindow`; `createUIViewController` `0xbf618c`; `createViewForScreen:` `0xbf663c` selects `MainGLView` or `GenericGLView` via framework `newView:` `0xbf9b40` (`+getRenderingFrameworkWith:andUpdate:` `0xbf9b70`) |
-| Animation start | `0xbf55c8` | If not animating and `mUpdateMode <= 4`: mode 0 = `CADisplayLink` with `@selector(drawView:)`; mode 1 = `NSTimer`; mode 2 = spawns update thread object (vtable `0xeeae08`, thread slot at `0xeeae10` → `0xbf807d`/code `0xbf807c`), priority arg `0x1f`; default = `NSTimer`. Sets `animating = 1` |
+| Animation start | `0xbf55c8` | If not animating, `tbb` switch on `mUpdateMode-1` for modes 1..4 (else no-op): mode 1 → `CADisplayLink` `displayLinkWithTarget:selector:` with `@selector(drawView:)` + `setFrameInterval:` + `addToRunLoop:forMode:`; mode 2 → `NSTimer` repeating `drawView:`; mode 3 → `NSThread` `detachNewThreadSelector:@selector(cocoaThread:)` (update-thread object at self+0x28, vtable `0xeeae00`); mode 4 → `NSTimer` one-shot `drawViewEventPump:`. Sets `animating = 1` |
 | Update thread loop | `0xbf807c` | Checks engine global `0xf051cc`; calls `sub_bd93b0` (sets EAGL current context); calls `sub_bda418(engine, 0)` (dispatches `Prepare:` and normalizes bool); while engine field `arg0[0x5]` (`sub_bda368`) == 1: creates `NSAutoreleasePool`, calls engine vtable slot +0x28 = `0x276f4`, drains pool |
-| Engine tick/render slot +0x28 | `0x276f4` | Calls `0x27730` when global byte `0xecb6c4 != 0`; calls `0x27c88(engine, 0)`; calls `(**0x46bbe0())()`; calls `0x2cf224(0x3d8b8())`. `0x27730` contains `ldrex`/`strex` + `dmb` initialization work; `0x27c88` contains engine update logic; exact first-frame `present` call still unresolved |
+| Engine tick/render slot +0x28 | `0x276f4` | Calls `0x27730` when global byte `0xecb6c4 != 0`; calls `0x27c88(engine, 0)`; calls `(**0x46bbe0())()`; calls `0x2cf224(0x3d8b8())`. `0x27730` contains `ldrex`/`strex` + `dmb` initialization work; `0x27c88` → `0xbda378` (prepare path `0xbd8494`/`0xbdb0c8`, tail `0xbdf28c`); first-frame `present` narrowed to wrapper `0xbdd754` (`[AppDelegate Present:]`, called via data pointer at `0xee62b4`); exact call site still open |
 | Direct draw path | `0xbf5958` | `-[AppDelegate drawView:]`: resolves active `EAGLContext` via `0xbf7f38`; if not modal, engine non-nil, foreground, calls engine vtable +0x28 (`0x276f4`); restores previous context |
 | Delegate draw override | `0xa88c` | `-[GameDelegate drawView:]` 1,876-byte state machine; calls motion hooks and `[super drawView:]` in branches guarded by `hasEnteredLink == 0` and `b_enableRender != 0`; exact first-frame branch unresolved |
 | Event-pump variant | `0xbf5b44` / `0xbf5aa4` | `drawViewEventPump:` calls `PumpEvents:AndDraw:`; pump drains run loop (`CFRunLoopRunInMode` default mode, timeout `0xffff`) while status == 4 and calls `[self drawView:0]` when requested |
@@ -226,7 +226,27 @@ disassembly + REA/Hopper pseudocode read-only inspection.
 | GL view setup/present | `0xbf8e2c` / `0xbf8e78` | `GenericGLView prepare` binds framebuffer OES; `present` handles MSAA resolve/blit or `glResolveMultisampleFramebufferAPPLE` then `presentRenderbuffer`; `createFrameBuffer` `0xbf86fc`, `setupFrameBuffer` `0xbf877c`, `initGL` `0xbf9168`, `layoutSubviews` `0xbf8ff0` |
 | Lifecycle | `0xbf5314`, `0xbf50b0`, `0xbf4e88`, `0xbf4ebc`, `0xbf5014` | Become-active sets foreground=1 + `GetDisplayStatus:1`; resign-active calls `DisconnectDisplay:1`, foreground=0; background/foreground/terminate mutate foreground flag and call `0xbeb968`/`0xbdf214` |
 
-### 4.1 GL capability probe evidence
+### 4.1 `mUpdateMode` resolution (verified)
+
+The active `mUpdateMode` is fixed at startup to **4** (no runtime variance observed in
+the initializer):
+
+- `0x2a8bc` (engine init slot +0x14) builds a `CreationSettings` struct and
+  unconditionally writes `4` to offset `+0x18` (`0x2a908 movs r0,#4` →
+  `0x2a91c str r0,[r4,#0x18]`), then calls `0xbd9404(engine, settings)`.
+- `0xbd9404` copies `settings[0x24] → engine[0x28]` and
+  `settings[0x28] → engine[0x34]`, then calls `0xbdabac(engine[0x30c], settings)`.
+- `0xbdabac` sends `[AppDelegate InitView:infos:]` with `arg1 = settings` and
+  `arg2 = delegate+0x34` (an inline `PlatformInfo`).
+- `0xbf4b04` stores `settings[0x18]` into `mUpdateMode` (self+0x20).
+
+Consequently `startAnimation` selects **mode 4** on a clean boot: a one-shot
+`NSTimer` (`scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:NO`)
+targeting `@selector(drawViewEventPump:)`. `drawViewEventPump:` (`0xbf5b44`)
+pumps the run loop (`CFRunLoopRunInMode`, default mode) while status == 4 and
+dispatches `[self drawView:0]` when requested.
+
+### 4.2 GL capability probe evidence
 
 - `0xbf814c` (local pseudo) calls `glGetString(0x1f02)` / `glGetString(0x1f03)`
   and `strstr`-checks for: `GL_OES_stencil1`, `GL_OES_stencil4`,
@@ -241,7 +261,7 @@ disassembly + REA/Hopper pseudocode read-only inspection.
   call sites (`EAGLContext` class, `glBeginQueryEXT`, `glEndQueryEXT`,
   `glInvalidateFramebuffer`, EAGL color-format/drawable-property constants).
 
-### 4.2 Device capabilities & bundle constraints (Info.plist)
+### 4.3 Device capabilities & bundle constraints (Info.plist)
 
 - `UIRequiredDeviceCapabilities`: `gamekit`, `gyroscope`, `armv7`,
   `opengles-2`.
@@ -340,7 +360,7 @@ disassembly + REA/Hopper pseudocode read-only inspection.
 | A3 | iAd 2 / AdSupport 1 imports, 0 call sites; AddressBook 8 called (permission prompts) | iAd/AdSupport shim no-op/zero banner; AddressBook access shim/offline denial; candidate `0xbdabac` only vendor logging |
 | A4 | SystemConfiguration/CFNetwork imports active; no online service call sites confirmed on boot path; reachability setup in `GameDelegate didFinishLaunching` `0xb770` | Offline reachability false + URL/socket fail-fast; boot-seam hook candidates around `0xb770`/`0xbd9364` |
 | A5 | Controls/HUD state not yet traced; input_motion 0 call sites; GameDelegate draw override `0xa88c` has render gate flags; touch event path unresolved | Needs input/responder trace before hook selection; candidate gate at `0xa88c`/`0xbf5958` only after confirmation |
-| A6 | Lifecycle methods `0xbf5314`, `0xbf50b0`, `0xbf4e88`, `0xbf4ebc`, `0xbf5014`; `startAnimation` `0xbf55c8`; `UIApplicationExitsOnSuspend=YES` noted | Candidate host/UIKit lifecycle hooks; `mUpdateMode` unknown (see §6) |
+| A6 | Lifecycle methods `0xbf5314`, `0xbf50b0`, `0xbf4e88`, `0xbf4ebc`, `0xbf5014`; `startAnimation` `0xbf55c8`; `UIApplicationExitsOnSuspend=YES` noted | Candidate host/UIKit lifecycle hooks; `mUpdateMode` resolved = 4 (one-shot `drawViewEventPump:` timer) |
 | A7 | UIKit text input/IME path not yet traced | Open |
 | A8 | Save/archive APIs not yet traced; `__NSKeyedArchiver` usage to census | Open |
 | A9 | `sysctl` import 2 sites; UIDevice/sysctl device profile paths not yet mapped | Candidate stable-profile shim at sysctl import; verify UIDevice accessors |
@@ -352,7 +372,7 @@ disassembly + REA/Hopper pseudocode read-only inspection.
 
 | ID | Current status | Evidence |
 |---|---|---|
-| U-01 | **Partially resolved** | Entry → delegate → engine init → view/GL setup → animation/update-loop chain mapped (§4); exact first-frame present call, active `mUpdateMode`, and input/audio/pause/shutdown callbacks remain open |
+| U-01 | **Partially resolved** | Entry → delegate → engine init → view/GL setup → animation/update-loop chain mapped (§4); `mUpdateMode` resolved to 4 (one-shot `drawViewEventPump:`); exact first-frame present call site and input/audio/pause/shutdown callbacks remain open |
 | U-02 | **Partially resolved** | 48,585 function starts: 48,503 Thumb + 82 ARM; ARM clusters=12 unique procedures; per-instruction reachability/executed-family list still needs runtime coverage trace |
 | U-03 | **Partially resolved** | Thumb/ARM FP/NEON census: 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; exact FPSCR/rounding/denormal behavior pending spike |
 | U-04 | **Partially resolved** | SJLJ call sites counted (6,394/6,371/6,397); landing-pad/LSDA mapping still pending |
@@ -373,9 +393,12 @@ disassembly + REA/Hopper pseudocode read-only inspection.
 
 ## 6. Remaining Phase 1 work
 
-1. Confirm `mUpdateMode` runtime default from `CreationSettings[0x18]` origin
-   (initializer path from `0x2a8bc`/platform setup) and first-frame render →
-   present call inside `0x276f4`/`0x27c88`/`0x2cf224`.
+1. ~~Confirm `mUpdateMode` runtime default~~ **resolved** — `CreationSettings[0x18]`
+   is written `4` by `0x2a8bc` and copied into `mUpdateMode` by `0xbf4b04`
+   (see §4.1); a clean boot runs **mode 4** (`NSTimer` one-shot
+   `drawViewEventPump:`). Remaining: exact first-frame render → `present` call
+   site (narrowed to `0xbdd754` via `0xee62b4`; still to trace from
+   `0x276f4`/`0x27c88`/`0x2cf224`).
 2. Finish `GameDelegate drawView:` (`0xa88c`) and event-pump/first-frame branch
    annotation.
 3. Inspect `__TEXT,__gcc_except_tab`/typeinfo for SJLJ landing-pad ranges and

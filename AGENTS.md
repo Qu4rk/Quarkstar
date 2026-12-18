@@ -118,7 +118,7 @@ Each meaningful progress entry should state:
 
 ### 3.2 In progress
 
-- Phase 1 remaining measurement items (NA-05/06/07/08): runtime `mUpdateMode` + exact first-frame present call; remaining boot lifecycle/input/audio/shutdown callbacks; SJLJ landing-pad mapping; inner `Voxarch2` flag-1 codec and `.bdae`/`.hkt`/`.mpc` payload layout; StoreKit/GameKit/iAd/network/AddressBook dynamic-usage trace; shader/texture-format census; A1–A12 hook candidate validation.
+- Phase 1 remaining measurement items (NA-05/06/07/08): `mUpdateMode` **resolved** = 4 (one-shot `drawViewEventPump:` NSTimer; `startAnimation` mode switch 1..4 decoded); exact first-frame present call site; remaining boot lifecycle/input/audio/shutdown callbacks; SJLJ landing-pad mapping; inner `Voxarch2` flag-1 codec and `.bdae`/`.hkt`/`.mpc` payload layout; StoreKit/GameKit/iAd/network/AddressBook dynamic-usage trace; shader/texture-format census; A1–A12 hook candidate validation.
 
 ### 3.3 Not started
 
@@ -226,7 +226,8 @@ Each meaningful progress entry should state:
 | GL probes | `0xbf814c` checks `GL_OES_stencil1/4/8`, `GL_OES_packed_depth_stencil`, `GL_OES_depth24/32`, `GL_APPLE_framebuffer_multisample`, `GL_EXT_discard_framebuffer`; GLES 128 imports / 120 called |
 | Audio/services static usage | AudioToolbox/AudioSession/AudioUnit 12/12 called; MediaPlayer 10 imports/0 calls; AVFoundation/OpenAL unreferenced. Services: AddressBook 8 called; StoreKit/GameKit/iAd/AdSupport/MessageUI/AddressBookUI 0 calls; input_motion 4 weak imports/0 calls |
 | Bundle constraints | `UIRequiredDeviceCapabilities = [gamekit, gyroscope, armv7, opengles-2]`; `MinimumOSVersion 6.0`; `UIApplicationExitsOnSuspend = YES`; orientations Portrait + Landscape L/R |
-| Unresolved boot details | Active `mUpdateMode` (from `CreationSettings[0x18]`); exact first-frame present call inside `0x276f4`/`0x27c88`/`0x2cf224`; `GameDelegate drawView:` (`0xa88c`) first-frame branch; shutdown/input/audio callbacks |
+| `mUpdateMode` resolved | Active = **4**, written by `0x2a8bc` → `CreationSettings[0x18]`, copied by `0xbf4b04` into self+0x20; `startAnimation` `tbb` switch maps modes 1..4 = CADisplayLink `drawView:` / NSTimer `drawView:` / NSThread `cocoaThread:` / NSTimer one-shot `drawViewEventPump:` |
+| Unresolved boot details | Exact first-frame present call site (narrowed to `0xbdd754` `[AppDelegate Present:]` via data pointer `0xee62b4`); `GameDelegate drawView:` (`0xa88c`) first-frame branch; shutdown/input/audio callbacks |
 | Havok | 571 `hk*` namespace symbols; compatibility version strings for `3.0.0`/`3.1.0`/`7.0.0` present; exact active version/boundary unresolved |
 | Voxarch2 | Format 2 layout mapped: 128-byte header, two identical `36*count` directory copies, NUL name table, absolute-offset payloads tiling EOF; 13 archives / 13,086 entries / 2,110,225,824 bytes; 29 content classes (4,373 `.tga`, 5,353 `.mpc`, 1,564 `.bdae`); flag=1 stream codec still unknown |
 
@@ -898,6 +899,18 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - **Blockers / unknowns:** `flag=1` stream compression codec unidentified; inner `.bdae`/`.hkt`/`.mpc` payload layouts not yet inspected; shader/texture-format runtime census and dynamic service/input traces remain.
 - **Next agent should:** continue Phase 1 with first-frame present call / `mUpdateMode` resolution, then SJLJ landing-pad mapping or GLES shader/texture runtime census (§6 of findings).
 
+### 2026-12-18 — `mUpdateMode`/`startAnimation` decode + present-wrapper narrowing (build mode agent, OpenCode)
+
+- **Scope / Next Action IDs:** NA-05 (boot-to-first-frame seam) — resolve `mUpdateMode` origin and the animation-mode switch; narrow the first-frame `present` call.
+- **Result:** `mUpdateMode` is fixed at startup to **4**. Chain: `0x2a8bc` (engine init slot +0x14) writes `4` to `CreationSettings[0x18]` (`0x2a908`/`0x2a91c`) and calls `0xbd9404(engine, settings)`; `0xbd9404` copies `settings[0x24]→engine[0x28]`, `settings[0x28]→engine[0x34]`, calls `0xbdabac(engine[0x30c], settings)`; `0xbdabac` sends `[AppDelegate InitView:infos:]` with `arg1=settings`, `arg2=delegate+0x34` (inline `PlatformInfo`); `0xbf4b04` copies `settings[0x18]` into `mUpdateMode` (self+0x20). `startAnimation` `0xbf55c8` `tbb` switch (subs #1, cmp #3, bhi) maps modes 1..4: 1→`CADisplayLink displayLinkWithTarget:selector:` + `@selector(drawView:)`/`setFrameInterval:`/`addToRunLoop:forMode:`; 2→`NSTimer` repeating `drawView:`; 3→`NSThread detachNewThreadSelector:@selector(cocoaThread:)` (thread object self+0x28, vtable `0xeeae00`); 4→`NSTimer` one-shot `drawViewEventPump:`. Classrefs resolved via bind manifest: `0xec7a80=NSTimer`, `0xec7a84=NSRunLoop`, `0xec7d24=NSThread`, `0xec7d0c=AppDelegate`. Identified `[AppDelegate …]` wrappers: `0xbda418`=`Prepare:`, `0xbda3f8`=`GetFrameBufferAtScreenIndex:`, `0xbdd754`=`Present:` (tail-call; pointer `0xbdd755` stored in `__data` at `0xee62b4`). First-frame present narrowed to `0xbdd754`; exact call site still to trace from `0x276f4`/`0x27c88`/`0x2cf224`.
+- **Evidence:** `objdump` text disassembly + `local_inputs/manifests/bindings.json` symbol lookups; VAs above.
+- **Verification observed:** none re-run this step (docs/ledger update only); tests + clean-room scanner to run before commit.
+- **Files changed (tracked):** `docs/PHASE1_FINDINGS.md`, `AGENTS.md`.
+- **Local artifacts created (ignored):** none (read-only in-memory probes).
+- **Clean-room check:** pending before commit.
+- **Blockers / unknowns:** exact first-frame present call site; `GameDelegate drawView:` `0xa88c` branch; input/audio/shutdown callbacks; SJLJ landing pads; `Voxarch2` `flag=1` codec; shader/texture census; dynamic service/input usage.
+- **Next agent should:** trace the `0xee62b4` present-call site (who calls `0xbdd754`) to close first-frame present, then continue SJLJ/GLES/input probes.
+
 ---
 
 ## 12. Active Work / Claims
@@ -941,7 +954,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - [ ] **NA-05 — Trace boot-to-first-frame seam.**
   - From `LC_MAIN entryoff 0xbd4fed`, identify `main`, `UIApplicationMain` target/delegate, launch/root view/controller, EAGL/display-link callbacks, engine init/update/render/input/audio/pause/shutdown callbacks.
   - Acceptance: commit-safe seam table in `docs/PHASE1_FINDINGS.md` with VAs and evidence; unknowns recorded in §14.
-  - **Partially completed 2026-12-18:** seam mapped from entry through delegate/engine init/view/GL setup/animation dispatch/update-thread loop/engine render slot `0x276f4`, `Prepare:`/`Present:` and GL view prepare/present, lifecycle methods; remaining: runtime `mUpdateMode`, exact first-frame present call, `GameDelegate drawView:` branch, input/audio/shutdown callbacks (see `docs/PHASE1_FINDINGS.md` §6).
+  - **Partially completed 2026-12-18:** seam mapped from entry through delegate/engine init/view/GL setup/animation dispatch/update-thread loop/engine render slot `0x276f4`, `Prepare:`/`Present:` and GL view prepare/present, lifecycle methods; `mUpdateMode` resolved (=4, one-shot `drawViewEventPump:`; `startAnimation` mode switch 1..4 decoded). Remaining: exact first-frame present call site, `GameDelegate drawView:` branch, input/audio/shutdown callbacks (see `docs/PHASE1_FINDINGS.md` §6).
 
 - [ ] **NA-06 — Freeze and classify all imports + ObjC metadata (Phase 1).**
   - Produce local manifest for all 1,138 imports; classify per §5.5 task 4; list ObjC runtime imports (36 by libobjc ordinal; 30 called) and 208 classes/8 categories/58 protocols; note `objc_msgSend_stret`, `Super2`, block symbols.
@@ -974,7 +987,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 
 | ID | Unknown | Probe | Blocking |
 |---|---|---|---|
-| U-01 | **Partially resolved** — entry → delegate → engine init → view/GL setup → animation/update loop mapped (§4.4, `docs/PHASE1_FINDINGS.md` §4). Remaining: active `mUpdateMode`, exact first-frame present call, `GameDelegate drawView:` branch, shutdown/input/audio callbacks | Interpreter/runtime trace with shim logs; xref of `CreationSettings[0x18]` origin | Phase 4–5 |
+| U-01 | **Partially resolved** — entry → delegate → engine init → view/GL setup → animation/update loop mapped (§4.4, `docs/PHASE1_FINDINGS.md` §4); `mUpdateMode` resolved = 4 (one-shot `drawViewEventPump:`; `startAnimation` mode switch 1..4 decoded). Remaining: exact first-frame present call site (narrowed to `0xbdd754` via `0xee62b4`), `GameDelegate drawView:` branch, shutdown/input/audio callbacks | Interpreter/runtime trace with shim logs; trace `0xee62b4` present-call xrefs | Phase 4–5 |
 | U-02 | **Partially resolved** — 48,585 function starts: 48,503 Thumb + 82 ARM in 2 clusters (11,766 B, 12 unique procedures) | Runtime coverage trace on interpreter to freeze executed instruction families | Lifter scope |
 | U-03 | **Partially resolved** — 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; 0 system/SVC. Remaining: FPSCR/rounding/denormal semantics | Synthetic FP vector probes in Phase 2 spike; xrefs to FPSCR writes | FP/NEON lowering |
 | U-04 | **Partially resolved** — SJLJ call sites 6,394/6,371/6,397; `__cxa_*` call counts recorded; landing pads not mapped | LSDA/exception-table scan from `__gcc_except_tab` + synthetic SJLJ stress test | SJLJ manager/lifter |
