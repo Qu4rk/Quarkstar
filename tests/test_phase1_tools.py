@@ -1,0 +1,170 @@
+"""Synthetic self-tests for the Phase 1 original analysis helpers.
+
+All fixtures are hand-built synthetic bytes/text in temporary directories. No
+game data or derived artifacts are used.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts import phase1_hazards, phase1_imports, phase1_manifest  # noqa: E402
+
+
+class HazardCensusTests(unittest.TestCase):
+    def test_mnemonic_base_normalizes_condition_suffix(self) -> None:
+        self.assertEqual(phase1_hazards.mnemonic_base("ldrne.w"), "ldr")
+        self.assertEqual(phase1_hazards.mnemonic_base("strexeq"), "strex")
+        self.assertEqual(phase1_hazards.mnemonic_base("bne"), "b")
+        self.assertEqual(phase1_hazards.mnemonic_base("ldrex"), "ldrex")
+
+    def test_compute_arm_ranges_uses_next_start_and_skips_thumb(self) -> None:
+        starts = [0x1000, 0x1004, 0x1008, 0x100C, 0x2001, 0x2008]
+        self.assertEqual(
+            phase1_hazards.compute_arm_ranges(starts, 0x2100),
+            [
+                (0x1000, 0x1004),
+                (0x1004, 0x1008),
+                (0x1008, 0x100C),
+                (0x100C, 0x2001),
+                (0x2008, 0x2100),
+            ],
+        )
+        # A single ARM function at the end uses the text end.
+        self.assertEqual(
+            phase1_hazards.compute_arm_ranges([0x2001, 0x2008], 0x2020),
+            [(0x2008, 0x2020)],
+        )
+
+    def test_scan_excludes_arm_ranges_and_counts_thumb_hazards(self) -> None:
+        text = (
+            "local_inputs/extracted/synthetic:\n"
+            "(__TEXT,__text) section\n"
+            "    1000:\t00 bf\tnop\n"
+            "    1002:\t5f f8 04 f0\tldrex\tr0, [r1]\n"
+            "    1006:\tf0 03 2d e9\tpush\tunknown\n"
+            "    100c:\t5f f8 4f f0\tdmb\tish\n"
+            "    1010:\t01 00 00 ea\tb\t0x1018 @ symbol stub for: ___stack_chk_fail\n"
+            "    1014:\t\t.byte   3\t@ KIND_JUMP_TABLE8\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="qs-hazard-test-") as tmp:
+            path = Path(tmp) / "synthetic.disasm"
+            path.write_text(text, encoding="utf-8")
+            result = phase1_hazards.scan(path, [(0x1004, 0x100C)])
+        self.assertEqual(result["instruction_count"], 4)
+        self.assertEqual(result["excluded_arm_mode_instructions"], 1)
+        self.assertEqual(result["exclusive_atomic_counts"], {"ldrex": 1})
+        self.assertEqual(result["barrier_counts"], {"dmb": 1})
+        self.assertEqual(result["data_in_code_byte_count"], 1)
+        self.assertEqual(result["symbol_stub_call_sites"], 1)
+        self.assertEqual(
+            result["stub_call_counts_selected"], {"___stack_chk_fail": 1}
+        )
+
+
+class ImportClassifierTests(unittest.TestCase):
+    def test_classify_representative_symbols(self) -> None:
+        cases = [
+            ("_pthread_create", 3, ("pthread", "libsystem_pthread")),
+            ("_dispatch_async", 3, ("gcd", "libdispatch")),
+            ("_OSAtomicAdd32", 3, ("atomics_barriers", "libsystem_platform")),
+            ("__Unwind_SjLj_Register", 3, ("sjlj_exceptions", "sjlj")),
+            ("_Block_copy", 3, ("darwin_blocks", "blocks")),
+            ("_OBJC_CLASS_$_NSObject", 30, ("objc_runtime", "libobjc")),
+            ("_objc_msgSend", 30, ("objc_runtime", "libobjc")),
+            ("___cxa_throw", 31, ("cpp_runtime", "cxxabi_exceptions")),
+            ("__ZNSt6stringD1Ev", 31, ("cpp_runtime", "libstdcxx")),
+            ("_glDrawArrays", 8, ("gles", "opengles")),
+            ("_NSStringFromClass", 23, ("foundation_corefoundation", "foundation")),
+            ("_CFStringCreateWithCString", 32, ("foundation_corefoundation", "corefoundation")),
+            ("_SKPaymentQueue", 25, ("services_offline", "storekit")),
+            ("_GCControllerDidConnectNotification", 2, ("input_motion", "gamecontroller")),
+            ("_CFBundleGetMainBundle", 29, ("network_device", "cfnetwork")),
+            ("_unknown_symbol", 999, ("unknown", "ordinal_999")),
+        ]
+        for name, ordinal, expected in cases:
+            with self.subTest(name=name, ordinal=ordinal):
+                self.assertEqual(phase1_imports.classify(name, ordinal), expected)
+
+    def test_build_writes_aggregate_summary(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qs-imports-test-") as tmp:
+            root = Path(tmp)
+            (root / "macho_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "dylibs": [
+                            {"name": f"/usr/lib/lib{ordinal}.dylib"}
+                            for ordinal in range(1, 31)
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "imports.json").write_text(
+                json.dumps(
+                    [
+                        {"name": "_pthread_create", "library_ordinal": 3, "weak_import": False},
+                        {"name": "_objc_msgSend", "library_ordinal": 30, "weak_import": True},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            result = phase1_imports.build(root / "macho_manifest.json")
+        summary = result["summary"]
+        self.assertEqual(summary["import_count"], 2)
+        self.assertEqual(summary["unknown_count"], 0)
+        self.assertEqual(summary["weak_import_count"], 1)
+        self.assertEqual(
+            summary["by_category"], {"objc_runtime": 1, "pthread": 1}
+        )
+        self.assertEqual(len(summary["unreferenced_dylibs"]), 28)
+        self.assertNotIn("/usr/lib/lib3.dylib", summary["unreferenced_dylibs"])
+        self.assertNotIn("/usr/lib/lib30.dylib", summary["unreferenced_dylibs"])
+
+
+class ManifestParserTests(unittest.TestCase):
+    def _minimal_header(self, magic: int = 0xFEEDFACE) -> bytes:
+        return struct.pack("<7I", magic, 12, 9, 2, 0, 0, 0)
+
+    def test_minimal_thin_armv7_header_parses_with_no_load_commands(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qs-manifest-test-") as tmp:
+            path = Path(tmp) / "synthetic.macho"
+            path.write_bytes(self._minimal_header())
+            macho = phase1_manifest.MachO(path)
+            self.assertEqual(macho.header["macho_file"], "MH_EXECUTE")
+            self.assertEqual(macho.header["cputype"], 12)
+            self.assertEqual(macho.header["cpusubtype"], 9)
+            parsed = macho.parse_load_commands()
+        self.assertEqual(parsed["dylibs"], [])
+        self.assertEqual(parsed["load_commands"], [])
+        self.assertIsNone(parsed["encryption"])
+
+    def test_header_rejects_non_thin32_magic_and_short_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qs-manifest-test-") as tmp:
+            fat = Path(tmp) / "fat.macho"
+            fat.write_bytes(self._minimal_header(0xCAFEBABE))
+            with self.assertRaises(ValueError):
+                phase1_manifest.MachO(fat)
+            short = Path(tmp) / "short.macho"
+            short.write_bytes(b"\xce\xfa\xed\xfe")
+            with self.assertRaises(ValueError):
+                phase1_manifest.MachO(short)
+
+    def test_uleb_sleb_helpers(self) -> None:
+        self.assertEqual(phase1_manifest.MachO._uleb(b"\xac\x02", 0), (300, 2))
+        self.assertEqual(phase1_manifest.MachO._sleb(b"\x40", 0), (-64, 1))
+        with self.assertRaises(ValueError):
+            phase1_manifest.MachO._uleb(b"\x80", 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

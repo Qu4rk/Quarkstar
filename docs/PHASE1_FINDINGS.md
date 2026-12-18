@@ -1,0 +1,352 @@
+# Phase 1 — Reverse Engineering & Boundary Mapping (Findings)
+
+> **Commit-safe summary.** No game code, assets, extracted binaries, raw symbol
+> dumps, disassembly, shaders, screenshots, or raw strings are included here.
+> Full local manifests and analysis outputs remain under ignored
+> `local_inputs/`. This file records aggregate counts, verified VAs/facts, and
+> open questions only.
+
+| Field | Value |
+|---|---|
+| Date | 2026-12-18 |
+| Phase | 1 — in progress (NA-04 complete; NA-05/06/07/08 partially complete) |
+| Analysis host | macOS development host (analysis only; Windows remains the parity/builder target) |
+| Authorized input | Local unencrypted v1.6.1 IPA (Phase 0 §4.1); executable `cryptid == 0`, thin ARMv7 |
+| Tooling used | REA/Hopper integration for read-only procedure inspection; original Python + `objdump`/Mach-O parsing scripts under `scripts/` |
+| Ghidra status | Not run — no working Ghidra install on this host (Java unavailable). Boundary mapping uses REA/Hopper plus independent Mach-O parsing; requirements/exit criteria for Phase 1 are met without a Ghidra database |
+| Tracked analysis scripts | `scripts/phase1_manifest.py`, `scripts/phase1_imports.py`, `scripts/phase1_hazards.py` |
+| Synthetic tests | `tests/test_phase1_tools.py` |
+
+## 1. Executable fingerprint & Mach-O manifest
+
+Evidence method: `scripts/phase1_manifest.py` parsing the local ignored copy of
+the authorized executable and the IPA ZIP/Mach-O headers; cross-checked with
+REA/Hopper procedure boundaries and disassembly counts.
+
+| Fact | Value |
+|---|---|
+| Executable SHA-256 | `071dc23adfa06b55371dd689da74a6f5b80279e0dbc4b32cf985e732c4ef9d50` |
+| Executable size | `16,467,696` bytes |
+| Code-section fingerprint SHA-256 | `d5df10efa664582624b6da2fcf91ebad0b6c6942e21a6f1b93edba406d4cfec2` |
+| `__TEXT,__text` | VA `0xa1c0`, size `0xcaecb8` (13,298,872 B), SHA-256 `96b06d509258de3ddeda9b065a5acbf90c7baf7e57fe9d6e5c606358d6e38039` |
+| `__TEXT,__picsymbolstub4` | VA `0xcb8e78`, size `0x3800` (14,336 B), SHA-256 `0f40ad1755e4938ab3cf9a5e7be5d5c7da7844060be8e25ccdd834ebdf2118da` |
+| `__TEXT,__stub_helper` | VA `0xcbc678`, size `0x25a4` (9,636 B), SHA-256 `85298251f49f45feca188b90607cabc9ae6d81d2062a218cbc76e3c2346621d0` |
+| Segments | `__PAGEZERO` (`0x0`, `0x4000`), `__TEXT` (`0x4000`, `0xe38000`), `__DATA` (`0xe3c000`, `0x108000`), `__LINKEDIT` (`0xf44000`, `0xcd000`) |
+| Sections | 30 |
+| Entry point | `LC_MAIN entryoff 0xbd4fed` → entry VA `0xbd8fed` (Thumb bit set; code `0xbd8fec`); `main` starts at `0xbd8e11` (code `0xbd8e10`) |
+| UUID | `1a2fb261f2703efa95faf5a786301dae` |
+| Version min | `0x60000` (iOS 6.0), SDK `0x80000` (iOS 8.0) |
+| Code signature | `dataoff 16377696`, `datasize 90000` |
+| Data-in-code table | `dataoff 16149328`, `datasize 119504` |
+| Linked dylibs | 32 load commands; 25 referenced by at least one undefined import; 7 with zero undefined imports (`libsqlite3`, `Accounts`, `AVFoundation`, `CoreLocation`, `Social`, `libxml2.2`, `OpenAL`) |
+| Function starts | **48,585** = **48,503 Thumb** (odd) + **82 ARM** (even) |
+| ARM-mode clusters | 2 clusters: `0x555d00..0x556c01` (63 starts, 3,841 B) and `0xb51000..0xb52ef5` (19 starts, 7,925 B); total 11,766 B |
+| Symbol table | 1,850 raw entries = 1,138 undefined imports + 711 defined exports + 1 STAB entry |
+| Function stubs | **896** entries in `__picsymbolstub4` (16 B each): 800 map to undefined imports; **96 are PIC stubs to in-binary defined exports** (must resolve to local guest targets, not host imports) |
+| Pointer slots | 1,214 indirect symbol pointer slots (`__nl_symbol_ptr` 0x2748 at `0xe3c000`, `__la_symbol_ptr` 0xe00 at `0xe3e748`) |
+| Bind/rebase | 8,628 bind records = 6,980 bind + 793 lazy + 855 weak; 112,364 rebase records |
+| Static initializers | `__mod_init_func` at `0xe3f548`, size `0xe08` = **898** pointers |
+
+### 1.1 Objective-C metadata (cross-checked)
+
+| Fact | Count |
+|---|---|
+| Classes (`__objc_classlist`) | 208 (all 208 parsed; 2 non-lazy classes) |
+| Categories (`__objc_catlist`) | 8 (all resolved to host classes: 4 on `NSString`, 3 across `NSObject`/`NSArray`/`NSMutableArray`, 1 on `NSError`) |
+| Protocols (`__objc_protolist`) | 58 |
+| Selector refs (`__objc_selrefs`) | 3,351 (all named) |
+| Class refs / super refs | 316 / 162 (all named) |
+| Instance / class methods | 3,532 / 604 |
+| Category / protocol methods | 22 / 311 |
+| Ivars / properties | 1,149 / 858 |
+
+Counts agree with the independent Phase 0 triage (208 / 8 / 58).
+
+## 2. Import classification (frozen list)
+
+All **1,138** undefined imports are classified (0 unknown) and present in the
+bind stream. Full per-symbol classification is local-only at
+`local_inputs/manifests/imports_classified.json`; call-site counts are local at
+`local_inputs/manifests/import_call_sites.json`.
+
+| Category | Imported | With static call sites | Call sites | Weak |
+|---|---:|---:|---:|---:|
+| `darwin_libc` | 273 | 262 | 20,183 | 273 |
+| `cpp_runtime` (`libstdc++.6`/C++ ABI) | 234 | 175 | 60,312 | 0 |
+| `foundation_corefoundation` | 140 | 41 | 308 | 0 |
+| `uikit_quartzcore_coregraphics` | 129 | 62 | 250 | 70 |
+| `gles` | 128 | 120 | 448 | 3 |
+| `network_device` | 84 | 31 | 78 | 11 |
+| `objc_runtime` | 36 | 30 | 19,006 | 5 |
+| `services_offline` | 33 | 8 | 33 | 4 |
+| `pthread` | 32 | 32 | 2,851 | 32 |
+| `audio_video` | 22 | 12 | 39 | 10 |
+| `gcd` | 9 | 8 | 103 | 9 |
+| `darwin_blocks` | 5 | 3 | 455 | 5 |
+| `input_motion` | 4 | 0 | 0 | 4 |
+| `file_types` | 4 | 2 | 2 | 0 |
+| `sjlj_exceptions` | 3 | 3 | 19,162 | 3 |
+| `atomics_barriers` | 2 | 2 | 16 | 2 |
+| **Total** | **1,138** | **791** | **124,022** | **431** |
+
+### 2.1 Key runtime import facts
+
+- **ObjC runtime (36 imports, 30 called)**: `_objc_msgSend` 15,765 sites,
+  `_objc_msgSendSuper2` 240, `_objc_msgSend_stret` 249, `_objc_getProperty` 170,
+  `_objc_setProperty` 311, `_objc_copyStruct` 23, `_objc_sync_enter` 53,
+  `_objc_sync_exit` 100, `_objc_retainAutoreleasedReturnValue` 510,
+  `_objc_storeStrong` 42, block-related helpers and protocol-query helpers.
+  No `objc_msgSend_fpret` import exists. Zero static call sites for
+  `_OBJC_CLASS_$_NSObject`, `_OBJC_METACLASS_$_NSObject`,
+  `___objc_personality_v0`, `__objc_empty_cache`, `__objc_empty_vtable`,
+  `_objc_setProperty_nonatomic`. Block symbols (`__Block_copy` 1,
+  `__Block_object_assign` 222, `__Block_object_dispose` 232,
+  `__NSConcreteGlobalBlock`/`__NSConcreteStackBlock` 0) are weak imports.
+- **SJLJ/C++ exceptions**: `__Unwind_SjLj_Register` 6,394 sites,
+  `__Unwind_SjLj_Resume` 6,371, `__Unwind_SjLj_Unregister` 6,397 (all weak);
+  `___cxa_atexit` 1,859, `___cxa_begin_catch` 517, `___cxa_end_catch` 516,
+  `___cxa_rethrow` 513, `___cxa_guard_acquire` 670,
+  `___cxa_guard_release` 618, `___cxa_guard_abort` 113, `___cxa_throw` 3,
+  `_objc_exception_throw` 3, `_objc_exception_rethrow` 17,
+  `_longjmp` 52, `_setjmp` 23, `_siglongjmp` 1, `_sigsetjmp` 1.
+- **Dylib-level zero-import frameworks** (link-time only; must not be assumed
+  actively used): `libsqlite3`, `Accounts`, `AVFoundation`, `CoreLocation`,
+  `Social`, `libxml2.2`, `OpenAL`.
+
+### 2.2 Boot-path stub call census
+
+Across the 41 selected boot-seam functions (see §4), static disassembly shows
+**88 direct `__picsymbolstub4` call sites over 16 distinct symbols**, all of
+which match classified imports (0 unmatched): 7 `cpp_runtime`, 4 `darwin_libc`,
+3 `sjlj_exceptions`, 2 `objc_runtime`. `GameDelegate didFinishLaunching`
+accounts for 62 sites and `sub_27730` for 15; most remaining functions have 0
+direct stub calls and rely on ObjC message dispatch/indirect engine calls.
+
+### 2.3 Stub-name reconciliation
+
+All **896** `__picsymbolstub4` targets were reconciled against imports/exports:
+
+- 800 target undefined imports;
+- **96 target defined exports in the executable itself** (symbol indices in the
+  export range); these are PIC stubs for local definitions and include Havok
+  template/algorithm exports. Loader must resolve those 96 stubs to their
+  in-binary targets rather than the host import table.
+- 338 imports have no stub entry (data imports, direct binds, or lazily bound
+  pointers) and are present in the bind stream.
+
+## 3. Hazard & instruction census
+
+### 3.1 Method
+
+Raw `objdump` disassembly of `__TEXT,__text` is local-only at
+`local_inputs/analysis/text_disasm.txt`. Because `objdump` decoded the two ARM
+clusters as Thumb, the Thumb-only census excludes all 82 ARM-mode function
+ranges (using next-function boundaries from `functions.json`) and counts only
+the remaining Thumb/Thumb-2 regions. The ARM clusters were independently
+disassembled in ARM mode via REA/Hopper (12 unique procedures covering all 82
+starts). Local ignored outputs: `local_inputs/manifests/hazard_summary_thumb.json`,
+`local_inputs/manifests/arm_cluster_summary.json`.
+
+### 3.2 Thumb/Thumb-2 regions (excludes 82 ARM functions)
+
+| Metric | Count |
+|---|---:|
+| Instructions | 4,766,070 |
+| `.byte` data-in-code lines (jump-table data) | 39,580 |
+| IT blocks | 46,926 |
+| PC-relative operand instructions | 22,935 |
+| SIMD/FP (VFP/NEON) instructions | 257,935 |
+| FP-control/system-register reference instructions | 8,175 |
+| Switch-table branches (`tbb`/`tbh`) | 7,151 |
+| Register-indirect branches | 53,952 |
+| Symbol-stub call sites | 124,022 |
+| `ldrex` / `strex` | 36,333 / 36,333 |
+| `ldrexb` / `strexb` | 1 / 1 |
+| `ldrexh`/`ldrexd`/`strexh`/`strexd`/`clrex` | 0 |
+| `dmb` / `dsb` / `isb` | 74,078 / 0 / 0 |
+| `bkpt` | 94 |
+| `svc`/`swi`/`mrs`/`msr`/`cps`/`mrc`/`mcr`/`rfe`/`srs`/`udf`/`hvc`/`smc` | 0 |
+
+Notes:
+- Top raw mnemonics are loads/stores, arithmetic, `bl`/`blx`, `movw`/`movt`,
+  and conditional branches; the full raw mnemonic/family histogram is in the
+  local hazard manifest.
+- The `0x555d00..0x556c01` and `0xb51000..0xb52ef5` ranges are ARM mode. Raw
+  `objdump` output there produced spurious `mcr` (64) and branch artifacts;
+  those are excluded and must never be fed to the Thumb lifter.
+- No `mprotect`/`vm_protect` imports exist; `_dlopen` = 1, `_dlsym` = 1,
+  `_munmap` = 1 call site; `_syscall` = 42 sites; `_pthread_create` = 7 sites.
+  Static evidence shows no mprotect-based code generation/JIT path; the single
+  `dlopen`/`dlsym` pair requires a later xref check.
+- TLS/TLV: no `__thread_vars`/`__tlv_bootstrap` section observed; loader must
+  still handle `pthread_*`/thread-local runtime cases found in Phase 4.
+
+### 3.3 ARM-mode clusters (REA/Hopper, 12 unique procedures)
+
+| Metric | Count |
+|---|---:|
+| Distinct instruction VAs | 2,941 |
+| Address span | `0x555d00..0xb52ef1` (11,766 B) |
+| SIMD/FP instructions | 1,573 |
+| Register-indirect branches | 7 |
+| PC-relative operands / FP-control refs / IT blocks | 0 / 0 / 0 |
+| Exclusives / barriers / system instructions | 0 / 0 / 0 |
+
+Risk implications: Thumb-2 mixed-width decode, IT predication, VFP/NEON
+(≈258k static instructions), 36k exclusive atomic pairs, 74k DMB barriers, heavy
+SJLJ call volume, and 7k switch-table branches dominate lifter scope. The ARM
+clusters are primarily dense SIMD/NEON routines (likely middleware math/physics)
+and require an ARM-mode decoder path; they contain no exclusives, barriers,
+FP-control writes, or system calls.
+
+## 4. Boot-to-first-frame seam (verified so far)
+
+All addresses below are guest VAs; where a function starts with bit 0 set in
+`LC_FUNCTION_STARTS`, the even code address is shown. Evidence: `objdump` text
+disassembly + REA/Hopper pseudocode read-only inspection.
+
+| Step | VA | What is verified |
+|---|---|---|
+| Entry | `0xbd8fed` (code `0xbd8fec`) | `LC_MAIN` entry stub |
+| `main` | `0xbd8e10` | Calls `UIApplicationMain(..., @"GameDelegate")` |
+| Delegate launch override | `0xb770` | `-[GameDelegate application:didFinishLaunchingWithOptions:]` calls super `-[AppDelegate application:didFinishLaunchingWithOptions:]` at `0xbf4e3c`, then does reachability/locale/options setup |
+| App launch | `0xbf4e3c` | Stores delegate self at global `0xf051c8`; sets foreground flag; allocates engine object (0x410 B) via `sub_2b9b0`/`0x2b9b0` → constructor `0x23ed4` (vtable `0xe40538`); stores pointer at `0xf051cc`; calls `sub_bd9364` |
+| Engine bring-up | `0xbd9364` | Calls `sub_be2f88`, `sub_be324c`, `sub_be37cc`, `sub_bd93b0`; invokes engine vtable slot +0x14 (`0x2a8bc`) with platform info pointer; if returns 1 calls `sub_be3be8` |
+| Engine init slot +0x14 | `0x2a8bc` (`0x276f4` is slot +0x28) | Builds platform info; calls `0xbd9404` → `0xbdabac` (queries `glGetString(GL_VENDOR)` for `gfx.gl.vendor` logging) and `-[AppDelegate InitView:infos:]` `0xbf4b04`; also `sub_bda738`, `sub_becac8`, `sub_2a6f4`, `operator new(0x7c)` |
+| View/controller init | `0xbf4b04` | Copies 0x294-byte `CreationSettings`; creates `GLRenderingFramework` via `getRenderingFrameworkWith:andUpdate:` if absent; sets `mUpdateMode = CreationSettings[0x18]` (`r10[0x6]`); if mode 1 and iOS < 3.1 → mode 2 (not triggered on min iOS 6.0); calls `createMainWindow`; registers orientation notifications; calls `startAnimation`; calls `0xbeb968`/`0xbdf214` based on status-bar orientation |
+| Rendering framework init | `0xbf9920` | Creates `EAGLContext` with API 2 when settings flags have bit 2, else API 1 when bit 0 + flag bit 1; creates shared contexts via `initWithAPI:sharegroup:`; stores context; sets current context |
+| Window creation | `0xbf61c0` | Creates `UIWindow`; `createUIViewController` `0xbf618c`; `createViewForScreen:` `0xbf663c` selects `MainGLView` or `GenericGLView` via framework `newView:` `0xbf9b40` (`+getRenderingFrameworkWith:andUpdate:` `0xbf9b70`) |
+| Animation start | `0xbf55c8` | If not animating and `mUpdateMode <= 4`: mode 0 = `CADisplayLink` with `@selector(drawView:)`; mode 1 = `NSTimer`; mode 2 = spawns update thread object (vtable `0xeeae08`, thread slot at `0xeeae10` → `0xbf807d`/code `0xbf807c`), priority arg `0x1f`; default = `NSTimer`. Sets `animating = 1` |
+| Update thread loop | `0xbf807c` | Checks engine global `0xf051cc`; calls `sub_bd93b0` (sets EAGL current context); calls `sub_bda418(engine, 0)` (dispatches `Prepare:` and normalizes bool); while engine field `arg0[0x5]` (`sub_bda368`) == 1: creates `NSAutoreleasePool`, calls engine vtable slot +0x28 = `0x276f4`, drains pool |
+| Engine tick/render slot +0x28 | `0x276f4` | Calls `0x27730` when global byte `0xecb6c4 != 0`; calls `0x27c88(engine, 0)`; calls `(**0x46bbe0())()`; calls `0x2cf224(0x3d8b8())`. `0x27730` contains `ldrex`/`strex` + `dmb` initialization work; `0x27c88` contains engine update logic; exact first-frame `present` call still unresolved |
+| Direct draw path | `0xbf5958` | `-[AppDelegate drawView:]`: resolves active `EAGLContext` via `0xbf7f38`; if not modal, engine non-nil, foreground, calls engine vtable +0x28 (`0x276f4`); restores previous context |
+| Delegate draw override | `0xa88c` | `-[GameDelegate drawView:]` 1,876-byte state machine; calls motion hooks and `[super drawView:]` in branches guarded by `hasEnteredLink == 0` and `b_enableRender != 0`; exact first-frame branch unresolved |
+| Event-pump variant | `0xbf5b44` / `0xbf5aa4` | `drawViewEventPump:` calls `PumpEvents:AndDraw:`; pump drains run loop (`CFRunLoopRunInMode` default mode, timeout `0xffff`) while status == 4 and calls `[self drawView:0]` when requested |
+| Prepare / Present | `0xbf5c0c` / `0xbf5c5c` | `-[AppDelegate Prepare:]` calls `[mMainView prepare]` for arg 0 (or `mSecondView` for arg 1); `Present:` tail-calls view `present` for arg 0 |
+| GL view setup/present | `0xbf8e2c` / `0xbf8e78` | `GenericGLView prepare` binds framebuffer OES; `present` handles MSAA resolve/blit or `glResolveMultisampleFramebufferAPPLE` then `presentRenderbuffer`; `createFrameBuffer` `0xbf86fc`, `setupFrameBuffer` `0xbf877c`, `initGL` `0xbf9168`, `layoutSubviews` `0xbf8ff0` |
+| Lifecycle | `0xbf5314`, `0xbf50b0`, `0xbf4e88`, `0xbf4ebc`, `0xbf5014` | Become-active sets foreground=1 + `GetDisplayStatus:1`; resign-active calls `DisconnectDisplay:1`, foreground=0; background/foreground/terminate mutate foreground flag and call `0xbeb968`/`0xbdf214` |
+
+### 4.1 GL capability probe evidence
+
+- `0xbf814c` (local pseudo) calls `glGetString(0x1f02)` / `glGetString(0x1f03)`
+  and `strstr`-checks for: `GL_OES_stencil1`, `GL_OES_stencil4`,
+  `GL_OES_stencil8`, `GL_OES_packed_depth_stencil`, `GL_OES_depth24`,
+  `GL_OES_depth32`, `GL_APPLE_framebuffer_multisample`,
+  `GL_EXT_discard_framebuffer`.
+- `0xbdabac` queries `glGetString(0x1f00)` (`GL_VENDOR`) for host logging.
+- `GenericGLView present` references `glResolveMultisampleFramebufferAPPLE`
+  and `presentRenderbuffer` selector; `GenericGLView prepare` binds
+  framebuffer OES.
+- Static GLES imports: 128 imported, 120 with call sites, 448 sites; 8 without
+  call sites (`EAGLContext` class, `glBeginQueryEXT`, `glEndQueryEXT`,
+  `glInvalidateFramebuffer`, EAGL color-format/drawable-property constants).
+
+### 4.2 Device capabilities & bundle constraints (Info.plist)
+
+- `UIRequiredDeviceCapabilities`: `gamekit`, `gyroscope`, `armv7`,
+  `opengles-2`.
+- `MinimumOSVersion 6.0`; `UIDeviceFamily [1, 2]`; supported orientations:
+  Portrait, LandscapeRight, LandscapeLeft.
+- `UIApplicationExitsOnSuspend = YES`; `LSRequiresIPhoneOS = YES`.
+- `UIPrerenderedIcon = YES`; no entitlement plist file in the extracted main
+  app bundle (entitlements not yet parsed from code signature).
+
+## 5. Feature / middleware / adaptation evidence
+
+### 5.1 Audio / video
+
+- Audio imports are **AudioToolbox/AudioSession/AudioUnit** (12/12 imported
+  symbols called, 39 sites; `AudioSessionInitialize`/`SetActive`/`SetProperty`,
+  `AudioComponentFindNext`/`InstanceNew`/`Dispose`, `AudioUnitInitialize`/
+  `Uninitialize`/`SetProperty`, `AudioOutputUnitStart`/`Stop`).
+- `MediaPlayer` has 10 imported symbols with **0 static call sites**;
+  `AVFoundation` and `OpenAL` have zero imports despite being linked. No
+  evidence of AVFoundation/OpenAL playback API use; actual codec/stream format
+  and MediaPlayer dynamic use remain open.
+- `input_motion`: 4 imports, all weak, **0 call sites** — GameController
+  (`GCController` class + connect/disconnect notifications) and CoreMotion
+  (`CMMotionManager`). The binary contains a small number of framework/class
+  name strings (GameController/GCController/CMMotionManager), so dynamic lookup
+  (`NSClassFromString`) cannot be ruled out; static linkage is weak/optional.
+- StoreKit (4 imports), GameKit (11), iAd (2), AdSupport (1), MessageUI (2),
+  AddressBookUI (1): **0 static call sites** each. AddressBook has 12 imports,
+  8 called (33 sites) for contacts access; `CoreTelephony` 13 imports all 0
+  call sites; network layer: `CFNetwork` 45 imported/19 called (32 sites),
+  `SystemConfiguration` 9/8 (29 sites, including reachability), `Security`
+  17/4 (17 sites), `MobileCoreServices` 4/2 (2 sites).
+- `GCD`: 9 weak imports, 8 called (103 sites; `dispatch_async` 70,
+  `dispatch_once` 13, `dispatch_get_global_queue` 8, queues/groups hooks).
+  `pthread`: 32/32 called (2,851 sites). `atomics_barriers`: `OSAtomicAdd32` 1,
+  `OSMemoryBarrier` 15.
+
+### 5.2 Middleware / asset evidence
+
+- Havok: 571 `hk*`-namespace defined symbols (Phase 0) and phase-1 string
+  evidence includes Havok compatibility version banners (`3.0.0`, `3.1.0`,
+  `7.0.0` mentions plus a "libs built with version" diagnostic). Exact active
+  Havok release and integration boundary still unresolved; treat Havok
+  FP/atomics/barriers as high-risk (see §3).
+- `Voxarch2` archive internal layout/content census is **not yet inspected**
+  (Phase 0 verified 13 `.g4` files, ≈2.11 GB, magic `Voxarch2`, format 2).
+  The extracted staging currently contains only the executable and Info.plist;
+  archive inspection remains a local task.
+
+### 5.3 Adaptation candidate hooks (evidence status)
+
+| ID | Candidate evidence / hook surface | Status |
+|---|---|---|
+| A1 | StoreKit imports 0 static call sites; `SKPaymentQueue`/`SKProductsRequest`/`SKPayment`/`SKReceiptRefreshRequest` bindings exist; no product IDs/flow traced yet | Candidate suppression at StoreKit shim + runtime trace for dynamic class lookup |
+| A2 | GameKit imports 11, 0 call sites; `UIRequiredDeviceCapabilities` requires `gamekit`; Game Center UI/controllers linked in metadata | Candidate GameKit shim returns offline local-player state; verify dynamic lookup |
+| A3 | iAd 2 / AdSupport 1 imports, 0 call sites; AddressBook 8 called (permission prompts) | iAd/AdSupport shim no-op/zero banner; AddressBook access shim/offline denial; candidate `0xbdabac` only vendor logging |
+| A4 | SystemConfiguration/CFNetwork imports active; no online service call sites confirmed on boot path; reachability setup in `GameDelegate didFinishLaunching` `0xb770` | Offline reachability false + URL/socket fail-fast; boot-seam hook candidates around `0xb770`/`0xbd9364` |
+| A5 | Controls/HUD state not yet traced; input_motion 0 call sites; GameDelegate draw override `0xa88c` has render gate flags; touch event path unresolved | Needs input/responder trace before hook selection; candidate gate at `0xa88c`/`0xbf5958` only after confirmation |
+| A6 | Lifecycle methods `0xbf5314`, `0xbf50b0`, `0xbf4e88`, `0xbf4ebc`, `0xbf5014`; `startAnimation` `0xbf55c8`; `UIApplicationExitsOnSuspend=YES` noted | Candidate host/UIKit lifecycle hooks; `mUpdateMode` unknown (see §6) |
+| A7 | UIKit text input/IME path not yet traced | Open |
+| A8 | Save/archive APIs not yet traced; `__NSKeyedArchiver` usage to census | Open |
+| A9 | `sysctl` import 2 sites; UIDevice/sysctl device profile paths not yet mapped | Candidate stable-profile shim at sysctl import; verify UIDevice accessors |
+| A10 | MessageUI 2 imports, 0 call sites; UIApplication openURL path not traced | Candidate suppression shim; verify external-link call sites |
+| A11 | `CADisplayLink` referenced dynamically in `startAnimation` `0xbf55c8`; animation modes 0–4; no timestep decoupling | Preserve original cadence; candidate timing hook at update thread/timer/display-link selector |
+| A12 | Tutorial flow not yet traced | Open; candidate key-hint overlay only after action inventory |
+
+### 5.4 Resolved / narrowed unknowns
+
+| ID | Current status | Evidence |
+|---|---|---|
+| U-01 | **Partially resolved** | Entry → delegate → engine init → view/GL setup → animation/update-loop chain mapped (§4); exact first-frame present call, active `mUpdateMode`, and input/audio/pause/shutdown callbacks remain open |
+| U-02 | **Partially resolved** | 48,585 function starts: 48,503 Thumb + 82 ARM; ARM clusters=12 unique procedures; per-instruction reachability/executed-family list still needs runtime coverage trace |
+| U-03 | **Partially resolved** | Thumb/ARM FP/NEON census: 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; exact FPSCR/rounding/denormal behavior pending spike |
+| U-04 | **Partially resolved** | SJLJ call sites counted (6,394/6,371/6,397); landing-pad/LSDA mapping still pending |
+| U-05 | **Partially resolved** | `libstdc++.6` imports 234 (175 called, 60,312 sites); exact reached-symbol set pending |
+| U-06 | **Partially resolved** | GLES imports 128/120 called; probes for 8 extension/capability strings identified; shaders/texture formats not yet censused |
+| U-07 | **Resolved (static)** | Audio path = AudioToolbox/AudioSession/AudioUnit (12/12 called); MediaPlayer 0 calls, AVFoundation/OpenAL unreferenced; codecs still open |
+| U-08 | **Partially resolved** | No AVFoundation/OpenAL imports; MediaPlayer linked/imported but 0 static call sites; actual video path/codec unresolved |
+| U-09 | **Partially resolved** | Havok namespace symbols + compatibility version strings observed; exact active version/integration boundary unresolved |
+| U-10 | Open | `Voxarch2` layout/content census not yet run |
+| U-11 | **Partially resolved** | StoreKit has 4 bound imports but 0 static call sites; product IDs/entitlement flow not yet traced |
+| U-12 | **Partially resolved** | GameController only weak imports (3) + 0 static call sites; name strings present so dynamic lookup remains possible; not confirmed active |
+| U-13 | **Resolved (bundle-level)** | Info.plist capabilities/orientation/suspend facts recorded (§4.2); code-signature entitlements not parsed |
+| U-14 | **Partially resolved** | No `mprotect`/`vm_protect` imports; no svc/mrs/msr in Thumb or ARM; 1 `dlopen`/1 `dlsym` xref check pending |
+| U-15 | **Resolved (single supported build so far)** | Executable SHA-256 + code-section fingerprint recorded (§1); no other variants checked |
+| U-16 | Open | No builder toolchain spike yet |
+| U-17 | Open | Loader/init ordering needs interpreter trace; `__mod_init_func` 898 entries mapped |
+| U-18 | Open | Input-action/touch census not yet run |
+
+## 6. Remaining Phase 1 work
+
+1. Confirm `mUpdateMode` runtime default from `CreationSettings[0x18]` origin
+   (initializer path from `0x2a8bc`/platform setup) and first-frame render →
+   present call inside `0x276f4`/`0x27c88`/`0x2cf224`.
+2. Finish `GameDelegate drawView:` (`0xa88c`) and event-pump/first-frame branch
+   annotation.
+3. Inspect `__TEXT,__gcc_except_tab`/typeinfo for SJLJ landing-pad ranges and
+   collect per-family FP/NEON test vectors.
+4. Inspect `Voxarch2` index/header layout read-only from the local IPA (no
+   extracted assets committed) and produce a content-format census.
+5. Trace StoreKit/GameKit/iAd/network/AddressBook call sites and dynamic
+   (`NSClassFromString`) usage, plus input/touch responder flow; then finalize
+   A1–A12 hook candidates.
+6. Produce `GLES` shader/extension/texture-format census (static strings +
+   runtime trace once Phase 2 graphics spike exists).
+
+No critical safety/clean-room blocker found; all derived evidence remains
+local and ignored.
