@@ -6,10 +6,10 @@
 | Field | Value |
 |---|---|
 | Last updated | 2026-12-18 |
-| Current phase | **Phase 1 complete** — Phase 2 (NA-09, ADRs + spikes) not started |
+| Current phase | **Phase 2 in progress** — NA-09 slice 1 done (ADR-0003 + ABI probe); ADR-0001/0002/0004/0005/0006 + spikes 2–6 remain |
 | Current milestone | M0 complete — M1 not started |
-| Overall status | Phase 1 boundary mapping complete: imports (1,138), hazards, boot-to-first-frame seam, middleware/feature/adaptation census, dynamic-service + GLES + input census all captured; Phase 2 ADRs/spikes next |
-| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs complete |
+| Overall status | Phase 1 complete; Phase 2 underway: AAPCS32/softfp guest ABI verified empirically and encoded in `tests/abi/` + ADR-0003 accepted; remaining ADRs and capability spikes next |
+| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs complete; Phase 2 ABI model/tests added |
 
 ---
 
@@ -119,11 +119,12 @@ Each meaningful progress entry should state:
 
 ### 3.2 In progress
 
-- Nothing active. Phase 1 measurement items are complete (see §3.1). Remaining Phase 1 sub-items were deferred to later phases per the plan: exact first-frame present `blx` (Phase 4 runtime trace), SJLJ landing-pad mapping (Phase 2 spike), `Voxarch2` `flag=1` algorithm + inner payload layouts (Phase 6; game's own reader), GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
+- **Phase 2 (NA-09) slice 1 complete** — ADR-0003 (ABI/guest-memory/exception model) accepted + Spike 1 (ABI probe) done: AAPCS32/softfp guest calling convention verified empirically (clang `armv7-apple-ios` cross-compile + disassembly) and encoded as `tests/abi/aapcs32.py` (reference model) + `tests/abi/test_aapcs32.py` (15 tests) + `tests/abi/check_compiler.py` (empirical re-derivation). Remaining Phase 2: ADR-0001/0002/0004/0005/0006 + spikes 2–6.
+- Remaining Phase 1 sub-items deferred per plan: exact first-frame present `blx` (Phase 4), SJLJ landing-pad mapping (Phase 2 spike 3), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
 
 ### 3.3 Not started
 
-- Phase 2 ADRs and capability spikes (NA-09).
+- Phase 2 ADRs ADR-0001/0002/0004/0005/0006 and capability spikes 2–6 (lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, audio/video).
 - Phases 3–9 and milestones M1–M9.
 - No implementation source files exist yet; only analysis tooling/test fixtures, documentation, and this document.
 
@@ -937,6 +938,18 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - **Blockers / unknowns:** deferred (not Phase 1): exact first-frame present `blx` (Phase 4), SJLJ per-function landing-pad mapping + FP vectors (Phase 2 spikes), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime reachability (Phase 6), input touch→action mapping (Phase 6).
 - **Next agent should:** start **NA-09 (Phase 2)**: write ADR-0001…0006 and run the ABI/lifter/SJLJ/graphics/toolchain/audio-video spikes per §5.6.
 
+### 2026-12-18 — Phase 2 slice 1: ADR-0003 + ABI probe (build mode agent, OpenCode)
+
+- **Scope / Next Action ID:** NA-09 (Phase 2) — first vertical slice: Spike 1 (ABI probe) + ADR-0003.
+- **Result:** Verified the guest calling convention empirically and wrote ADR-0003. The binary (ARMv7-A, Thumb-2, `armv7-apple-ios`) uses **AAPCS32 base standard + softfp**: `float`/`double` travel in core registers r0–r3 (or the stack), never in VFP/NEON registers, so the **HFA convention does not apply** (retires FP-in-VFP-registers complexity). Encoded the argument/result model in `tests/abi/aapcs32.py` and asserted it with 15 unit tests. Key verified rules: fundamental 64-bit values take an even register pair (r0:r1 / r2:r3) or 8-byte-aligned stack slot; composites **tight-pack** their members to 4-byte words with no internal padding or even-register alignment; composite results > 4 bytes return via hidden `sret` pointer in r0; fundamental 64-bit results return in r0:r1; `sret` shifts real args right (r0=result ptr, receiver→r1, selector→r2 for `objc_msgSend_stret`); stack 8-byte aligned; variadic saves r0–r3 to a register-save area. Documented guest-memory (D-005), SJLJ exception (D-006), and `libstdc++.6` shim models in the ADR.
+- **Evidence:** cross-compiled synthetic fixtures with `clang --target=armv7-apple-ios` and disassembled (`tests/abi/check_compiler.py` PASS — reproduced softfp, even-register dword, dword-return-r0r1, composite-sret, composite-tight-pack). `combine64(int,long long,int)` → a@r0, b@r2:r3, c@stack; `{char,long long,char}` → c@r0, ll@r1:r2, d@r3; `{double}`/`{long long}` 8-byte composites → sret; AAPCS32 spec rules A.4/C.3/C.5/C.7 cross-referenced.
+- **Verification observed:** `python3 -m unittest discover -s tests -v` → `Ran 34 tests ... OK` (19 existing + 15 new ABI); `python3 tests/abi/check_compiler.py` → PASS (5/5 facts); `python3 -m unittest tests.abi.test_aapcs32 -v` → 15/15 OK.
+- **Files changed (tracked):** `tests/abi/__init__.py`, `tests/abi/aapcs32.py`, `tests/abi/test_aapcs32.py`, `tests/abi/fixtures/abi_probe.c`, `tests/abi/check_compiler.py`, `docs/ADR/ADR-0003-abi-guest-memory-exception-model.md`, `AGENTS.md`.
+- **Local artifacts created (ignored):** none (synthetic fixtures only; cross-compiled assembly written to a temp dir, not the workspace).
+- **Clean-room check:** `python3 scripts/check_clean_room.py --staged` to run before commit; all added files are original source/docs/tests, no game data.
+- **Blockers / unknowns:** residual risk recorded in ADR-0003 + §14: composite *tight-packing* matches modern clang but the AAPCS32 spec text phrases it as "store+LDM"; re-verify against the actual binary in Phase 5 for mixed-member structs (uniform-member structs like CGRect/CGPoint/CGSize are unaffected). Modern clang may differ from the 2013–2014 game compiler.
+- **Next agent should:** continue NA-09 with **ADR-0001 (lifter architecture)** and/or **Spike 2 (lifter micro-spike)**, or Spike 3 (SJLJ) — the ABI model above is the input to lifter/bridge codegen.
+
 ---
 
 ## 12. Active Work / Claims
@@ -1000,6 +1013,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - [ ] **NA-09 — Phase 2 ADRs + spikes.**
   - Write ADR-0001…0006; run ABI, lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, and audio/video spikes per §5.6.
   - Acceptance: ADRs accepted; D-007/D-008 locked or pivoted; tests for ABI and spikes exist; exit criteria of §5.6 observed.
+  - **In progress.** Slice 1 done 2026-12-18: **ADR-0003 accepted** + **Spike 1 (ABI probe)** — AAPCS32/softfp model encoded in `tests/abi/` (see §11 entry). Remaining: ADR-0001 (lifter architecture), ADR-0002 (builder/toolchain), ADR-0004 (graphics/audio), ADR-0005 (adaptation policy), ADR-0006 (testing oracles); spikes 2–6 (lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder clean-VM, audio/video).
 
 - [ ] **NA-10 — Phase 3 scaffolding.**
   - Only after NA-09: create CMake/Cargo workspace, CLI skeletons, synthetic fixture pipeline, CI, shard codegen, VA manifest/crash mapping, Builder backend MVP per §5.7.
@@ -1015,9 +1029,9 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 |---|---|---|---|
 | U-01 | **Partially resolved** — entry → delegate → engine init → view/GL setup → animation/update loop mapped (§4.4, `docs/PHASE1_FINDINGS.md` §4); `mUpdateMode` resolved = 4 (one-shot `drawViewEventPump:`; `startAnimation` mode switch 1..4 decoded); `Present:` dispatch mechanism mapped + VA corrected (§4.4: vtable `0xeea288` slot `0x2c` → thunk `0xbdd754` → `+[AppDelegate Present:]` `0xbf4888` → `-[AppDelegate Present:]` `0xbf5c5c`). Remaining: exact first-frame present `blx` (`vtable[+0x2c]`, 671 static sites), `GameDelegate drawView:` branch, shutdown/input/audio callbacks | Interpreter/runtime trace with shim logs to resolve the object identity at the `vtable[+0x2c]` dispatch | Phase 4–5 |
 | U-02 | **Partially resolved** — 48,585 function starts: 48,503 Thumb + 82 ARM in 2 clusters (11,766 B, 12 unique procedures) | Runtime coverage trace on interpreter to freeze executed instruction families | Lifter scope |
-| U-03 | **Partially resolved** — 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; 0 system/SVC. Remaining: FPSCR/rounding/denormal semantics | Synthetic FP vector probes in Phase 2 spike; xrefs to FPSCR writes | FP/NEON lowering |
+| U-03 | **Partially resolved** — 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; 0 system/SVC. ABI-level FP convention **resolved** (ADR-0003: softfp, FP in core registers, no HFA). Remaining: FPSCR/rounding/denormal/FTZ *lowering* semantics | Synthetic FP vector probes (Spike 2/4); xrefs to FPSCR writes | FP/NEON lowering |
 | U-04 | **Partially resolved** — SJLJ call sites 6,394/6,371/6,397; `__cxa_*` call counts recorded; `__gcc_except_tab` (~2,819 ARM-EABI-SJLJ LSDA entries) censused | Per-function landing-pad mapping + synthetic SJLJ stress test = Phase 2 spike | SJLJ manager/lifter |
-| U-05 | **Partially resolved** — `libstdc++.6` 234 imports (175 called, 60,312 sites); exact reached-symbol set pending | Xrefs to each import; ABI probes (NA-09) | C++ shim layer |
+| U-05 | **Partially resolved** — `libstdc++.6` 234 imports (175 called, 60,312 sites); exact reached-symbol set pending. ABI probe done; ADR-0003 pins the `__cxa_*`/SJLJ/`operator new`/RTTI shim model | Xrefs to each import; ABI probes (NA-09) | C++ shim layer |
 | U-06 | **Partially resolved** — GLES 128 imports (120 called, 448 sites); 8 extension/capability probes identified; `Voxarch2` census shows 4,373 `.tga` entries; **texture-format census done** (PVRTC v1+v2/ETC1/ATC/S3TC-DXT/paletted) and **shader pipeline confirmed** (GLSL ES via 383 `.glml`). Remaining: runtime-format reachability + exact `glTexImage2D`/`glCompressedTexImage2D` codes | Phase 2 graphics spike + Phase 6 runtime census | Graphics/Phase 6 |
 | U-07 | **Resolved (static)** — AudioToolbox/AudioSession/AudioUnit 12/12 imports called (39 sites); MediaPlayer 10 imports/0 calls; AVFoundation & OpenAL unreferenced. Codecs remain a runtime/asset question | Codec/stream format probe during Phase 2/6 | Audio shim scope |
 | U-08 | **Resolved (API-level)** — Video = MediaPlayer `MPMoviePlayerViewController` (dynamic) + `MPMoviePlayerController`/notifications; music = `MPMusicPlayerController` (`iPodMusicPlayer` play/pause). No AVFoundation/OpenAL. Exact codec/stream = Phase 6 | Codec probe Phase 6 | Video/cutscenes |
@@ -1031,6 +1045,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 | U-16 | Builder toolchain choice (LLVM/Clang+LLD+sysroot vs Zig cc) and license obligations | Clean-VM compile/link spike, license review (NA-09, ADR-0002) | Builder packaging |
 | U-17 | Actual guest memory layout/static initialization requirements and dyld init order | Ghidra `__mod_init_func` listing + xrefs; interpreter boot trace | M2 |
 | U-18 | **Partially resolved** — Input surfaces mapped: touch `GenericView` (4 responders) → engine; keyboard `AppDelegate keyPressed:`; semantic `GameDelegate buttonEventGet:` `0x10e40`. Exact touch→action + multi-touch/gesture + tutorial flows need engine input-consumer trace (Phase 6) | Engine input-consumer trace on interpreter | A5/A12/input mapping |
+| U-19 | **New** — composite *argument* marshalling: clang `armv7-apple-ios` tight-packs members (no even-register alignment for 64-bit members), while the AAPCS32 spec text phrases it as "store-to-memory + LDM". Agrees for uniform-member structs (`CGRect`/`CGPoint`/`CGSize`), differs for mixed 4/8-byte-member structs | Re-verify against the actual binary in Phase 5 for any import taking a mixed-member struct | Bridge codegen (Phase 4–5) |
 
 ---
 
