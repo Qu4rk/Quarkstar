@@ -1,0 +1,77 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "dev-local",
+      "displayName": "Developer (host toolchain)",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/dev-local",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "dev-win-x64",
+      "displayName": "Developer Windows x64 (Ninja + bundled clang)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/dev-win-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "release-win-x64",
+      "displayName": "Release Windows x64 (Ninja + bundled clang)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release-win-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev-local",
+      "configurePreset": "dev-local"
+    },
+    {
+      "name": "dev-win-x64",
+      "configurePreset": "dev-win-x64"
+    },
+    {
+      "name": "release-win-x64",
+      "configurePreset": "release-win-x64"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "dev-local",
+      "configurePreset": "dev-local",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "dev-win-x64",
+      "configurePreset": "dev-win-x64",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
