@@ -1095,10 +1095,10 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
   - Acceptance: tables in `docs/PHASE1_FINDINGS.md`; all U-items updated or resolved; A1–A12 candidate hooks listed with evidence status.
   - **Completed 2026-12-18:** fingerprint recorded; dynamic-service (`NSClassFromString`) census (§5.1b); input + social/network SDK surfaces (§5.1c); GLES shader/texture-format census (§5.2); Havok 2012.1.x evidence; `Voxarch2` `flag=1` codec characterized; A1–A12 refined. Remaining (deferred): `flag=1` exact algorithm + inner payload layouts + GLES runtime-format reachability = Phase 6.
 
-- [ ] **NA-09 — Phase 2 ADRs + spikes.**
+- [x] **NA-09 — Phase 2 ADRs + spikes.**
   - Write ADR-0001…0006; run ABI, lifter micro, SJLJ, graphics/ANGLE/PVRTC, builder toolchain clean-VM, and audio/video spikes per §5.6.
   - Acceptance: ADRs accepted; D-007/D-008 locked or pivoted; tests for ABI and spikes exist; exit criteria of §5.6 observed.
-  - **In progress.** All six ADRs written (0001/0002/0003/0004/0005/0006 accepted; 0004 audio/video sections pending Spike 6). Spikes 1 (ABI), 2 (lifter micro), 3 (SJLJ), 4 (ANGLE/D3D11 + PVRTC decode), 5 (clean Windows VM toolchain) done with tests; D-007 and D-008 locked; lifter covers VFP scalar FP (`vadd/vsub/vmul/vcmp`, single+double). **Remaining:** Spike 6 (audio path/mixer/decode + video decoder dependency + A/V clock). Native x64 clean-VM revalidation stays a Phase 9 release gate.
+  - **Completed 2026-12-19:** all six ADRs accepted (0001–0006); spikes 1–6 passed with synthetic tests under `tests/abi`, `tests/lift`, `tests/sjlj`, `tests/gfx`, `tests/builder`, `tests/av`; D-007/D-008/D-012 locked; 94 tests OK. Native x64 clean-VM revalidation remains a Phase 9 release gate.
 
 - [ ] **NA-10 — Phase 3 scaffolding.**
   - Only after NA-09: create CMake/Cargo workspace, CLI skeletons, synthetic fixture pipeline, CI, shard codegen, VA manifest/crash mapping, Builder backend MVP per §5.7.
