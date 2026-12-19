@@ -83,7 +83,7 @@ Each meaningful progress entry should state:
 
 **Non-negotiable input limit:** the player must supply an authorized v1.6.1 IPA whose executable is unencrypted (`cryptid == 0`), thin ARMv7, and matches a supported binary fingerprint. `cryptid == 1` copies are rejected, not decrypted.
 
-### 2.2 Locked / proposed decisions
+### 2.2 Locked decisions
 
 | ID | Decision | Status | Notes |
 |---|---|---|---|

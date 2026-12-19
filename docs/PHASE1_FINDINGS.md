@@ -9,7 +9,7 @@
 | Field | Value |
 |---|---|
 | Date | 2026-12-18 |
-| Phase | 1 — in progress (NA-04 complete; NA-05/06/07/08 partially complete) |
+| Phase | 1 — complete (2026-12-18; NA-04–NA-08 done; remaining items deferred to Phase 4/6) |
 | Analysis host | macOS development host (analysis only; Windows remains the parity/builder target) |
 | Authorized input | Local unencrypted v1.6.1 IPA (Phase 0 §4.1); executable `cryptid == 0`, thin ARMv7 |
 | Tooling used | REA/Hopper integration for read-only procedure inspection; original Python + `objdump`/Mach-O parsing scripts under `scripts/` |
@@ -534,8 +534,8 @@ Additional service evidence:
 |---|---|---|
 | U-01 | **Partially resolved** | Entry → delegate → engine init → view/GL setup → animation/update-loop chain mapped (§4); `mUpdateMode` resolved to 4 (one-shot `drawViewEventPump:`); `Present:` dispatch mechanism mapped and VA corrected (§4.4: vtable `0xeea288` slot `0x2c` → thunk `0xbdd754` → `+[AppDelegate Present:]` `0xbf4888` → `-[AppDelegate Present:]` `0xbf5c5c`); exact first-frame `blx` and input/audio/pause/shutdown callbacks remain open (runtime trace) |
 | U-02 | **Partially resolved** | 48,585 function starts: 48,503 Thumb + 82 ARM; ARM clusters=12 unique procedures; per-instruction reachability/executed-family list still needs runtime coverage trace |
-| U-03 | **Partially resolved** | Thumb/ARM FP/NEON census: 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB; exact FPSCR/rounding/denormal behavior pending spike |
-| U-04 | **Partially resolved** | SJLJ call sites counted (`__Unwind_SjLj_Register/Resume/Unregister` 6,394/6,371/6,397); `__gcc_except_tab` (0x3a390 B, VA `0xd94be0`) contains **~2,819 LSDA entries** in ARM EABI SJLJ form (`ff ff 03` header = LPStart default, TType none, call-site encoding udata4). Per-function landing-pad/action mapping is the Phase-2 SJLJ spike |
+| U-03 | **Partially resolved** | Thumb/ARM FP/NEON census: 257,935 Thumb SIMD/FP instructions, 1,573 ARM; 8,175 FP-control refs; 36,333 LDREX/STREX; 74,078 DMB. Phase 2 added scalar VFP arithmetic/compare (`vadd/vsub/vmul/vcmp`, single+double, FPSCR→NZCV flags) in the lifter; full FPSCR control (rounding/FTZ/denormal), `vmov`/`vcvt`, and NEON vector ops remain |
+| U-04 | **Partially resolved** | SJLJ call sites counted (`__Unwind_SjLj_Register/Resume/Unregister` 6,394/6,371/6,397); `__gcc_except_tab` (0x3a390 B, VA `0xd94be0`) contains **~2,819 LSDA entries** in ARM EABI SJLJ form (`ff ff 03` header = LPStart default, TType none, call-site encoding udata4). Phase 2 Spike 3 proved the unwind/restore state machine (`runtime/sjlj.py`); per-function landing-pad/action mapping remains Phase 5 |
 | U-05 | **Partially resolved** | `libstdc++.6` imports 234 (175 called, 60,312 sites); exact reached-symbol set pending |
 | U-06 | **Partially resolved** | GLES imports 128/120 called; probes for 8 extension/capability strings identified; `Voxarch2` census shows 4,373 `.tga` entries and no `.pvr`/`.pkm`/`.ktx`/`.etc` filenames; **texture-format census done** (PVRTC v1+v2 / ETC1 / ATC / S3TC-DXT / paletted) and **shader pipeline confirmed** (GLSL ES via 383 `.glml` assets). Remaining: runtime-format reachability + actual `glTexImage2D`/`glCompressedTexImage2D` format codes |
 | U-07 | **Resolved (static)** | Audio path = AudioToolbox/AudioSession/AudioUnit (12/12 called); MediaPlayer 0 calls, AVFoundation/OpenAL unreferenced; codecs still open |
@@ -547,7 +547,7 @@ Additional service evidence:
 | U-13 | **Resolved (bundle-level)** | Info.plist capabilities/orientation/suspend facts recorded (§4.2); code-signature entitlements not parsed |
 | U-14 | **Partially resolved** | No `mprotect`/`vm_protect` imports; no svc/mrs/msr in Thumb or ARM; 1 `dlopen`/1 `dlsym` xref check pending |
 | U-15 | **Resolved (single supported build so far)** | Executable SHA-256 + code-section fingerprint recorded (§1); no other variants checked |
-| U-16 | Open | No builder toolchain spike yet |
+| U-16 | **Resolved for toolchain selection** | Phase 2 Spike 5 passed on a clean Windows 11 VM: pinned `llvm-mingw-20261215-ucrt-x86_64` compiled a lifted synthetic shard + runtime offline into a standalone x86-64 exe with no dev tools; toolchain bundle trimming/SPDX audit and native x64 revalidation remain Phase 9 |
 | U-17 | Open | Loader/init ordering needs interpreter trace; `__mod_init_func` 898 entries mapped |
 | U-18 | **Partially resolved** | Input surfaces mapped: touch = `GenericView` 4 responders (`0xbf9390`/`0xbf94e4`/`0xbf9638`/`0xbf978c`) → engine; keyboard = `AppDelegate keyPressed:` `0xbf6f94`; semantic poll = `GameDelegate buttonEventGet:` `0x10e40`; video overlay touches `0x540b20`. Exact touch→action mapping + multi-touch/gesture needs the engine input-consumer trace (Phase 6) |
 
