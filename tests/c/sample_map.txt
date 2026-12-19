@@ -1,0 +1,4 @@
+# Synthetic VA map fixture (VA symbol shard)
+5000 qs_fn_5000 shard_000
+5100 qs_fn_5100 shard_001
+5200 qs_vfp_5200 shard_001

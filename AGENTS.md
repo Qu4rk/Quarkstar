@@ -6,10 +6,10 @@
 | Field | Value |
 |---|---|
 | Last updated | 2026-12-19 |
-| Current phase | **Phase 2 complete** — all 6 ADRs accepted; spikes 1–6 passed + VFP scalar FP lifter extension; next: **Phase 3** (NA-10) |
+| Current phase | **Phase 3 in progress** — Phase 2 complete; NA-10 slice 1 done (CMake runtime core, CLI tools, shard codegen, builder backend MVP, synthetic E2E); next: NA-10 follow-ups |
 | Current milestone | M0 complete — M1 not started |
-| Overall status | Phase 1 and Phase 2 complete; all six ADRs accepted; spikes 1–6 passed (ABI, lifter+VFP, SJLJ, ANGLE→D3D11+PVRTC, clean-VM toolchain, audio/video); D-007, D-008, D-012 locked; 94 synthetic tests passing; Phase 3 not started |
-| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs complete; Phase 2 ADRs, ABI/lifter/SJLJ/PVRTC/AV models + clean-VM toolchain fixture added |
+| Overall status | Phase 1 and Phase 2 complete; all six ADRs accepted; spikes 1–6 passed (ABI, lifter+VFP, SJLJ, ANGLE→D3D11+PVRTC, clean-VM toolchain, audio/video); D-007, D-008, D-012 locked; 106 Python + 1 CTest tests passing; Phase 3 scaffolded (runtime C core, crash symbolizer, Builder CLI) |
+| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs complete; Phase 2 ADRs, ABI/lifter/SJLJ/PVRTC/AV models + clean-VM toolchain fixture added; Phase 3 CMake build, `runtime/c/` core, `tools/` CLIs + `tools/qs_builder/` backend MVP |
 
 ---
 
@@ -118,16 +118,18 @@ Each meaningful progress entry should state:
 - Phase 1 (NA-04 complete; NA-05–08 partial): original manifest extractor/import classifier/hazard census/g4 parser scripts (`scripts/phase1_manifest.py`, `scripts/phase1_imports.py`, `scripts/phase1_hazards.py`, `scripts/phase1_g4_census.py`) with 11 synthetic tests (`tests/test_phase1_tools.py`); all 1,138 imports classified (0 unknown); executable/code-section fingerprints and 48,585 function starts recorded; 898 static initializers; 896 symbol stubs reconciled (800 imports + 96 in-binary export PIC stubs); corrected Thumb/ARM hazard census; boot-to-animation seam mapped; `Voxarch2` 13-archive/13,086-entry census with duplicate directory copies, exact payload tiling, and 29 content classes recorded; commit-safe `docs/PHASE1_FINDINGS.md` and `docs/STUB_REGISTRY.md` written. Local ignored manifests/disassembly under `local_inputs/manifests/` and `local_inputs/analysis/`.
 - **Phase 1 closeout (2026-12-18):** first-frame `Present:` dispatch corrected + mapped (§4.4); `-[GameDelegate drawView:]` state machine annotated (§4.5); dynamic-service (`NSClassFromString`) census (§5.1b); input + social/network SDK surfaces (§5.1c); GLES shader/texture-format census + Havok 2012.1.x evidence (§5.2); `Voxarch2` `flag=1` codec characterized; A1–A12 adaptation hooks refined (§5.3). All §5.5 exit criteria met → **Phase 1 complete**.
 - **Phase 2 complete (2026-12-19):** all six ADRs written/accepted (`docs/ADR/ADR-0001..0006`); Spikes 1–6 passed: ABI probe (`tests/abi/`), lifter micro-spike + VFP scalar FP (`lifter/`, `tests/lift/`), SJLJ model (`runtime/sjlj.py`), ANGLE→D3D11 + PVRTC1 4bpp decode/upload (`runtime/pvrtc.py`, `tests/gfx/`), clean-VM builder toolchain fixtures (`tests/builder/spike5/`), audio/video (`runtime/avclock.py`, `tests/av/`); D-007/D-008/D-012 locked; 94 synthetic tests passing (host plus VM spike runs).
+- **Phase 3 slice 1 (2026-12-19, NA-10):** CMake build + presets (`CMakeLists.txt`, `CMakePresets.json`) for the strict-FP C runtime core (`runtime/c/qs_runtime.[ch]`, `qs_crash.[ch]`, `qs-symbolize`) with CTest (`tests/c/test_runtime.c`); Python CLI tools (`tools/qs_ipa.py`, `tools/qs_lift.py`, `tools/qs_diff.py`, `tools/qs_run.py` skeleton, `tools/qs_build.py`); Builder backend MVP (`tools/qs_builder/`: strict IPA validation + fingerprint registry, error taxonomy, truth-only NDJSON events, synthetic Mach-O analysis + function manifest, sharded codegen with VA map, parallel compile with cache/resume, cancel, link); synthetic E2E (`tests/builder/fixture.py`, `tests/builder/test_builder_mvp.py`) producing a local exe whose output matches the reference interpreter and symbolizing a guest PC.
 
 ### 3.2 In progress
 
-- None — **Phase 2 complete** on 2026-12-19 (all six ADRs accepted; spikes 1–6 passed). Next work is NA-10 Phase 3 scaffolding.
+- **NA-10 Phase 3 scaffolding** — slice 1 complete (see §11); remaining: Cargo workspace, CI workflow, native x64/Windows validation, real-binary manifest run.
 - Remaining Phase 1 sub-items deferred per plan: exact first-frame present `blx` (Phase 4), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
 
 ### 3.3 Not started
 
-- Phases 3–9 and milestones M1–M9.
-- No runtime/host/builder implementation yet; current Phase 2 artifacts are the six accepted ADRs, the ABI/lifter/SJLJ/PVRTC/AV models, and the clean-VM toolchain fixture.
+- Phases 4–9 and milestones M1–M9.
+- Phase 3 remainder: Cargo workspace for Rust tooling, CI workflow, Tauri GUI, full runtime launcher (`qs-run`).
+- No game runtime/host implementation yet; current artifacts are the Phase 2 ADRs/models/fixture plus the Phase 3 scaffold (C runtime core, CLI tools, builder backend MVP).
 
 ### 3.4 Milestone status
 
@@ -1035,6 +1037,17 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - **Blockers / unknowns:** none for Phase 2 exit criteria. Phase 6/9 follow-ups: production ANGLE pin/license review + HW GPU/window swapchain revalidation; miniaudio notice audit; exact game audio/video codecs (U-07/U-08); Media Foundation codec availability on clean target; native x64 VM revalidation (Spike 5 caveat).
 - **Next agent should:** start **NA-10 (Phase 3 scaffolding)** per §5.7 — CMake/Cargo workspace, strict-FP presets, CLI skeletons (`qs-ipa`, `qs-lift`, `qs-diff`, `qs-run`), synthetic fixture pipeline, shard codegen, VA manifest/crash mapping, Builder backend MVP.
 
+### 2026-12-19 — Phase 3 slice 1: CMake runtime core, CLI tools, Builder backend MVP + synthetic E2E (build mode agent)
+
+- **Scope / Next Action ID:** NA-10 (Phase 3 scaffolding), slice 1; claim taken in §12 for `tools/`, `runtime/c/`, `tests/c/`, `tests/builder/`, `CMakeLists.txt`, `CMakePresets.json`, `AGENTS.md` and cleared at end of session.
+- **Result:** Added the strict-FP CMake build (`CMakeLists.txt`, presets `dev-local`, `dev-win-x64`, `release-win-x64`) building the C runtime core (`runtime/c/qs_runtime.[ch]`: `QsCpu`, explicit flag helpers, bounds-checked 64 KiB guest arena, scalar VFP helpers) and VA-map crash symbolizer (`runtime/c/qs_crash.[ch]`, `qs-symbolize` CLI), with CTest `qs_runtime_tests` (`tests/c/test_runtime.c`). Added CLI tools `tools/qs_build.py` (Builder backend MVP CLI), `tools/qs_ipa.py` (inspect/validate), `tools/qs_lift.py` (manifest-driven codegen), `tools/qs_diff.py` (lifted exe vs reference interpreter), and explicit `tools/qs_run.py` skeleton. Added `tools/qs_builder/`: strict IPA validation (ZIP, bundle id/version, thin ARMv7, `cryptid == 0`, registered fingerprint, disk check), error taxonomy codes (`E_BAD_ARCHIVE`, `E_WRONG_BUNDLE`, `E_ENCRYPTED`, `E_UNSUPPORTED_SLICE`, `E_UNKNOWN_FINGERPRINT`, `E_INSUFFICIENT_DISK`, `E_LIFT_FAILURE`, `E_COMPILER_FAILURE`, `E_LINK_FAILURE`, `E_CANCELLED`), truth-only NDJSON events (rejects `percent`/`eta*` fields), synthetic Mach-O analysis via the Phase 1 parser (`LC_FUNCTION_STARTS` decode → function manifest), sharded codegen using the repo lifter (`void qs_fn_<VA>(QsCpu* cpu)`), generated dispatch/vector host, VA map, parallel shard compile with cache/resume, and cancel. Synthetic E2E (`tests/builder/fixture.py`, `tests/builder/test_builder_mvp.py`) builds a synthetic IPA/Mach-O with 4 Thumb functions (including scalar VFP), runs the full job to a local exe, and verifies its output matches the reference interpreter; the built exe also symbolizes a guest PC via the VA map; second run reuses all shard objects; cancel mid-lift reports `E_CANCELLED`; CLI tools pass end-to-end.
+- **Evidence:** `cmake --preset dev-local && cmake --build --preset dev-local && ctest --preset dev-local` → build OK, `qs_runtime_tests` passed; `python3 -m unittest tests.builder.test_builder_mvp -v` → 12 OK; `python3 -m unittest discover -s tests` → 106 OK; `python3 scripts/check_clean_room.py` → 0 violations (after renaming tracked map fixture to `tests/c/sample_map.txt`).
+- **Files changed (tracked):** `CMakeLists.txt`, `CMakePresets.json`, `runtime/c/{qs_runtime.h,qs_runtime.c,qs_crash.h,qs_crash.c,qs_symbolize_main.c}`, `tests/c/{test_runtime.c,sample_map.txt}`, `tools/__init__.py`, `tools/{qs_build.py,qs_ipa.py,qs_lift.py,qs_diff.py,qs_run.py}`, `tools/qs_builder/{__init__.py,errors.py,events.py,ipa.py,lift.py,diff.py,job.py}`, `tests/builder/{fixture.py,test_builder_mvp.py}`, `AGENTS.md`.
+- **Local artifacts created (ignored):** `build/dev-local/`; test temp dirs under system temp; no game data touched.
+- **Clean-room check:** `python3 scripts/check_clean_room.py` → checked 74 files, 0 violations; staged scan run before commit.
+- **Blockers / unknowns:** Rust toolchain (`cargo`/`rustc`) and `ninja` are not installed on this Mac, so the Cargo workspace and Windows presets were not built here; no real game binary was used in this slice (synthetic fixture only); `qs-run` runtime launcher awaits Phase 4. See U-20.
+- **Next agent should:** continue NA-10 with the Cargo workspace for Rust tooling, CI workflow, and a real-binary manifest smoke run in a local ignored workspace, or start Phase 4 loader/decoder work per §5.8.
+
 ---
 
 ## 12. Active Work / Claims
@@ -1103,6 +1116,10 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - [ ] **NA-10 — Phase 3 scaffolding.**
   - Only after NA-09: create CMake/Cargo workspace, CLI skeletons, synthetic fixture pipeline, CI, shard codegen, VA manifest/crash mapping, Builder backend MVP per §5.7.
   - Acceptance: clean clone builds/tests; synthetic E2E passes; clean-room scan passes.
+  - **Slice 1 completed 2026-12-19:** CMake build/presets + `runtime/c` core + crash symbolizer + CTest; `tools/` CLIs + `tools/qs_builder` Builder backend MVP (validation, events, manifest-driven shard codegen, VA map, parallel compile/cache/resume/cancel); synthetic E2E builds a local exe matching the interpreter and passes CLI checks. Remaining → NA-10b.
+
+- [ ] **NA-10b — Phase 3 remainder.**
+  - Cargo workspace for Rust Builder tooling; CI workflow (CMake + Python tests + clean-room scan); native x64/Windows validation of CMake presets + bundled-toolchain path; real-binary manifest smoke run in a local ignored workspace; `qs-run` launcher after Phase 4 loader; Tauri GUI later per §5.14.
 
 ---
 
@@ -1131,6 +1148,7 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 | U-17 | Actual guest memory layout/static initialization requirements and dyld init order | Ghidra `__mod_init_func` listing + xrefs; interpreter boot trace | M2 |
 | U-18 | **Partially resolved** — Input surfaces mapped: touch `GenericView` (4 responders) → engine; keyboard `AppDelegate keyPressed:`; semantic `GameDelegate buttonEventGet:` `0x10e40`. Exact touch→action + multi-touch/gesture + tutorial flows need engine input-consumer trace (Phase 6) | Engine input-consumer trace on interpreter | A5/A12/input mapping |
 | U-19 | **New** — composite *argument* marshalling: clang `armv7-apple-ios` tight-packs members (no even-register alignment for 64-bit members), while the AAPCS32 spec text phrases it as "store-to-memory + LDM". Agrees for uniform-member structs (`CGRect`/`CGPoint`/`CGSize`), differs for mixed 4/8-byte-member structs | Re-verify against the actual binary in Phase 5 for any import taking a mixed-member struct | Bridge codegen (Phase 4–5) |
+| U-20 | **New** — Phase 3 tooling has not been built or run with `cargo`/`rustc`/`ninja` (absent on the Mac host); the Windows CMake presets (`dev-win-x64`, `release-win-x64`) and Rust builder workspace are unverified locally | Run CMake presets and Cargo workspace on the clean Windows VM once Rust/Ninja tooling is available | Windows build/CI |
 
 ---
 
