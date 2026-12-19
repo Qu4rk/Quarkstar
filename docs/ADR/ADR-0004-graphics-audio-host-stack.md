@@ -1,9 +1,10 @@
 # ADR-0004 — Graphics & Audio Host Stack
 
-- **Status:** Accepted for graphics (Phase 2, NA-09 slice 7) — Spike 4 passed on a clean Windows 11 VM (see §Spike 4 evidence); audio/video host backend still pending Spike 6
-- **Date:** 2026-12-18; Spike 4 recorded 2026-12-19
+- **Status:** Accepted (Phase 2, NA-09 slice 8) — Spike 4 (graphics) and Spike 6
+  (audio/video) passed on a clean Windows 11 VM (see evidence sections below)
+- **Date:** 2026-12-18; Spike 4 recorded 2026-12-19; Spike 6 recorded 2026-12-19
 - **Deciders:** build-mode agent (OpenCode)
-- **Relates to:** D-007 (provisional graphics), U-06, U-07, U-08
+- **Relates to:** D-007 (locked graphics), D-012 (locked audio/video), U-06, U-07, U-08
 
 ## Context
 
@@ -11,8 +12,9 @@ The guest renders through OpenGL ES (128 GLES imports, 120 called) and produces
 audio through AudioToolbox/AudioSession/AudioUnit (12/12 called), with video via
 MediaPlayer (U-07/U-08). This ADR fixes the host-side stack. D-007 was gated on
 Spike 4 (ANGLE → D3D11 + GLES context with synthetic shaders and a PVRTC decode
-path); that spike passed on 2026-12-19 (see §Spike 4 evidence), so the graphics
-architecture is locked. The audio/video backend details remain gated on Spike 6.
+path); the audio/video backend was gated on Spike 6 (device/stream/decode, mixer,
+A/V clock, video decoder dependency). Both spikes passed on 2026-12-19 (see
+evidence sections below).
 
 ## Decision
 
@@ -28,36 +30,130 @@ architecture is locked. The audio/video backend details remain gated on Spike 6.
   without a decode path.
 - State parity: FBO/RBO, packed depth-stencil, default framebuffer, viewport/
   scissor, depth range, culling/winding, blending, `glReadPixels` orientation, MSAA.
+- Ship a pinned, license-reviewed ANGLE build (the spike used Qt 5.15.2 wheel
+  ANGLE DLLs only as a local stand-in).
 
 ### 2. Window & input: SDL
 
 Host window/input via SDL (keyboard/mouse/gamepad, cursor capture, text input,
 focus-loss events). Details in ADR-0005 (input architecture).
 
-### 3. Audio: host mixer over AudioToolbox/AudioUnit surface
+### 3. Audio: miniaudio device/decode + custom float mixer (locked by Spike 6)
 
 The guest uses AudioToolbox/AudioSession/AudioUnit (not OpenAL/AVFoundation — both
-unreferenced). Implement that API surface over one host mixer/device layer;
-decode the game's audio formats with synthetic fixtures; 3D listener/attenuation,
-streaming, voice limits, pause/ducking; audio thread never blocks main.
+unreferenced). Implement that API surface over one host mixer/device layer:
 
-### 4. Video: MediaPlayer playback
+- **Device + decode dependency:** miniaudio 0.11.26 (public domain / MIT-0), using
+  the WASAPI shared-mode backend on Windows (WinMM/other backends available for
+  dev hosts); internal float32 mix graph at 48 kHz stereo; built-in WAV/MP3/FLAC
+  decoders cover synthetic fixtures. Game-specific audio codecs remain a Phase 6
+  asset question (U-07); add a decoder fallback if the probe finds a format
+  miniaudio does not cover.
+- **Mixer:** float32 voice mixing with gain/pan/clamp (3D listener/attenuation,
+  streaming, voice limits, pause/ducking added in Phase 6); audio render callback
+  never blocks the main thread.
+- **A/V clock:** audio playback frames are the master clock; video frame due
+  index = `floor(audio_frames * fps_num / (sample_rate * fps_den))`; host model in
+  `runtime/avclock.py`.
 
-Video is `MPMoviePlayerViewController`/`MPMoviePlayerController` (dynamic,
-U-08). Decode to a GL texture with synchronized audio. Early bring-up may use an
-explicit logged skip stub; no hardcoded cutscene timings.
+### 4. Video: Media Foundation Source Reader (locked by Spike 6)
+
+Video is `MPMoviePlayerViewController`/`MPMoviePlayerController` (dynamic, U-08).
+Decode to a GL texture with synchronized audio.
+
+- **Video/audio decode dependency:** Windows Media Foundation Source Reader
+  (OS-provided on Windows 10/11; no bundled codec DLLs/licenses) decoding the
+  synthetic H.264/AAC MP4 fixture to RGB32 video and PCM16 audio. If the Phase 6
+  codec probe finds a container/codec Media Foundation cannot decode, FFmpeg
+  (LGPL build, dynamically linked) is the documented fallback; it was not needed
+  for the spike.
+- Early bring-up may use an explicit logged skip stub; no hardcoded cutscene
+  timings. Resolve the RGB32 video stride/padding from `IMF2DBuffer` or the media
+  type (the spike observed padded 81,920-byte buffers for a 160×120 frame).
+
+## Spike 4 evidence (2026-12-19)
+
+Environment: clean Windows 11 Pro 10.0.26300 VM (Arm64, 4 vCPU, 8 GB, no dev
+tools), running the x86-64 test executable under Windows x64 emulation. ANGLE was
+exercised via Qt 5.15.2 wheel `libEGL.dll` + `libGLESv2.dll` +
+`d3dcompiler_47.dll` (ANGLE 2.1.0, Google Inc.) loaded by path in a local-only
+temp directory.
+
+- EGL platform `EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE` initialized EGL 1.4
+  (`OpenGL_ES`), GL_RENDERER
+  `ANGLE (Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0)`,
+  GL_VERSION `OpenGL ES 2.0 (ANGLE 2.1.0.57ea533f79a7)`, GLSL ES 1.00. The VM
+  GPU (`Red Hat VirtIO GPU DOD`) is display-only, so ANGLE selected D3D11 WARP
+  software rendering — the API path is validated, hardware GPU acceleration is not.
+- Synthetic GLES2 shader (GLSL ES 1.00) compiled and linked; synthetic 2×2 RGBA
+  texture sampled into a 16×16 FBO texture and into the pbuffer default
+  framebuffer; `glReadPixels` matched all four expected corner colors in both
+  targets; `glGetError` = 0.
+- Format extensions: `GL_IMG_texture_compression_pvrtc` was **not** exposed
+  (has_pvrtc=0), confirming software PVRTC decode/transcode is mandatory;
+  `GL_OES_compressed_ETC1_RGB8_texture` was present (has_etc1=1).
+- Software PVRTC1 4bpp decoder model added at `runtime/pvrtc.py` (Khronos Data
+  Format 1.4 §24.2: 64-bit word layout, opaque/translucent color expansion, 4×4
+  bilinear upscale in 5.4/4.4 fixed point, modulation weights and bit positions,
+  punch-through alpha), with 7 synthetic tests in `tests/gfx/test_pvrtc.py`. On
+  the VM, a C port decoded synthetic 16×16 PVRTC1 4bpp textures (standard
+  modulation pattern across all 16 offsets and punch-through mode), uploaded
+  decoded RGBA8888, rendered through ANGLE to both FBO and default framebuffer;
+  all 256 pixels matched in all four passes; `glGetError` = 0.
+- Window surface caveat: a Win32 HWND was created successfully, but
+  `eglCreateWindowSurface` returned `EGL_BAD_SURFACE` (0x300e) in this old ANGLE
+  build/session (also in the interactive user session). The pbuffer default
+  framebuffer passed; interactive HWND/swapchain presentation must be
+  re-validated with the shipped ANGLE build at Phase 6 first-window bring-up.
+
+## Spike 6 evidence (2026-12-19)
+
+Environment: same clean Windows 11 Arm64 VM, x86-64 spike executables under
+Windows x64 emulation. Synthetic fixtures were generated locally with ffmpeg
+(`tone440.wav`, `tone660.wav` 48 kHz stereo s16 0.25 s; `tone440.mp3` 128 kbps;
+`clip.mp4` H.264 baseline 160×120@30fps 1 s + AAC 48 kHz mono); no game assets.
+Dependencies (miniaudio.h, MP4/WAV/MP3 fixtures) and generated executables stayed
+in local temp/VM paths, not tracked.
+
+- **Audio (miniaudio 0.11.26, WASAPI):** context backend `WASAPI`,
+  `playback_devices=1 capture_devices=1`, default playback device
+  `Speakers (High Definition Audio Device)`. Decoded `tone440.wav` (12,000
+  frames), `tone660.wav` (12,000 frames) and `tone440.mp3` (12,000 frames) to
+  f32 stereo 48 kHz. Mixed both WAVs at 0.5 gain: 12,000 frames, FNV checksum
+  `e1c9f779`, RMS `0.044183`, matching an independent Python computation
+  exactly. Opened the live device (`32-bit IEEE Floating Point`, stereo, 48 kHz),
+  started playback, rendered 24,960 frames in 52 callbacks; audio-driven 30 fps
+  clock reported 13 frames due / next frame 14. `RESULT=PASS`. (Not acoustically
+  monitored; stream open/start/callback frames prove the WASAPI path.)
+- **Video/audio decode (Media Foundation Source Reader):** `CoInitializeEx`,
+  `MFStartup`, `MFCreateSourceReaderFromURL` all `S_OK`. Visible output types:
+  video RGB32 160×120 rate 30/1; audio PCM16 48 kHz mono. Decoded 30 video frames
+  (2,457,600 bytes; 81,920-byte padded buffers), checksum `8a4743a6`; decoded 48
+  audio chunks (98,304 bytes / 49,152 PCM frames for 1 s AAC), checksum
+  `e5eb3889`. `RESULT=PASS`.
+- **Host model:** `runtime/avclock.py` + `tests/av/test_avclock.py` cover the
+  audio-driven video frame clock (integer 30 fps, 30000/1001 fps, irregular
+  callback sizes), float mixing, and s16 quantization (8 tests).
 
 ## Consequences
 
-- **Not yet locked:** D-007 (ANGLE→D3D11) and the exact texture-transcode strategy
-  stay provisional until Spike 4 (ANGLE window + GLES context + synthetic shaders +
-  PVRTC decode) passes on the target hardware.
-- The `.glml` shader format and the exact audio codecs remain runtime/asset
-  questions (U-06/U-07), to be answered in Phase 6 with the game's own reader.
+- **Locked:** D-007 graphics architecture (ANGLE → D3D11, GLES via EGL, software
+  PVRTC/ATC transcode) and D-012 audio/video backend (miniaudio 0.11.26 + WASAPI
+  + float mixer + audio-driven clock; Media Foundation decode, FFmpeg LGPL
+  fallback only if Phase 6 requires it). Texture-transcode cache strategy stays a
+  Phase 6 implementation detail.
+- **Open packaging/hardware follow-ups:** pin and license-review the ANGLE build;
+  run window surface + hardware D3D11 validation on native x64/GPU hardware in
+  Phase 6/9; audit miniaudio (MIT-0/public domain) notices; pin Media Foundation
+  codec availability. The `.glml` shader format and exact audio/video codecs
+  remain Phase 6 asset questions (U-06/U-07/U-08).
 
 ## Verification
 
-Spike 4 (blocked on this macOS host — needs ANGLE + D3D11 on Windows, or ANGLE +
-Metal/GL): synthetic GLES context + shader + PVRTC texture decode/upload to FBO and
-default framebuffer. A software PVRTC decode sub-spike is testable host-independent
-and is a candidate for the next Phase 2 increment.
+- `python3 -m unittest tests.gfx.test_pvrtc -v` → 7 synthetic PVRTC1 4bpp tests OK.
+- `python3 -m unittest tests.av.test_avclock -v` → 8 clock/mixer tests OK.
+- Spike 4 VM run (2026-12-19): EGL/GLES context, synthetic shader, 2×2 texture
+  FBO+default readback, and decoded PVRTC standard+punch-through FBO+default
+  readback all PASS (`RESULT=PASS`, `glGetError=0x0`).
+- Spike 6 VM run (2026-12-19): miniaudio WASAPI decode/mix/playback `RESULT=PASS`;
+  Media Foundation H.264/AAC decode `RESULT=PASS`.

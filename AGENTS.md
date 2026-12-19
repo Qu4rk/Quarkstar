@@ -6,10 +6,10 @@
 | Field | Value |
 |---|---|
 | Last updated | 2026-12-19 |
-| Current phase | **Phase 2 in progress** — NA-09 slices 1–7 done (all 6 ADRs; spikes 1–5 + VFP lifter); Spike 6 (audio/video) remains |
+| Current phase | **Phase 2 complete** — all 6 ADRs accepted; spikes 1–6 passed + VFP scalar FP lifter extension; next: **Phase 3** (NA-10) |
 | Current milestone | M0 complete — M1 not started |
-| Overall status | Phase 1 complete; Phase 2 underway: all six ADRs written (0004 accepted for graphics, audio/video pending Spike 6); ABI probe, lifter micro-spike incl. VFP scalar FP, SJLJ model, clean-VM builder toolchain Spike 5, and ANGLE→D3D11 + PVRTC decode Spike 4 passed; D-007 and D-008 locked |
-| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs complete; Phase 2 ABI model + lifter micro-spike added |
+| Overall status | Phase 1 and Phase 2 complete; all six ADRs accepted; spikes 1–6 passed (ABI, lifter+VFP, SJLJ, ANGLE→D3D11+PVRTC, clean-VM toolchain, audio/video); D-007, D-008, D-012 locked; 94 synthetic tests passing; Phase 3 not started |
+| Repository state | Local git repository on branch `main`; Phase 0 clean-room baseline committed; Phase 1 analysis tooling/docs complete; Phase 2 ADRs, ABI/lifter/SJLJ/PVRTC/AV models + clean-VM toolchain fixture added |
 
 ---
 
@@ -98,6 +98,7 @@ Each meaningful progress entry should state:
 | D-009 | **PC Adaptation Layer** (IDs A1–A12): offline services, no IAP store, no ads/telemetry, PC controls, local saves, window/display/input adaptations; no unprompted gameplay balance changes | **Locked scope** | Details in §5.7 |
 | D-010 | **Fingerprint registry:** every supported executable build has a fingerprint + adaptation/hook manifest; unknown builds are rejected in normal mode | **Locked** | Hooks depend on exact VAs/layout |
 | D-011 | **Verification backends:** shared ISA semantics → (a) C lifter, (b) slow reference interpreter; Unicorn/QEMU used as independent oracles; no original iOS device available | **Locked** | Catch lifter bugs via first-divergence reports |
+| D-012 | **Audio/video backend:** miniaudio 0.11.26 (MIT-0/public domain) + WASAPI shared playback + custom float mixer + audio-driven A/V clock; video/audio decode via Media Foundation Source Reader (H.264/AAC→RGB32/PCM16), FFmpeg LGPL fallback only if Phase 6 codec probe requires | **Locked** | ADR-0004 Spike 6 passed 2026-12-19 on clean Windows VM (WAV/MP3 decode+mix+WASAPI stream; H.264/AAC MP4 decode) |
 
 ---
 
@@ -116,17 +117,17 @@ Each meaningful progress entry should state:
 - Phase 0 hygiene complete: git repository initialized on `main`; root `.gitignore` verified; `scripts/check_clean_room.py` implemented (worktree/staged/history/release scans, allowlist, size cap, binary sniffing) with 8 synthetic self-tests passing; tracked `.githooks/pre-commit` configured via `core.hooksPath=.githooks`; commit-safe `docs/PHASE0_REPORT.md` and `docs/dev/CLEAN_ROOM.md`; local-only notes under ignored `local_inputs/triage/`.
 - Phase 1 (NA-04 complete; NA-05–08 partial): original manifest extractor/import classifier/hazard census/g4 parser scripts (`scripts/phase1_manifest.py`, `scripts/phase1_imports.py`, `scripts/phase1_hazards.py`, `scripts/phase1_g4_census.py`) with 11 synthetic tests (`tests/test_phase1_tools.py`); all 1,138 imports classified (0 unknown); executable/code-section fingerprints and 48,585 function starts recorded; 898 static initializers; 896 symbol stubs reconciled (800 imports + 96 in-binary export PIC stubs); corrected Thumb/ARM hazard census; boot-to-animation seam mapped; `Voxarch2` 13-archive/13,086-entry census with duplicate directory copies, exact payload tiling, and 29 content classes recorded; commit-safe `docs/PHASE1_FINDINGS.md` and `docs/STUB_REGISTRY.md` written. Local ignored manifests/disassembly under `local_inputs/manifests/` and `local_inputs/analysis/`.
 - **Phase 1 closeout (2026-12-18):** first-frame `Present:` dispatch corrected + mapped (§4.4); `-[GameDelegate drawView:]` state machine annotated (§4.5); dynamic-service (`NSClassFromString`) census (§5.1b); input + social/network SDK surfaces (§5.1c); GLES shader/texture-format census + Havok 2012.1.x evidence (§5.2); `Voxarch2` `flag=1` codec characterized; A1–A12 adaptation hooks refined (§5.3). All §5.5 exit criteria met → **Phase 1 complete**.
+- **Phase 2 complete (2026-12-19):** all six ADRs written/accepted (`docs/ADR/ADR-0001..0006`); Spikes 1–6 passed: ABI probe (`tests/abi/`), lifter micro-spike + VFP scalar FP (`lifter/`, `tests/lift/`), SJLJ model (`runtime/sjlj.py`), ANGLE→D3D11 + PVRTC1 4bpp decode/upload (`runtime/pvrtc.py`, `tests/gfx/`), clean-VM builder toolchain fixtures (`tests/builder/spike5/`), audio/video (`runtime/avclock.py`, `tests/av/`); D-007/D-008/D-012 locked; 94 synthetic tests passing (host plus VM spike runs).
 
 ### 3.2 In progress
 
-- **Phase 2 (NA-09): all 6 ADRs written; spikes 1–5 done; VFP scalar FP added.** ADRs accepted: 0001 (lifter architecture), 0002 (builder/toolchain; Spike 5 passed 2026-12-19), 0003 (ABI/guest-memory/exception), 0004 (graphics locked by Spike 4; audio/video pending Spike 6), 0005 (PC adaptation policy), 0006 (testing oracles). Spikes done: 1 (ABI probe, `tests/abi/`), 2 (lifter micro, `lifter/`), 3 (SJLJ, `runtime/sjlj.py`), 4 (ANGLE→D3D11 GLES2 synthetic shader + PVRTC1 4bpp software decode/upload to FBO+default framebuffer; `runtime/pvrtc.py` + `tests/gfx/test_pvrtc.py`), 5 (clean Windows 11 VM toolchain: llvm-mingw 20261215 ucrt x86_64 compiled lifted shard + prebuilt runtime offline into standalone x86-64 exe; fixture under `tests/builder/spike5/`); the lifter also covers VFP scalar FP (`vadd/vsub/vmul/vcmp`, single+double, `tests/lift/test_vfp.py`). **Remaining:** Spike 6 (host audio path/mixer/decode + video decoder dependency/A-V clock) pending.
+- None — **Phase 2 complete** on 2026-12-19 (all six ADRs accepted; spikes 1–6 passed). Next work is NA-10 Phase 3 scaffolding.
 - Remaining Phase 1 sub-items deferred per plan: exact first-frame present `blx` (Phase 4), `Voxarch2` `flag=1` algorithm + inner payload layouts + GLES runtime-format reachability (Phase 6), input touch→action mapping (Phase 6).
 
 ### 3.3 Not started
 
-- Phase 2 Spike 6 (audio/video) — still pending; Spike 5 (clean Windows VM toolchain) and Spike 4 (ANGLE/PVRTC graphics) complete (runs recorded 2026-12-19).
 - Phases 3–9 and milestones M1–M9.
-- No runtime/host/builder implementation yet; current Phase 2 artifacts are the ABI model, the lifter micro-spike, the SJLJ model, and the six ADRs.
+- No runtime/host/builder implementation yet; current Phase 2 artifacts are the six accepted ADRs, the ABI/lifter/SJLJ/PVRTC/AV models, and the clean-VM toolchain fixture.
 
 ### 3.4 Milestone status
 
@@ -1022,6 +1023,18 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - **Blockers / unknowns:** Spike 6 (audio path/mixer/decode + video decoder dependency + A/V clock) remains pending; hardware GPU + window swapchain and production ANGLE build/license audit remain Phase 6/9 follow-ups (U-06).
 - **Next agent should:** run Spike 6 (audio/video) on the Windows VM (audio device present: High Definition Audio Device) to satisfy the last NA-09 gate, then move to NA-10 Phase 3 scaffolding.
 
+### 2026-12-19 — Phase 2 slice 8: Spike 6 audio/video (build mode agent, OpenCode)
+
+- **Scope / Next Action ID:** NA-09 (Phase 2) — Spike 6 (host audio path/mixer/decode + video decoder dependency + A/V clock); ADR-0004 completed; D-012 locked; Phase 2 closeout.
+- **Result:** Passed Spike 6 on the clean Windows 11 Arm64 VM (x86-64 spike exes under emulation). **Audio:** miniaudio 0.11.26 (public domain/MIT-0) with WASAPI backend enumerated 1 playback / 1 capture device, default `Speakers (High Definition Audio Device)`; decoded synthetic tone440.wav (12,000 frames), tone660.wav (12,000 frames), tone440.mp3 (12,000 frames) to f32 stereo 48 kHz; equal-gain mix of the two WAVs produced checksum `e1c9f779` / RMS `0.044183`, matching an independent Python computation exactly; opened live device (`32-bit IEEE Floating Point`, stereo, 48 kHz) and streamed 24,960 frames in 52 callbacks with an audio-driven 30 fps clock reporting 13 frames due / next 14; `RESULT=PASS`. **Video/audio decode:** Media Foundation Source Reader (`CoInitializeEx`/`MFStartup`/`MFCreateSourceReaderFromURL` all S_OK) decoded synthetic `clip.mp4` (H.264 baseline 160×120@30 1 s + AAC 48 kHz mono) to RGB32 video (30 frames, 2,457,600 bytes, 81,920-byte padded buffers, checksum `8a4743a6`) and PCM16 audio (48 chunks, 98,304 bytes / 49,152 frames, checksum `e5eb3889`); `RESULT=PASS`. Added host-independent `runtime/avclock.py` + `tests/av/test_avclock.py` (8 tests: audio-driven frame clock at 30 fps & 30000/1001 fps, irregular callback sizes, float mix, s16 quantize/clamp). ADR-0004 updated to Accepted with full Spike 4 + Spike 6 evidence; D-012 added; Phase 2 marked complete. Dependencies/fixtures stayed local temp/VM paths only (no binaries/generated C tracked).
+- **Evidence:** VM `audio_spike.exe` output (WASAPI/miniaudio decode/mix/stream lines above); VM `video_spike.exe` output (MF Source Reader HRESULTs + frame/audio counts/checksums); host `python3 -m unittest tests.av.test_avclock -v` → 8 OK; full suite 94 OK; clean-room scanner 0 violations.
+- **Verification observed:** `python3 -m unittest discover -s tests` → `Ran 94 tests ... OK`; `python3 scripts/check_clean_room.py` → 0 violations (run before commit).
+- **Files changed (tracked):** `runtime/avclock.py`, `tests/av/__init__.py`, `tests/av/test_avclock.py`, `docs/ADR/ADR-0004-graphics-audio-host-stack.md`, `AGENTS.md`.
+- **Local artifacts created (ignored):** temp miniaudio.h/ffmpeg fixtures/spike sources+executables on host & VM; no game data touched.
+- **Clean-room check:** `python3 scripts/check_clean_room.py --staged` to run before commit; only original code/tests/docs tracked.
+- **Blockers / unknowns:** none for Phase 2 exit criteria. Phase 6/9 follow-ups: production ANGLE pin/license review + HW GPU/window swapchain revalidation; miniaudio notice audit; exact game audio/video codecs (U-07/U-08); Media Foundation codec availability on clean target; native x64 VM revalidation (Spike 5 caveat).
+- **Next agent should:** start **NA-10 (Phase 3 scaffolding)** per §5.7 — CMake/Cargo workspace, strict-FP presets, CLI skeletons (`qs-ipa`, `qs-lift`, `qs-diff`, `qs-run`), synthetic fixture pipeline, shard codegen, VA manifest/crash mapping, Builder backend MVP.
+
 ---
 
 ## 12. Active Work / Claims
@@ -1105,8 +1118,8 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 | U-04 | **Partially resolved** — SJLJ call sites 6,394/6,371/6,397; `__cxa_*` call counts recorded; `__gcc_except_tab` (~2,819 ARM-EABI-SJLJ LSDA entries) censused. Spike 3 proved the unwind/restore state machine (`runtime/sjlj.py`); remaining: per-function LSDA landing-pad *mapping* + exact `jmp_buf` layout | Parse `__gcc_except_tab` LSDA entries + synthetic SJLJ stress test | SJLJ manager/lifter |
 | U-05 | **Partially resolved** — `libstdc++.6` 234 imports (175 called, 60,312 sites); exact reached-symbol set pending. ABI probe done; ADR-0003 pins the `__cxa_*`/SJLJ/`operator new`/RTTI shim model | Xrefs to each import; ABI probes (NA-09) | C++ shim layer |
 | U-06 | **Partially resolved** — GLES 128 imports (120 called, 448 sites); 8 extension/capability probes identified; texture-format census done (PVRTC v1+v2/ETC1/ATC/S3TC-DXT/paletted); shader pipeline confirmed (GLSL ES via 383 `.glml`). Spike 4 passed on Windows VM with ANGLE→D3D11 WARP: GLES2/GLSL ES 1.00 shader + synthetic texture FBO/default readback; ANGLE exposed ETC1 but **not** PVRTC → software PVRTC1 4bpp decode model + VM decode/upload test passed. Remaining: runtime-format reachability + exact `glTexImage2D`/`glCompressedTexImage2D` codes, hardware GPU/window swapchain, `.glml` format | Phase 6 runtime census + GPU hardware validation | Graphics/Phase 6 |
-| U-07 | **Resolved (static)** — AudioToolbox/AudioSession/AudioUnit 12/12 imports called (39 sites); MediaPlayer 10 imports/0 calls; AVFoundation & OpenAL unreferenced. Codecs remain a runtime/asset question | Codec/stream format probe during Phase 2/6 | Audio shim scope |
-| U-08 | **Resolved (API-level)** — Video = MediaPlayer `MPMoviePlayerViewController` (dynamic) + `MPMoviePlayerController`/notifications; music = `MPMusicPlayerController` (`iPodMusicPlayer` play/pause). No AVFoundation/OpenAL. Exact codec/stream = Phase 6 | Codec probe Phase 6 | Video/cutscenes |
+| U-07 | **Resolved (static)** — AudioToolbox/AudioSession/AudioUnit 12/12 imports called (39 sites); MediaPlayer 10 imports/0 calls; AVFoundation & OpenAL unreferenced. Host audio path Spike 6 passed: miniaudio 0.11.26 WASAPI, WAV/MP3 decode+mix+stream on clean Windows VM. Exact game audio codecs remain a Phase 6 asset/trace question | Codec/stream format probe during Phase 6 | Audio shim scope |
+| U-08 | **Resolved (API-level)** — Video = MediaPlayer `MPMoviePlayerViewController` (dynamic) + `MPMoviePlayerController`/notifications; music = `MPMusicPlayerController` (`iPodMusicPlayer` play/pause). No AVFoundation/OpenAL. Host decode Spike 6 passed: Media Foundation Source Reader decoded synthetic H.264/AAC MP4 to RGB32/PCM16; FFmpeg LGPL is documented fallback only if Phase 6 codec probe requires it. Exact game codecs/containers = Phase 6 | Codec probe Phase 6 | Video/cutscenes |
 | U-09 | **Partially resolved** — 571 `hk*` symbols; compat banners `Havok-3.0.0`/`3.1.0` + build path `.../Gameloft/2012_1_Release/...` → **Havok 2012.1.x** (hypothesis); exact patch + runtime boundary unresolved | Local runtime/init trace + RTTI/vtable mapping | FP testing focus/risk |
 | U-10 | **Partially resolved** — `Voxarch2` 13-archive census complete; `flag=1` codec **partially characterized** (custom, not zlib/LZ4; small entries `stored=original+1` 1-byte-tag, `texts.g4` 15-byte records). Not blocking (game's own reader decompresses). Inner `.bdae`/`.hkt`/`.mpc` layouts open | Runtime read trace (Phase 6); inspect inner containers read-only if needed | Asset census/texture-audio decode scope |
 | U-11 | **Resolved (API-level)** — StoreKit linked-but-unused (4 class bindings, 0 static calls, 0 `SK*` strings); purchases via custom **IGP** layer + Gaia analytics | IGP-layer flow trace Phase 6 | A1 implementation |
