@@ -1,26 +1,29 @@
 # ADR-0002 — Local AOT Builder: Stack, Job Model & Toolchain Bundling
 
-- **Status:** Proposed (Phase 2, NA-09 slice 4) — Spike 5 (clean Windows VM) pending
-- **Date:** 2026-12-18
+- **Status:** Accepted (Phase 2, NA-09 slice 6) — Spike 5 passed on a clean Windows 11 VM (see §Spike 5 evidence)
+- **Date:** 2026-12-18; Spike 5 recorded 2026-12-19
 - **Deciders:** build-mode agent (OpenCode)
-- **Relates to:** D-002 (local AOT builder), D-008 (builder stack candidate), U-16
+- **Relates to:** D-002 (local AOT builder), D-008 (builder stack, now locked), U-16
 
 ## Context
 
 The Builder turns the player's own compatible IPA into a local `QuarkstarGame.exe`
 — offline, on the player's machine, never uploading game-derived data (D-002).
 This ADR fixes the stack, job model, and bundled toolchain. The toolchain decision
-cannot be fully *locked* until Spike 5 runs on a clean Windows VM with no dev
-tools; until then D-008 stays a candidate and the leading options are recorded.
+was gated on Spike 5: a clean Windows VM with no dev tools, compiling a lifted
+synthetic C shard plus a prebuilt runtime library into a standalone x64 exe
+offline. That spike passed on 2026-12-19 (see §Verification), so the stack and
+toolchain choices below are locked.
 
 ## Decision
 
-### 1. Stack (candidate, D-008)
+### 1. Stack (locked, D-008)
 
 Tauri (Rust backend + system WebView2) + React/TypeScript frontend, offline-only,
 no telemetry, bundled fonts. Rationale: Rust backend shares the job engine with the
-CLI tools; WebView2 is present on Windows 10/11. Electron rejected (footprint);
-native WinUI3/WPF is the fallback if the Tauri spike fails.
+CLI tools; the clean Windows 11 VM had WebView2 Runtime 159.0.4402.72 present with
+no developer tools installed. Electron rejected (footprint); native WinUI3/WPF is
+the fallback if a Tauri spike fails later.
 
 ### 2. Job model (per §5.14)
 
@@ -34,13 +37,16 @@ lifter/toolchain version + shard hash.
 
 | Option | Verdict |
 |---|---|
-| LLVM/Clang + LLD + MinGW-w64-compatible sysroot | **Leading candidate** — open source, self-contained, no user dev tools; license notices + pinned reproducible build required |
-| Zig-bundled `cc`/linker + libc | Alternative — single drop-in, permissive; verify Windows ABI compatibility with the prebuilt runtime libs |
+| LLVM/Clang + LLD + MinGW-w64-compatible sysroot | **Selected** — pinned `llvm-mingw-20261215-ucrt-x86_64` (Clang 23.1.8, `ld.lld`, UCRT sysroot); compiled/linked/ran the Spike 5 fixture offline with no dev tools |
+| Zig-bundled `cc`/linker + libc | Alternative — not needed; kept only as fallback if a future llvm-mingw bump fails |
 | Require user-installed VS Build Tools | Fallback/dev only |
 | Server-side compilation | Rejected (would upload game-derived code) |
 
 The prebuilt runtime/shims/host libraries must be ABI-compatible with the bundled
-toolchain's CRT, so the runtime and toolchain are version-locked together.
+toolchain's CRT, so the runtime and toolchain are version-locked together. The
+bundle is pinned by version and SHA-256:
+`llvm-mingw-20261215-ucrt-x86_64.zip` (190,743,735 bytes,
+SHA-256 `3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797`).
 
 ### 4. Security & local layout
 
@@ -52,15 +58,56 @@ toolchain's CRT, so the runtime and toolchain are version-locked together.
   `.../saves/<profile>/`.
 - Fingerprint registry gates which builds are supported (D-010).
 
+## Spike 5 evidence (2026-12-19)
+
+Environment: clean Windows 11 Pro 10.0.26300 VM (Arm64 `virt-10.0`, 4 vCPU,
+8 GB RAM) with no developer tools installed (`clang`, `gcc`, `cl`, `link`, `zig`,
+`cmake`, `ninja`, `git`, `python`, `cargo`, `rustc` all absent; no Visual Studio or
+LLVM directories). WebView2 Runtime 159.0.4402.72 present. Synthetic fixture
+sources live under `tests/builder/spike5/`; the lifted shard was generated locally
+by the Quarkstar lifter from a synthetic Thumb program and never committed.
+
+- Toolchain unzipped to the VM and invoked by absolute path (no PATH/registry
+  setup): `x86_64-w64-mingw32-clang.exe` (Clang 23.1.8, target
+  `x86_64-w64-windows-gnu`) + `llvm-ar.exe` + `ld.lld`.
+- Prebuilt runtime: `qs_runtime.c` compiled to `qs_runtime.o` and archived as
+  `libqs_runtime.a` with the bundled toolchain.
+- Clean build: `-O2 -ffp-contract=off -fno-fast-math` compiled `shard.c` and
+  `driver.c`, linked `shard.o driver.o libqs_runtime.a` with `-static` into
+  `spike5_app.exe`. Observed output matched the reference interpreter:
+  `r1=10 r3=deadbeef flags=0110 w108=0000000a cksum=b7411371`.
+- Standalone check: PE32+ x86-64 console exe (57,344 bytes), imports only
+  `KERNEL32.dll` and Windows UCRT `api-ms-win-crt-*` OS DLLs; ran from a separate
+  directory with no toolchain present. SHA-256
+  `828422b612a60c9d48a66c00322a58f0eb709463ae96525bddafe484665764a0`.
+- Offline check: with the Windows firewall default outbound set to `Block`
+  (network probe confirmed `blocked`; only sshd outbound allowed for control),
+  compile/link/run all returned rc=0 and produced the same expected output.
+- Licensing present in bundle: `LICENSE.TXT` (LLVM Apache-2.0 with LLVM Exception
+  + legacy LLVM license) plus per-tool notices under `python/`, `busybox/`, and
+  `share/{gendef,widl,make}`.
+
+**Environment caveat:** the available clean VM is Windows 11 **Arm64**; the
+selected x86-64 toolchain and generated x86-64 exe ran under Windows' x64
+emulation (Prism). This validates packaging, self-containment, PE format, and
+offline compile/link/run behavior, but not native x64 performance. Native x64
+clean-VM acceptance remains a Phase 9 release gate.
+
 ## Consequences
 
-- **Not yet locked:** D-008 and the toolchain choice stay provisional until Spike 5
-  proves a clean-VM (no dev tools) compile→link→launch of a synthetic shard.
-- License review (LLVM/LLD, sysroot, ANGLE, SDL, decoders) is a hard prerequisite
-  for packaging (§5.13).
+- **Locked:** D-008 (Tauri stack) and the bundled toolchain choice (LLVM/Clang +
+  LLD + MinGW-w64-compatible UCRT sysroot, version-locked with prebuilt runtime
+  libraries).
+- **Remaining packaging work:** trim the bundle (it currently carries all target
+  architectures plus python/busybox; extracted size ~736 MB) and complete the full
+  third-party notice/SPDX audit (LLVM, mingw-w64/compiler-rt/libc++ runtime, and
+  bundled helper tools) before §5.13 release. License review for ANGLE, SDL, and
+  decoders is still a hard prerequisite for packaging.
+- Native x64 clean-VM revalidation is required at Phase 9.
 
 ## Verification
 
-Spike 5 (blocked on this macOS host — needs a clean Windows 10/11 VM) must show:
-bundled toolchain compiles generated C shards + prebuilt runtime into a standalone
-exe offline, with no dev tools installed.
+`python3 -m unittest tests.builder.test_spike5_fixture -v` — host-side synthetic
+fixture consistency test (generated shard + runtime + driver vs interpreter).
+The clean-VM Spike 5 run is recorded in §Spike 5 evidence above (observed
+2026-12-19); `python3 -m unittest discover -s tests` → 79 tests OK.
