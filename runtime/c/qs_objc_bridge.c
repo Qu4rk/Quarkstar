@@ -142,8 +142,9 @@ static int bridge_host_fallback(QsObjcBridge *br, QsCpu *cpu, int kind,
         return QS_OK;
     }
     if (strcmp(selector, "class") == 0) {
-        cpu->r[0] = is_class ? (cls != NULL ? cls->class_va : 0u)
-                             : bridge_read_u32(br, receiver);
+        cpu->r[0] = is_class
+                        ? (cls != NULL ? cls->class_va : 0u)
+                        : (uint32_t)bridge_read_u32(br, receiver);
         return QS_OK;
     }
     if (strcmp(selector, "superclass") == 0) {
