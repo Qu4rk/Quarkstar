@@ -63,9 +63,15 @@ removed prohibited blob still found by `--history`.
 - **Prohibited types:** game archives and inputs (`*.g4`, `*.ipa`), compiled
   binaries/objects, archives, images/audio/video, databases, logs, generated
   lift names (`qs_fn_<hex>.c`).
-- **Extension allowlist:** original source, tooling, docs, config, and
-  synthetic text fixture extensions only, plus a small extensionless basename
-  allowlist (`LICENSE`, `Makefile`, `.gitignore`, `.githooks/pre-commit`).
+- **Extension allowlist:** original source, tooling, docs, config, synthetic
+  text fixture extensions, and `.svg` vector diagrams, plus a small
+  extensionless basename allowlist (`LICENSE`, `Makefile`, `.gitignore`,
+  `.githooks/pre-commit`).
+- **Brand-asset exception:** raster images (`.png`, `.jpg`, `.jpeg`, `.webp`)
+  are allowed only under `assets/readme/brand/` for original Quarkstar brand
+  art and its README renders. Content magic must match the extension, files
+  are capped at 2 MiB, and anything outside that directory is still rejected.
+  No game screenshots, captures, textures, or extracted assets belong there.
 - **Binary sniffing:** Mach-O/fat, ELF, PE, ZIP, images, PDF, SQLite, media
   containers, `Voxarch2` game archive magic, NUL bytes, invalid UTF-8, and
   control characters are rejected even if the extension looks textual.

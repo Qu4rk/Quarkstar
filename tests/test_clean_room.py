@@ -113,6 +113,44 @@ class CleanRoomScannerTests(unittest.TestCase):
         self.assertIn("fake.g4", proc.stdout)
         self.assertIn("Payload/app.txt", proc.stdout)
 
+    def test_scoped_brand_rasters_allowed_and_validated(self) -> None:
+        self.init_repo()
+        brand = self.root / "assets" / "readme" / "brand"
+        brand.mkdir(parents=True)
+        (brand / "logo.webp").write_bytes(b"RIFF" + (16).to_bytes(4, "little") + b"WEBP" + b"VP8 " + b"\x00" * 8)
+        (brand / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8)
+        (brand / "logo.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 8)
+        (self.root / "assets" / "readme" / "diagram.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><title>Synthetic</title></svg>\n',
+            encoding="utf-8",
+        )
+        proc = run_scanner(self.root)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("0 violation(s)", proc.stdout)
+
+        # Raster images outside the scoped brand directory still fail.
+        (self.root / "docs").mkdir()
+        (self.root / "docs" / "screenshot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8)
+        # Brand files with mismatched content magic fail.
+        (brand / "fake.webp").write_bytes(b"\xfe\xed\xfa\xce" + b"\x00" * 16)
+        proc = run_scanner(self.root)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("docs/screenshot.png", proc.stdout)
+        self.assertIn("prohibited-type", proc.stdout)
+        self.assertIn("assets/readme/brand/fake.webp", proc.stdout)
+        self.assertIn("brand-magic", proc.stdout)
+
+    def test_brand_raster_size_cap(self) -> None:
+        self.init_repo()
+        brand = self.root / "assets" / "readme" / "brand"
+        brand.mkdir(parents=True)
+        payload = b"\x89PNG\r\n\x1a\n" + b"\x00" * (2 * 1024 * 1024)
+        (brand / "oversize.png").write_bytes(payload)
+        proc = run_scanner(self.root)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("assets/readme/brand/oversize.png", proc.stdout)
+        self.assertIn("size-cap", proc.stdout)
+
     # -- release directory / archive -----------------------------------
     def test_release_directory_and_zip(self) -> None:
         rel_dir = self.root / "release-dir"

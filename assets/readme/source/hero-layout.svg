@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="600" viewBox="0 0 1200 600"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Quarkstar — clean-room ARMv7 to x64 recompilation</title>
+  <desc id="desc">Quarkstar wordmark beside the original Quarkstar brand logo: your own Gangstar Vegas v1.6.1 IPA, lifted locally to C11 and built natively for Windows, with verified Phase 4 decoding and runtime evidence.</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a0611"/>
+      <stop offset="0.58" stop-color="#120a1e"/>
+      <stop offset="1" stop-color="#221033"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#e0447c" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#7c4dff" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#7c4dff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f4b25a"/>
+      <stop offset="0.5" stop-color="#e0447c"/>
+      <stop offset="1" stop-color="#7c4dff"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f4b25a"/>
+      <stop offset="1" stop-color="#e0447c"/>
+    </linearGradient>
+    <clipPath id="logoClip">
+      <rect x="760" y="84" width="380" height="380" rx="44"/>
+    </clipPath>
+  </defs>
+
+  <rect width="1200" height="600" rx="32" fill="url(#bg)"/>
+  <circle cx="950" cy="274" r="390" fill="url(#glow)"/>
+
+  <!-- Identity and value -->
+  <g id="title-block">
+    <text x="64" y="66" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="20" font-weight="600" letter-spacing="2.6" fill="#f4b25a">CLEAN-ROOM ARMv7 → x64 RECOMPILATION</text>
+    <text x="56" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          font-size="104" font-weight="800" letter-spacing="-2.5" fill="#f7f1e6">Quarkstar</text>
+    <rect x="64" y="187" width="86" height="5" rx="2.5" fill="url(#accent)"/>
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+       font-size="29" font-weight="500" fill="#eadfce">
+      <text x="64" y="238">Your own Gangstar Vegas v1.6.1 IPA.</text>
+      <text x="64" y="277">Lifted locally to C11 and built natively</text>
+      <text x="64" y="316">for Windows — no game data redistributed.</text>
+    </g>
+  </g>
+
+  <!-- Verified project evidence -->
+  <g id="evidence" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <g>
+      <rect x="64" y="354" width="196" height="2" fill="#f4b25a"/>
+      <text x="64" y="402" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="32" font-weight="700" fill="#f7f1e6">4,694,959</text>
+      <text x="64" y="432" font-size="20" fill="#cfc1df">Thumb instructions</text>
+      <text x="64" y="458" font-size="18" fill="#f4b25a">0 decode failures</text>
+    </g>
+    <g>
+      <rect x="292" y="354" width="196" height="2" fill="#e0447c"/>
+      <text x="292" y="402" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="32" font-weight="700" fill="#f7f1e6">898 / 898</text>
+      <text x="292" y="432" font-size="20" fill="#cfc1df">static initializers</text>
+      <text x="292" y="458" font-size="18" fill="#f4b25a">all return in order</text>
+    </g>
+    <g>
+      <rect x="520" y="354" width="196" height="2" fill="#35a395"/>
+      <text x="520" y="402" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="32" font-weight="700" fill="#f7f1e6">29 / 27</text>
+      <text x="520" y="432" font-size="20" fill="#cfc1df">draws / presents</text>
+      <text x="520" y="458" font-size="18" fill="#f4b25a">reference GL loop</text>
+    </g>
+  </g>
+
+  <!-- Project brand mark (original project art, not game data) -->
+  <g id="brand-mark">
+    <rect x="772" y="98" width="380" height="380" rx="44" fill="#020104" opacity="0.45"/>
+    <rect x="752" y="76" width="396" height="396" rx="52" fill="none" stroke="url(#ring)" stroke-width="3"/>
+    <!-- Reserved logo area: compose ../brand/quarkstar-logo.webp here for hero.webp. -->
+    <rect x="760" y="84" width="380" height="380" rx="44" fill="#120a1e"/>
+    <rect x="760" y="84" width="380" height="380" rx="44" fill="none" stroke="#f7f1e6" stroke-opacity="0.16" stroke-width="2"/>
+  </g>
+
+  <!-- Status -->
+  <g id="status" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+    <circle cx="71" cy="531" r="5" fill="#6fcf97"/>
+    <text x="88" y="538" font-size="19" letter-spacing="0.4" fill="#b8a9c9">PHASE 4 COMPLETE  ·  C RUNTIME IN PLACE  ·  PHASE 5 NEXT</text>
+  </g>
+</svg>

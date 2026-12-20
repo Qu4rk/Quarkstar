@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="470" viewBox="0 0 1200 470"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Quarkstar build and runtime pipeline</title>
+  <desc id="desc">Four local stages: verify your own unencrypted ARMv7 IPA; lift the guest code to C11 shards; compile shards and link the runtime into QuarkstarGame.exe; run on Windows x64 inside a 4 GiB guest arena with ObjC, SJLJ, GLES and PC adaptations. Nothing game-derived is committed or uploaded.</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a0611"/>
+      <stop offset="1" stop-color="#17102a"/>
+    </linearGradient>
+    <linearGradient id="flow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f4b25a"/>
+      <stop offset="0.5" stop-color="#e0447c"/>
+      <stop offset="1" stop-color="#7c4dff"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#e0447c"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="470" rx="28" fill="url(#bg)"/>
+
+  <g id="heading">
+    <text x="56" y="55" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="20" font-weight="600" letter-spacing="2.4" fill="#f4b25a">HOW IT WORKS</text>
+    <text x="56" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          font-size="36" font-weight="700" fill="#f7f1e6">From your IPA to a local PC executable</text>
+  </g>
+
+  <!-- Stage cards -->
+  <g id="stages" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <g>
+      <rect x="56" y="140" width="245" height="212" rx="20" fill="#160d22" stroke="#3a2a52" stroke-width="1.5"/>
+      <text x="80" y="180" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="19" font-weight="600" fill="#f4b25a">01 · VERIFY</text>
+      <text x="80" y="221" font-size="27" font-weight="700" fill="#f7f1e6">Your IPA</text>
+      <text x="80" y="260" font-size="20" fill="#cfc1df">Thin ARMv7 slice</text>
+      <text x="80" y="288" font-size="20" fill="#cfc1df">cryptid == 0 only</text>
+      <text x="80" y="316" font-size="20" fill="#cfc1df">fingerprint match</text>
+    </g>
+
+    <g>
+      <rect x="337" y="140" width="245" height="212" rx="20" fill="#160d22" stroke="#3a2a52" stroke-width="1.5"/>
+      <text x="361" y="180" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="19" font-weight="600" fill="#e0447c">02 · LIFT</text>
+      <text x="361" y="221" font-size="27" font-weight="700" fill="#f7f1e6">Builder</text>
+      <text x="361" y="260" font-size="20" fill="#cfc1df">Unpack assets locally</text>
+      <text x="361" y="288" font-size="20" fill="#cfc1df">Lift code to C11 shards</text>
+      <text x="361" y="316" font-size="20" fill="#cfc1df">Ignore build output</text>
+    </g>
+
+    <g>
+      <rect x="618" y="140" width="245" height="212" rx="20" fill="#160d22" stroke="#3a2a52" stroke-width="1.5"/>
+      <text x="642" y="180" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="19" font-weight="600" fill="#b48cff">03 · BUILD</text>
+      <text x="642" y="221" font-size="27" font-weight="700" fill="#f7f1e6">Local exe</text>
+      <text x="642" y="260" font-size="20" fill="#cfc1df">Parallel compile</text>
+      <text x="642" y="288" font-size="20" fill="#cfc1df">Link runtime + shims</text>
+      <text x="642" y="316" font-size="20" fill="#cfc1df">QuarkstarGame.exe</text>
+    </g>
+
+    <g>
+      <rect x="899" y="140" width="245" height="212" rx="20" fill="#160d22" stroke="#3a2a52" stroke-width="1.5"/>
+      <text x="923" y="180" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="19" font-weight="600" fill="#35a395">04 · RUN</text>
+      <text x="923" y="221" font-size="27" font-weight="700" fill="#f7f1e6">Windows x64</text>
+      <text x="923" y="260" font-size="20" fill="#cfc1df">4 GiB guest arena</text>
+      <text x="923" y="288" font-size="20" fill="#cfc1df">ObjC · SJLJ · GLES</text>
+      <text x="923" y="316" font-size="20" fill="#cfc1df">PC adaptations</text>
+    </g>
+  </g>
+
+  <g id="arrows" stroke="#e0447c" stroke-width="2.5" fill="none" marker-end="url(#arrow)">
+    <line x1="310" y1="246" x2="326" y2="246"/>
+    <line x1="591" y1="246" x2="607" y2="246"/>
+    <line x1="872" y1="246" x2="888" y2="246"/>
+  </g>
+
+  <!-- Rule Zero band -->
+  <g id="rule-zero">
+    <rect x="56" y="382" width="1088" height="54" rx="14" fill="#120a1c" stroke="#2c2040" stroke-width="1.5"/>
+    <circle cx="84" cy="409" r="5" fill="#6fcf97"/>
+    <text x="101" y="417" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          font-size="20" font-weight="500" fill="#eadfce">Rule Zero · no game code, assets, or lifted output is ever committed or uploaded.</text>
+    <text x="1120" y="416" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="18" font-weight="600" letter-spacing="1.4" fill="#f4b25a">LOCAL ONLY</text>
+  </g>
+</svg>

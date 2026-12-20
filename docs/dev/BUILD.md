@@ -121,13 +121,13 @@ Notes for the next session:
   fake-vtable data after unpickling (the ignored `replay_vfp.py` does this; new
   executor setups already create valid VTT cells).
 - `replay_vfp.py` and snapshots are local ignored artifacts and are not tracked.
-- Full Python tests: `python3 -m unittest discover -s tests -q` → **421 tests, 0
+- Full Python tests: `python3 -m unittest discover -s tests -q` → **423 tests, 0
   failures** (2026-12-20). CTest: **3/3** (`qs_runtime_tests`, `qs_loader_tests`,
   `qs_exec_tests`).
 - Full local CI with project-local Rust:
   `RUSTUP_HOME=$PWD/local_run/rustup CARGO_HOME=$PWD/local_run/cargo PATH=$PWD/local_run/cargo/bin:$PATH python3 scripts/run_ci.py`
-  → CMake/CTest (3/3), Rust fmt/clippy/tests (9), Python 421 tests, and clean-room
-  scan all pass. Clean-room scan: 333 files / 0 violations.
+  → CMake/CTest (3/3), Rust fmt/clippy/tests (9), Python 423 tests, and clean-room
+  scan all pass. Clean-room scan: 526 files / 0 violations.
 - Phase 4 is complete (2026-12-20); the reference pump replay was still running at
   300M+ steps with GL 29/27/183/282 and no fault at handoff. Next (Phase 5):
   port the reached C++/libstdc++/Foundation/UIKit import shims into the C runtime
@@ -179,7 +179,7 @@ worktree, git index, and full history.
 Phase 4 is complete on the reference runtime and C runtime infrastructure.
 Verification commands: `cmake --build --preset dev-local && ctest --preset dev-local`
 (3/3: `qs_runtime_tests`, `qs_loader_tests`, `qs_exec_tests`);
-`python3 -m unittest discover -s tests -q` (421 tests OK);
+`python3 -m unittest discover -s tests -q` (423 tests OK);
 `RUSTUP_HOME=$PWD/local_run/rustup CARGO_HOME=$PWD/local_run/cargo PATH=$PWD/local_run/cargo/bin:$PATH python3 scripts/run_ci.py` (exit 0);
 `python3 scripts/check_clean_room.py --worktree --staged --history`
 (333 files / 0 violations). Local ignored pump log `local_run/tmp/pump_final.txt`
