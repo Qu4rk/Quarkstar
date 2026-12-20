@@ -74,7 +74,7 @@ def compiled_state(prog, vfp=None, regs=None):
         cpath = Path(td) / "lifted.c"
         epath = Path(td) / "lifted"
         cpath.write_text(csrc)
-        subprocess.run([CLANG, "-O2", "-ffp-contract=off", "-w", str(cpath), "-o", str(epath)], check=True)
+        subprocess.run([CLANG, "-O2", "-ffp-contract=off", "-w", str(cpath), "-o", str(epath), "-lm"], check=True)
         out = subprocess.run([str(epath)], check=True, capture_output=True, text=True).stdout
     lines = out.strip().splitlines()
     regs = tuple(int(x, 16) for x in lines[0].split())
@@ -164,11 +164,12 @@ class VfpDifferentialTests(unittest.TestCase):
         self.check([("vmul_f32", 0, 1, 2)], vfp=vfp_bytes(singles={1: small, 2: 2.0}))
 
     def test_infinity_and_nan(self) -> None:
-        # inf - inf == NaN; NaN * x == NaN
-        self.check(
-            [("vsub_f64", 0, 1, 1), ("vmul_f64", 2, 0, 3)],
-            vfp=vfp_bytes(doubles={1: float("inf"), 3: 2.0}),
-        )
+        # inf - inf == NaN (ARM positive default NaN); NaN * x == NaN
+        prog = [("vsub_f64", 0, 1, 1), ("vmul_f64", 2, 0, 3)]
+        vfp = vfp_bytes(doubles={1: float("inf"), 3: 2.0})
+        self.check(prog, vfp=vfp)
+        expected = interp_state(prog, vfp)
+        self.assertEqual(expected[2][0:8], struct.pack("<Q", 0x7FF8000000000000))
 
     def test_vcmp_flags_equal(self) -> None:
         # equal -> Z=1, C=1

@@ -150,7 +150,7 @@ def compiled_state(prog, regs=None, flags=(0, 0, 0, 0), mem_words=None):
         epath = Path(td) / "lifted"
         cpath.write_text(csrc)
         subprocess.run(
-            [CLANG, "-O2", "-ffp-contract=off", "-w", str(cpath), "-o", str(epath)],
+            [CLANG, "-O2", "-ffp-contract=off", "-w", str(cpath), "-o", str(epath), "-lm"],
             check=True,
         )
         out = subprocess.run([str(epath)], check=True, capture_output=True, text=True).stdout
@@ -651,7 +651,7 @@ class ExternalBranchEmissionTests(unittest.TestCase):
             cpath = Path(td) / "lifted.c"
             epath = Path(td) / "lifted"
             cpath.write_text(csrc)
-            subprocess.run([CLANG, "-O2", "-w", str(cpath), "-o", str(epath)], check=True)
+            subprocess.run([CLANG, "-O2", "-w", str(cpath), "-o", str(epath), "-lm"], check=True)
             out = subprocess.run([str(epath)], check=True, capture_output=True, text=True).stdout
         lines = out.strip().splitlines()
         return tuple(int(x, 16) for x in lines[0].split())

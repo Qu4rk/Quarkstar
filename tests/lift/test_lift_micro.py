@@ -54,7 +54,7 @@ def compiled_state(prog, regs, flags, mem_words):
         cpath = Path(td) / "lifted.c"
         epath = Path(td) / "lifted"
         cpath.write_text(csrc)
-        subprocess.run([CLANG, "-O2", "-w", str(cpath), "-o", str(epath)], check=True)
+        subprocess.run([CLANG, "-O2", "-w", str(cpath), "-o", str(epath), "-lm"], check=True)
         out = subprocess.run([str(epath)], check=True, capture_output=True, text=True).stdout
     lines = out.strip().splitlines()
     regs = tuple(int(x, 16) for x in lines[0].split())
