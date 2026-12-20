@@ -1,6 +1,6 @@
 # ADR-0001 — Path B Lifter Architecture
 
-- **Status:** Accepted (Phase 2, NA-09 slice 2); implementation extended through Phase 4 NA-11 slices 1–16 and **Phase 4 closed 2026-12-20** (full Thumb/Thumb-2 decode coverage + ARM scalar core/parallel/VFP/NEON + Mach-O dyld metadata/dynamic guest executor; Python reference-runtime bring-up with M1–M5 observed, U-22–U-26 resolved, 421 Python tests pass; C runtime loader/4 GiB sparse arena in `runtime/c/qs_loader.[ch]` with dyld bind/rebase/initializer enumeration; C runtime modules `qs_sjlj`, `qs_heap`, `qs_objc`, `qs_objc_bridge`, `qs_exec` with explicit FPSCR and guest-memory binding; external branch emission for lifted shards; CTest 3/3; ARM cluster decode 2,941/2,941 aligned words with 0 failures; clean-room 333 files / 0 violations)
+- **Status:** Accepted (Phase 2, NA-09 slice 2); implementation extended through Phase 4 NA-11 slices 1–16 and **Phase 4 closed 2026-12-20** (full Thumb/Thumb-2 decode coverage + ARM scalar core/parallel/VFP/NEON + Mach-O dyld metadata/dynamic guest executor; Python reference-runtime bring-up with M1–M5 observed, U-22–U-26 resolved, 423 Python tests pass; C runtime loader/4 GiB sparse arena in `runtime/c/qs_loader.[ch]` with dyld bind/rebase/initializer enumeration; C runtime modules `qs_sjlj`, `qs_heap`, `qs_objc`, `qs_objc_bridge`, `qs_exec` with explicit FPSCR and guest-memory binding; external branch emission for lifted shards; CTest 3/3; ARM cluster decode 2,941/2,941 aligned words with 0 failures; clean-room 526 files / 0 violations)
 - **Date:** 2026-12-18
 - **Deciders:** build-mode agent (OpenCode)
 - **Relates to:** D-001 (Path B), D-004 (lifted ABI), D-011 (oracles)
@@ -177,7 +177,7 @@ is not settled here.
 ## Verification
 
 ```bash
-python3 -m unittest discover -s tests -v            # full suite: 421 tests, 0 failures on 2026-12-20
+python3 -m unittest discover -s tests -v            # full suite: 423 tests, 0 failures on 2026-12-20
 python3 scripts/run_ci.py                             # CMake/CTest + Cargo fmt/clippy/tests + Python + clean-room
 python3 -m unittest tests.lift.test_arm -v          # 22 ARM-mode encoding + differential tests
 python3 -m unittest tests.lift.test_arm_neon -v     # ARM-cluster NEON decode closure tests (16 tests)

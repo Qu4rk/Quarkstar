@@ -26,6 +26,13 @@ from pathlib import Path, PurePosixPath
 
 DEFAULT_MAX_BYTES = 1024 * 1024  # 1 MiB cap for tracked/package files
 
+# Narrow, reviewed exception for original Quarkstar brand/README raster assets.
+# Only files under assets/readme/brand/ may be raster images; their magic must
+# match the extension and they have a separate cap. See docs/dev/CLEAN_ROOM.md.
+BRAND_ASSET_PREFIX = "assets/readme/brand/"
+BRAND_RASTER_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+BRAND_MAX_BYTES = 2 * 1024 * 1024
+
 ALLOWED_EXTENSIONS = frozenset(
     {
         # Original source code
@@ -40,7 +47,7 @@ ALLOWED_EXTENSIONS = frozenset(
         ".json", ".json5", ".yaml", ".yml", ".xml",
         ".ini", ".cfg", ".conf", ".sql", ".proto", ".lock", ".diff",
         ".patch", ".glsl", ".vert", ".frag", ".comp", ".wgsl",
-        ".plist",
+        ".plist", ".svg",
     }
 )
 
@@ -84,7 +91,7 @@ PROHIBITED_SUFFIXES = frozenset(
         ".dylib", ".so", ".dll", ".exe", ".o", ".obj", ".a", ".lib",
         ".pdb", ".idb", ".ilk", ".exp", ".class", ".jar", ".pyc", ".pyo",
         ".bin", ".dat", ".pak", ".pvr", ".ktx", ".ktx2", ".astc",
-        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tga", ".webp", ".tiff",
+        ".gif", ".bmp", ".tga", ".tiff",
         ".wav", ".mp3", ".ogg", ".flac", ".aac", ".m4a", ".mp4", ".mov",
         ".avi", ".mkv", ".ttf", ".otf", ".woff", ".woff2",
         ".db", ".sqlite", ".sqlite3", ".log", ".gch", ".pch", ".pcm",
@@ -142,6 +149,21 @@ class Violation:
     detail: str
 
 
+def is_brand_raster_path(path: str) -> bool:
+    normalized = path.replace("\\", "/")
+    return normalized.startswith(BRAND_ASSET_PREFIX) and PurePosixPath(normalized).suffix.lower() in BRAND_RASTER_EXTENSIONS
+
+
+def _brand_magic_matches(ext: str, data: bytes) -> bool:
+    if ext == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return data.startswith(b"\xff\xd8\xff")
+    if ext == ".webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
 class Scanner:
     def __init__(self, max_bytes: int = DEFAULT_MAX_BYTES) -> None:
         if max_bytes <= 0:
@@ -149,6 +171,9 @@ class Scanner:
         self.max_bytes = max_bytes
         self.checked = 0
         self.violations: list[Violation] = []
+
+    def max_bytes_for(self, path: str) -> int:
+        return BRAND_MAX_BYTES if is_brand_raster_path(path) else self.max_bytes
 
     def fail(self, path: str, rule: str, detail: str) -> None:
         self.violations.append(Violation(path, rule, detail))
@@ -181,6 +206,8 @@ class Scanner:
         if parts:
             name = parts[-1]
             name_lower = name.lower()
+            brand_raster = is_brand_raster_path(normalized)
+            ext = PurePosixPath(name).suffix.lower()
             for suffix in PROHIBITED_SUFFIXES:
                 if name_lower.endswith(suffix.lower()):
                     self.fail(path, "prohibited-type", f"prohibited suffix '{suffix}'")
@@ -191,20 +218,29 @@ class Scanner:
                 ok = False
 
             if ok:
-                ext = PurePosixPath(name).suffix.lower()
                 if not ext:
                     if name_lower not in SPECIAL_BASENAMES:
                         self.fail(path, "extension", "extensionless file not in allowlist")
                         ok = False
-                elif ext not in ALLOWED_EXTENSIONS:
+                elif ext in BRAND_RASTER_EXTENSIONS and not brand_raster:
+                    self.fail(path, "prohibited-type", f"raster image '{ext}' is only allowed under {BRAND_ASSET_PREFIX}")
+                    ok = False
+                elif ext not in ALLOWED_EXTENSIONS and not brand_raster:
                     self.fail(path, "extension", f"extension '{ext}' not in allowlist")
                     ok = False
         return ok
 
     # ---- content policy ----------------------------------------------
     def check_bytes(self, path: str, data: bytes) -> None:
-        if len(data) > self.max_bytes:
-            self.fail(path, "size-cap", f"{len(data)} bytes exceeds {self.max_bytes}")
+        limit = self.max_bytes_for(path)
+        if len(data) > limit:
+            self.fail(path, "size-cap", f"{len(data)} bytes exceeds {limit}")
+            return
+
+        if is_brand_raster_path(path):
+            ext = PurePosixPath(path).suffix.lower()
+            if not _brand_magic_matches(ext, data):
+                self.fail(path, "brand-magic", f"content does not match brand raster extension '{ext}'")
             return
 
         for magic, label in MAGIC_SIGNATURES:
@@ -239,8 +275,8 @@ class Scanner:
         if not stat.S_ISREG(st.st_mode):
             self.fail(rel_path, "type", "not a regular file")
             return
-        if st.st_size > self.max_bytes:
-            self.fail(rel_path, "size-cap", f"{st.st_size} bytes exceeds {self.max_bytes}")
+        if st.st_size > self.max_bytes_for(rel_path):
+            self.fail(rel_path, "size-cap", f"{st.st_size} bytes exceeds {self.max_bytes_for(rel_path)}")
             return
         try:
             data = path.read_bytes()
@@ -331,8 +367,8 @@ def scan_staged(scanner: Scanner, root: Path) -> None:
         except ValueError:
             scanner.fail(rel, "io", "invalid staged blob size")
             continue
-        if size > scanner.max_bytes:
-            scanner.fail(rel, "size-cap", f"{size} bytes exceeds {scanner.max_bytes}")
+        if size > scanner.max_bytes_for(rel):
+            scanner.fail(rel, "size-cap", f"{size} bytes exceeds {scanner.max_bytes_for(rel)}")
             continue
         blob_proc = git(root, "cat-file", "blob", sha)
         if blob_proc.returncode != 0:
@@ -389,8 +425,8 @@ def scan_history(scanner: Scanner, root: Path) -> None:
         if not scanner.check_path(rel):
             continue
         size = info[1]
-        if size > scanner.max_bytes:
-            scanner.fail(rel, "size-cap", f"{size} bytes exceeds {scanner.max_bytes}")
+        if size > scanner.max_bytes_for(rel):
+            scanner.fail(rel, "size-cap", f"{size} bytes exceeds {scanner.max_bytes_for(rel)}")
             continue
         blob_proc = git(root, "cat-file", "blob", sha)
         if blob_proc.returncode != 0:
@@ -414,11 +450,11 @@ def scan_zip_release(scanner: Scanner, archive: Path) -> None:
                     continue
                 if not scanner.check_path(rel):
                     continue
-                if info.file_size > scanner.max_bytes:
-                    scanner.fail(rel, "size-cap", f"{info.file_size} bytes exceeds {scanner.max_bytes}")
+                if info.file_size > scanner.max_bytes_for(rel):
+                    scanner.fail(rel, "size-cap", f"{info.file_size} bytes exceeds {scanner.max_bytes_for(rel)}")
                     continue
                 with zf.open(info) as member:
-                    data = member.read(scanner.max_bytes + 1)
+                    data = member.read(scanner.max_bytes_for(rel) + 1)
                 scanner.checked += 1
                 scanner.check_bytes(rel, data)
     except zipfile.BadZipFile as exc:
