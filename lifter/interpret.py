@@ -2213,30 +2213,34 @@ def _step(cpu: QsCpu, mem, i: dict):
     elif op in ("vadd_f32", "vsub_f32", "vmul_f32", "vnmul_f32", "vdiv_f32"):
         a = _s_read(cpu, i["vn"])
         b = _s_read(cpu, i["vm"])
-        if op == "vadd_f32":
-            res = _f32(a + b)
-        elif op == "vsub_f32":
-            res = _f32(a - b)
-        elif op == "vmul_f32":
-            res = _f32(a * b)
-        elif op == "vnmul_f32":
-            res = _f32(-_f32(a * b))
-        else:
+        if op == "vdiv_f32":
             res = _div_f32(a, b)
-        _s_write(cpu, i["vd"], res)
+        else:
+            if op == "vadd_f32":
+                r = a + b
+            elif op == "vsub_f32":
+                r = a - b
+            elif op == "vmul_f32":
+                r = a * b
+            else:
+                r = -(a * b)
+            res = _arm_nan(r, a, b, _ARM_QNAN32)
+        _s_write(cpu, i["vd"], _f32(res))
     elif op in ("vadd_f64", "vsub_f64", "vmul_f64", "vnmul_f64", "vdiv_f64"):
         a = _d_read(cpu, i["vn"])
         b = _d_read(cpu, i["vm"])
-        if op == "vadd_f64":
-            res = a + b
-        elif op == "vsub_f64":
-            res = a - b
-        elif op == "vmul_f64":
-            res = a * b
-        elif op == "vnmul_f64":
-            res = -(a * b)
-        else:
+        if op == "vdiv_f64":
             res = _div_f64(a, b)
+        else:
+            if op == "vadd_f64":
+                r = a + b
+            elif op == "vsub_f64":
+                r = a - b
+            elif op == "vmul_f64":
+                r = a * b
+            else:
+                r = -(a * b)
+            res = _arm_nan(r, a, b, _ARM_QNAN64)
         _d_write(cpu, i["vd"], res)
     elif op in ("vsqrt_f32", "vsqrt_f64"):
         if op == "vsqrt_f32":
@@ -2244,7 +2248,7 @@ def _step(cpu: QsCpu, mem, i: dict):
             if math.isnan(a) or a == 0.0:
                 res = a
             elif a < 0.0:
-                res = float("nan")
+                res = _ARM_QNAN32
             else:
                 res = _f32(math.sqrt(a))
             _s_write(cpu, i["vd"], res)
@@ -2253,7 +2257,7 @@ def _step(cpu: QsCpu, mem, i: dict):
             if math.isnan(a) or a == 0.0:
                 res = a
             elif a < 0.0:
-                res = float("nan")
+                res = _ARM_QNAN64
             else:
                 res = math.sqrt(a)
             _d_write(cpu, i["vd"], res)
@@ -2320,24 +2324,48 @@ def _f32(x: float) -> float:
         return float("inf") if x > 0 else float("-inf")
 
 
+_ARM_QNAN32 = struct.unpack("<f", struct.pack("<I", 0x7FC00000))[0]
+_ARM_QNAN64 = struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000000))[0]
+
+
+def _arm_nan(res: float, a: float, b: float, qnan: float) -> float:
+    """ARM VFP arithmetic NaN policy (FPSCR.DN=0): propagate NaN inputs,
+    otherwise invalid operations produce the positive default NaN."""
+    if math.isnan(a):
+        return a
+    if math.isnan(b):
+        return b
+    if math.isnan(res):
+        return qnan
+    return res
+
+
 def _div_f32(a: float, b: float) -> float:
     if math.isnan(a):
         return a
+    if math.isnan(b):
+        return b
     if b == 0.0:
         if a == 0.0:
-            return float("nan")
+            return _ARM_QNAN32
         sign = math.copysign(1.0, a) * math.copysign(1.0, b)
         return math.copysign(float("inf"), sign)
-    return _f32(a / b)
+    res = a / b
+    return _ARM_QNAN32 if math.isnan(res) else _f32(res)
 
 
 def _div_f64(a: float, b: float) -> float:
+    if math.isnan(a):
+        return a
+    if math.isnan(b):
+        return b
     if b == 0.0:
-        if math.isnan(a) or a == 0.0:
-            return float("nan")
+        if a == 0.0:
+            return _ARM_QNAN64
         sign = math.copysign(1.0, a) * math.copysign(1.0, b)
         return math.copysign(float("inf"), sign)
-    return a / b
+    res = a / b
+    return _ARM_QNAN64 if math.isnan(res) else res
 
 
 def _f2i_bits(x: float, signed: bool) -> int:

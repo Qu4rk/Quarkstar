@@ -970,25 +970,25 @@ def _emit_instr(i: dict) -> str:
             f"{kind}u, {i['q']}u);"
         )
     if op == "vadd_f32":
-        return f"qs_ws(cpu, {i['vd']}, qs_s(cpu, {i['vn']}) + qs_s(cpu, {i['vm']}));"
+        return f"qs_ws(cpu, {i['vd']}, qs_vaddf(qs_s(cpu, {i['vn']}), qs_s(cpu, {i['vm']})));"
     if op == "vsub_f32":
-        return f"qs_ws(cpu, {i['vd']}, qs_s(cpu, {i['vn']}) - qs_s(cpu, {i['vm']}));"
+        return f"qs_ws(cpu, {i['vd']}, qs_vsubf(qs_s(cpu, {i['vn']}), qs_s(cpu, {i['vm']})));"
     if op == "vmul_f32":
-        return f"qs_ws(cpu, {i['vd']}, qs_s(cpu, {i['vn']}) * qs_s(cpu, {i['vm']}));"
+        return f"qs_ws(cpu, {i['vd']}, qs_vmulf(qs_s(cpu, {i['vn']}), qs_s(cpu, {i['vm']})));"
     if op == "vnmul_f32":
-        return f"qs_ws(cpu, {i['vd']}, -(qs_s(cpu, {i['vn']}) * qs_s(cpu, {i['vm']})));"
+        return f"qs_ws(cpu, {i['vd']}, qs_vnmulf(qs_s(cpu, {i['vn']}), qs_s(cpu, {i['vm']})));"
     if op == "vdiv_f32":
         return f"qs_ws(cpu, {i['vd']}, qs_vdivf(qs_s(cpu, {i['vn']}), qs_s(cpu, {i['vm']})));"
     if op == "vsqrt_f32":
         return f"qs_ws(cpu, {i['vd']}, qs_vsqrtf(qs_s(cpu, {i['vm']})));"
     if op == "vadd_f64":
-        return f"qs_wd(cpu, {i['vd']}, qs_d(cpu, {i['vn']}) + qs_d(cpu, {i['vm']}));"
+        return f"qs_wd(cpu, {i['vd']}, qs_vaddd(qs_d(cpu, {i['vn']}), qs_d(cpu, {i['vm']})));"
     if op == "vsub_f64":
-        return f"qs_wd(cpu, {i['vd']}, qs_d(cpu, {i['vn']}) - qs_d(cpu, {i['vm']}));"
+        return f"qs_wd(cpu, {i['vd']}, qs_vsubd(qs_d(cpu, {i['vn']}), qs_d(cpu, {i['vm']})));"
     if op == "vmul_f64":
-        return f"qs_wd(cpu, {i['vd']}, qs_d(cpu, {i['vn']}) * qs_d(cpu, {i['vm']}));"
+        return f"qs_wd(cpu, {i['vd']}, qs_vmuld(qs_d(cpu, {i['vn']}), qs_d(cpu, {i['vm']})));"
     if op == "vnmul_f64":
-        return f"qs_wd(cpu, {i['vd']}, -(qs_d(cpu, {i['vn']}) * qs_d(cpu, {i['vm']})));"
+        return f"qs_wd(cpu, {i['vd']}, qs_vnmuld(qs_d(cpu, {i['vn']}), qs_d(cpu, {i['vm']})));"
     if op == "vdiv_f64":
         return f"qs_wd(cpu, {i['vd']}, qs_vdivd(qs_d(cpu, {i['vn']}), qs_d(cpu, {i['vm']})));"
     if op == "vsqrt_f64":
@@ -2306,20 +2306,92 @@ static uint32_t qs_vf_bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static double qs_vd_frombits(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
 static uint64_t qs_vd_bits(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
 
+static float qs_vaddf(float a, float b) {
+    float r;
+    if (a != a) return a;
+    if (b != b) return b;
+    r = a + b;
+    return r != r ? qs_vf_frombits(0x7fc00000u) : r;
+}
+
+static float qs_vsubf(float a, float b) {
+    float r;
+    if (a != a) return a;
+    if (b != b) return b;
+    r = a - b;
+    return r != r ? qs_vf_frombits(0x7fc00000u) : r;
+}
+
+static float qs_vmulf(float a, float b) {
+    float r;
+    if (a != a) return a;
+    if (b != b) return b;
+    r = a * b;
+    return r != r ? qs_vf_frombits(0x7fc00000u) : r;
+}
+
+static float qs_vnmulf(float a, float b) {
+    float r;
+    if (a != a) return a;
+    if (b != b) return b;
+    r = -(a * b);
+    return r != r ? qs_vf_frombits(0x7fc00000u) : r;
+}
+
 static float qs_vdivf(float a, float b) {
+    float r;
+    if (a != a) return a;
+    if (b != b) return b;
     if (b == 0.0f) {
-        if (a != a || a == 0.0f) return qs_vf_frombits(0x7fc00000u);
+        if (a == 0.0f) return qs_vf_frombits(0x7fc00000u);
         return qs_vf_frombits(((qs_vf_bits(a) ^ qs_vf_bits(b)) & 0x80000000u) | 0x7f800000u);
     }
-    return a / b;
+    r = a / b;
+    return r != r ? qs_vf_frombits(0x7fc00000u) : r;
+}
+
+static double qs_vaddd(double a, double b) {
+    double r;
+    if (a != a) return a;
+    if (b != b) return b;
+    r = a + b;
+    return r != r ? qs_vd_frombits(0x7ff8000000000000ULL) : r;
+}
+
+static double qs_vsubd(double a, double b) {
+    double r;
+    if (a != a) return a;
+    if (b != b) return b;
+    r = a - b;
+    return r != r ? qs_vd_frombits(0x7ff8000000000000ULL) : r;
+}
+
+static double qs_vmuld(double a, double b) {
+    double r;
+    if (a != a) return a;
+    if (b != b) return b;
+    r = a * b;
+    return r != r ? qs_vd_frombits(0x7ff8000000000000ULL) : r;
+}
+
+static double qs_vnmuld(double a, double b) {
+    double r;
+    if (a != a) return a;
+    if (b != b) return b;
+    r = -(a * b);
+    return r != r ? qs_vd_frombits(0x7ff8000000000000ULL) : r;
 }
 
 static double qs_vdivd(double a, double b) {
+    double r;
+    if (a != a) return a;
+    if (b != b) return b;
     if (b == 0.0) {
-        if (a != a || a == 0.0) return qs_vd_frombits(0x7ff8000000000000ULL);
+        if (a == 0.0) return qs_vd_frombits(0x7ff8000000000000ULL);
         return qs_vd_frombits(((qs_vd_bits(a) ^ qs_vd_bits(b)) & 0x8000000000000000ULL) | 0x7ff0000000000000ULL);
     }
-    return a / b;
+    r = a / b;
+    return r != r ? qs_vd_frombits(0x7ff8000000000000ULL) : r;
 }
 
 static float qs_vsqrtf(float a) {

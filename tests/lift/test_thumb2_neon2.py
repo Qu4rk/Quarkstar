@@ -288,7 +288,7 @@ class Thumb2Neon2Tests(unittest.TestCase):
             epath = Path(td) / "lifted"
             cpath.write_text(csrc)
             subprocess.run(
-                [CLANG, "-O2", "-ffp-contract=off", "-w", str(cpath), "-o", str(epath)],
+                [CLANG, "-O2", "-ffp-contract=off", "-w", str(cpath), "-o", str(epath), "-lm"],
                 check=True,
             )
             out = subprocess.run([str(epath)], check=True, capture_output=True, text=True).stdout

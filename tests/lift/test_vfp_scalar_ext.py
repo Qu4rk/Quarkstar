@@ -152,7 +152,7 @@ def run_both(prog, regs=None, vfp_bytes=None):
         epath = Path(td) / "lifted"
         cpath.write_text(csrc)
         subprocess.run(
-            [CLANG, "-O2", "-ffp-contract=off", "-fno-fast-math", "-w", str(cpath), "-o", str(epath)],
+            [CLANG, "-O2", "-ffp-contract=off", "-fno-fast-math", "-w", str(cpath), "-o", str(epath), "-lm"],
             check=True,
         )
         out = subprocess.run([str(epath)], check=True, capture_output=True, text=True).stdout

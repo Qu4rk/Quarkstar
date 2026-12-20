@@ -98,7 +98,7 @@ def compiled_state(prog, regs=None, flags=(0, 0, 0, 0), mem_words=None, vfp_byte
         epath = Path(td) / "lifted"
         cpath.write_text(csrc)
         subprocess.run(
-            [CLANG, "-O2", "-ffp-contract=off", "-fno-fast-math", "-w", str(cpath), "-o", str(epath)],
+            [CLANG, "-O2", "-ffp-contract=off", "-fno-fast-math", "-w", str(cpath), "-o", str(epath), "-lm"],
             check=True,
         )
         out = subprocess.run([str(epath)], check=True, capture_output=True, text=True).stdout
