@@ -26,6 +26,7 @@ else()
         -Wall -Wextra -Wpedantic -Werror
         -ffp-contract=off -fno-fast-math
     )
+    target_link_libraries(qs_runtime PUBLIC m)
 endif()
 
 add_executable(qs-symbolize runtime/c/qs_symbolize_main.c)

@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from . import ipa, lift
@@ -409,10 +410,10 @@ class BuildJob:
             raise BuildError("E_LINK_FAILURE", diagnostics="no C compiler found")
         exe = self.instance_dir / "bin" / EXE_NAME
         self._check_cancel()
-        self._run_cmd(
-            [self.compiler, *self.compile_objects, *self.runtime_inputs, "-o", str(exe)],
-            "E_LINK_FAILURE",
-        )
+        link_cmd = [self.compiler, *self.compile_objects, *self.runtime_inputs, "-o", str(exe)]
+        if sys.platform.startswith("linux"):
+            link_cmd.append("-lm")
+        self._run_cmd(link_cmd, "E_LINK_FAILURE")
         self.state["exe"] = str(exe.relative_to(self.instance_dir))
         self.state["complete"] = True
         self._save_state()
