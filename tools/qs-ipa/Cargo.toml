@@ -1,0 +1,16 @@
+[package]
+name = "qs-ipa"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "qs_ipa"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qs-ipa"
+path = "src/main.rs"
+
+[dependencies]
+qs-builder-core = { path = "../qs-builder-core" }

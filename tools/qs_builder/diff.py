@@ -36,7 +36,8 @@ def format_state(
 
 
 def interpreter_state_line(fn: dict, vector: dict) -> str:
-    instrs = thumb.decode(bytes.fromhex(fn["code_hex"]))
+    base_va = int(fn["va"])
+    instrs = thumb.decode(bytes.fromhex(fn["code_hex"]), base_addr=base_va)
     cpu = interpret.QsCpu()
     for reg, val in vector.get("regs", []):
         cpu.r[int(reg)] = int(val) & 0xFFFFFFFF
@@ -47,8 +48,8 @@ def interpreter_state_line(fn: dict, vector: dict) -> str:
         mem[addr : addr + 4] = (int(val) & 0xFFFFFFFF).to_bytes(4, "little")
     for widx, bits in vector.get("vfp_words", []):
         struct.pack_into("<I", cpu.vfp, int(widx) * 4, int(bits) & 0xFFFFFFFF)
-    interpret.run(cpu, mem, instrs)
-    vfp_words = list(struct.unpack_from("<32I", cpu.vfp, 0))
+    interpret.run(cpu, mem, instrs, entry=base_va)
+    vfp_words = list(struct.unpack_from("<64I", cpu.vfp, 0))
     return format_state(
         vector["va"], cpu.r, (cpu.n, cpu.z, cpu.c, cpu.v), fnv32(bytes(mem)), vfp_words
     )

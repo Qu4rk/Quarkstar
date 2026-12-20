@@ -154,13 +154,12 @@ def build_macho(
     cmds = seg_cmd + sec_cmd
     main_cmd = struct.pack("<2I2Q", 0x80000028, 24, CODE_OFFSET, 0)
     fs_cmd = struct.pack("<4I", 0x26, 16, fs_off, len(fs_data))
-    ncmds = 3
+    ncmds = 3  # segment + main + function_starts
     if include_encryption:
         enc_cmd = struct.pack("<5I", 0x21, 20, CODE_OFFSET, len(code), cryptid)
         cmds += enc_cmd
         ncmds += 1
     cmds += main_cmd + fs_cmd
-    ncmds += 1
     header = struct.pack("<7I", 0xFEEDFACE, cputype, cpusubtype, 2, ncmds, len(cmds), 0)
     out = bytearray(header + cmds)
     out += b"\x00" * (CODE_OFFSET - len(out))

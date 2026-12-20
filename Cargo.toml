@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "tools/qs-builder-core",
+    "tools/qs-ipa",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false

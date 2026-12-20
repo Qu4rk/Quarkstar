@@ -37,8 +37,9 @@ clone:
 git config core.hooksPath .githooks
 ```
 
-CI wiring will call the same scanner with `--staged` / `--history` once CI is
-added (Phase 3).
+The tracked GitHub Actions workflow (`.github/workflows/ci.yml`) runs
+`scripts/run_ci.py`, which calls the scanner with `--worktree --staged
+--history` (Phase 3).
 
 ## Synthetic self-tests
 

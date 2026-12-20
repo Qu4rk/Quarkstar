@@ -72,6 +72,13 @@
       "output": {
         "outputOnFailure": true
       }
+    },
+    {
+      "name": "release-win-x64",
+      "configurePreset": "release-win-x64",
+      "output": {
+        "outputOnFailure": true
+      }
     }
   ]
 }
