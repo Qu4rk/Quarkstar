@@ -1,0 +1,231 @@
+/* Quarkstar guest heap allocator implementation. */
+#include "qs_heap.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int qs_heap_push_block(QsHeap *h, uint32_t addr, uint32_t size) {
+    if (h->block_count == h->block_cap) {
+        uint32_t cap = h->block_cap == 0u ? 64u : h->block_cap * 2u;
+        QsHeapBlock *p;
+        if (cap < h->block_cap) {
+            return QS_ERR_TOO_MANY;
+        }
+        p = (QsHeapBlock *)realloc(h->blocks, (size_t)cap * sizeof *p);
+        if (p == NULL) {
+            return QS_ERR_NOMEM;
+        }
+        h->blocks = p;
+        h->block_cap = cap;
+    }
+    h->blocks[h->block_count].addr = addr;
+    h->blocks[h->block_count].size = size;
+    h->block_count++;
+    return QS_OK;
+}
+
+static int qs_heap_push_free(QsHeap *h, uint32_t addr, uint32_t size) {
+    if (h->free_count == h->free_cap) {
+        uint32_t cap = h->free_cap == 0u ? 64u : h->free_cap * 2u;
+        QsHeapFree *p;
+        if (cap < h->free_cap) {
+            return QS_ERR_TOO_MANY;
+        }
+        p = (QsHeapFree *)realloc(h->free_list, (size_t)cap * sizeof *p);
+        if (p == NULL) {
+            return QS_ERR_NOMEM;
+        }
+        h->free_list = p;
+        h->free_cap = cap;
+    }
+    h->free_list[h->free_count].addr = addr;
+    h->free_list[h->free_count].size = size;
+    h->free_count++;
+    return QS_OK;
+}
+
+static int qs_heap_chunk_free(const QsHeap *h, uint32_t base, uint32_t chunk) {
+    uint32_t first, last, page;
+    if ((uint64_t)base + (uint64_t)chunk > 0x100000000ULL) {
+        return 0;
+    }
+    first = base >> QS_GUEST_PAGE_SHIFT;
+    last = (uint32_t)(((uint64_t)base + (uint64_t)chunk - 1u) >>
+                      QS_GUEST_PAGE_SHIFT);
+    for (page = first; page <= last; page++) {
+        if (h->mem->page_prot[page] != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static uint32_t qs_heap_grow(QsHeap *h, uint32_t size, uint32_t align,
+                             int *err) {
+    uint32_t chunk = h->grow_chunk;
+    uint32_t base = h->grow_next;
+    if ((uint64_t)size + (uint64_t)align > (uint64_t)chunk) {
+        uint64_t need = (uint64_t)size + (uint64_t)align + 0xFFFFFu;
+        chunk = (uint32_t)(need & ~(uint64_t)0xFFFFFu);
+    }
+    if (chunk == 0u) {
+        *err = QS_ERR_RANGE;
+        return 0u;
+    }
+    while ((uint64_t)base + (uint64_t)chunk <= (uint64_t)h->grow_limit) {
+        if (qs_heap_chunk_free(h, base, chunk)) {
+            char name[24];
+            int st;
+            snprintf(name, sizeof name, "__QSHEAP_%08x", (unsigned)base);
+            st = qs_mem_map(h->mem, base, chunk, NULL, 0u,
+                            QS_PROT_READ | QS_PROT_WRITE, name);
+            if (st != QS_OK) {
+                *err = st;
+                return 0u;
+            }
+            h->base = base;
+            h->size = chunk;
+            h->next = (base + align - 1u) & ~(align - 1u);
+            h->grow_next = base + chunk;
+            h->grow_calls++;
+            *err = QS_OK;
+            return h->next;
+        }
+        if ((uint64_t)base + 2u * (uint64_t)chunk > (uint64_t)h->grow_limit) {
+            break;
+        }
+        base += chunk;
+    }
+    *err = QS_ERR_NOMEM;
+    return 0u;
+}
+
+int qs_heap_init(QsHeap *h, QsGuestMemory *mem, uint32_t base, uint32_t size) {
+    int st;
+    if (h == NULL || mem == NULL || size == 0u) {
+        return QS_ERR_ARG;
+    }
+    memset(h, 0, sizeof *h);
+    st = qs_mem_map(mem, base, size, NULL, 0u, QS_PROT_READ | QS_PROT_WRITE,
+                    "__QSHEAP");
+    if (st != QS_OK) {
+        return st;
+    }
+    h->mem = mem;
+    h->base = base;
+    h->size = size;
+    h->next = base;
+    h->grow_base = QS_HEAP_DEFAULT_GROW_BASE;
+    h->grow_next = QS_HEAP_DEFAULT_GROW_BASE;
+    h->grow_limit = QS_HEAP_DEFAULT_GROW_LIMIT;
+    h->grow_chunk = QS_HEAP_DEFAULT_GROW_CHUNK;
+    return QS_OK;
+}
+
+void qs_heap_destroy(QsHeap *h) {
+    if (h == NULL) {
+        return;
+    }
+    free(h->blocks);
+    free(h->free_list);
+    memset(h, 0, sizeof *h);
+}
+
+uint32_t qs_heap_alloc(QsHeap *h, uint32_t size, uint32_t align, int *err) {
+    uint32_t i, used, addr;
+    if (h == NULL || err == NULL) {
+        return 0u;
+    }
+    *err = QS_OK;
+    if (align == 0u) {
+        align = 1u;
+    }
+    if ((align & (align - 1u)) != 0u) {
+        *err = QS_ERR_ARG;
+        return 0u;
+    }
+    h->alloc_calls++;
+    if (size == 0u) {
+        h->next = (h->next + align - 1u) & ~(align - 1u);
+        return h->next;
+    }
+    /* Last-fit search through the free list. */
+    for (i = h->free_count; i > 0u; i--) {
+        QsHeapFree f = h->free_list[i - 1u];
+        if (f.size < size || (f.addr & (align - 1u)) != 0u) {
+            continue;
+        }
+        h->free_list[i - 1u] = h->free_list[h->free_count - 1u];
+        h->free_count--;
+        if (f.size >= size + 32u) {
+            used = (size + 7u) & ~7u;
+            if (f.size - used >= 32u) {
+                if (qs_heap_push_free(h, f.addr + used, f.size - used) != QS_OK) {
+                    *err = QS_ERR_NOMEM;
+                    return 0u;
+                }
+                if (qs_heap_push_block(h, f.addr, used) != QS_OK) {
+                    *err = QS_ERR_NOMEM;
+                    return 0u;
+                }
+                return f.addr;
+            }
+        }
+        if (qs_heap_push_block(h, f.addr, f.size) != QS_OK) {
+            *err = QS_ERR_NOMEM;
+            return 0u;
+        }
+        return f.addr;
+    }
+    addr = (h->next + align - 1u) & ~(align - 1u);
+    if ((uint64_t)addr + (uint64_t)size > (uint64_t)h->base + h->size) {
+        uint32_t grown = qs_heap_grow(h, size, align, err);
+        if (grown == 0u) {
+            return 0u;
+        }
+        if (qs_heap_push_block(h, grown, size) != QS_OK) {
+            *err = QS_ERR_NOMEM;
+            return 0u;
+        }
+        h->next = grown + size;
+        return grown;
+    }
+    h->next = addr + size;
+    if (qs_heap_push_block(h, addr, size) != QS_OK) {
+        *err = QS_ERR_NOMEM;
+        return 0u;
+    }
+    return addr;
+}
+
+int qs_heap_free(QsHeap *h, uint32_t addr) {
+    uint32_t i;
+    if (h == NULL) {
+        return QS_ERR_ARG;
+    }
+    if (addr == 0u) {
+        return QS_OK;
+    }
+    for (i = 0; i < h->block_count; i++) {
+        if (h->blocks[i].addr == addr) {
+            uint32_t size = h->blocks[i].size;
+            h->blocks[i] = h->blocks[h->block_count - 1u];
+            h->block_count--;
+            h->free_calls++;
+            return qs_heap_push_free(h, addr, size);
+        }
+    }
+    return QS_OK;
+}
+
+uint32_t qs_heap_live_bytes(const QsHeap *h) {
+    uint32_t i, total = 0;
+    if (h == NULL) {
+        return 0u;
+    }
+    for (i = 0; i < h->block_count; i++) {
+        total += h->blocks[i].size;
+    }
+    return total;
+}

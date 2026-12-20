@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from lifter import thumb  # noqa: E402
 from tests.builder import fixture  # noqa: E402
 from tools.qs_builder import diff, ipa, job as job_mod, lift  # noqa: E402
 from tools.qs_builder.errors import BuildError  # noqa: E402
@@ -344,6 +345,216 @@ class BuilderEndToEndTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(run_skel.returncode, 2)
+
+
+class AnalyzeOnlyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="qs-builder-analyze-")
+        self.root = Path(self._tmp.name)
+        self.programs, self.vas = fixture.build_programs()
+        self.ipa_path = self.root / "synthetic.ipa"
+        info = fixture.build_ipa(self.ipa_path, self.programs)
+        self.macho = info["macho"]
+        self.fingerprint = info["fingerprint"]
+        self.registry = {
+            "format": "qs-fingerprint-registry/1",
+            "builds": {self.fingerprint: {"name": "synthetic-e2e", "supported": True}},
+        }
+        self.workspace = self.root / "workspace"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def make_job(self) -> job_mod.BuildJob:
+        return job_mod.BuildJob(
+            self.ipa_path,
+            self.workspace,
+            self.registry,
+            analyze_only=True,
+            shard_size=2,
+        )
+
+    def test_analyze_only_stops_before_lift(self) -> None:
+        result = self.make_job().run()
+        self.assertTrue(result["analyze_only"])
+        self.assertEqual(result["functions"], 4)
+        self.assertEqual(result["text_va"], fixture.CODE_VA)
+        self.assertNotIn("exe", result)
+        events = EventStream.read(Path(result["events"]))
+        self.assertEqual({e["stage"] for e in events}, {"verify", "analyze", "done"})
+        self.assertEqual(sum(1 for e in events if e["event"] == "job.done"), 1)
+        self.assertFalse(any(e["stage"] in ("lift", "compile", "link") for e in events))
+        manifest = json.loads(Path(result["manifest"]).read_text())
+        self.assertEqual(len(manifest["functions"]), 4)
+        code_dir = Path(result["instance_dir"]) / "code"
+        self.assertFalse(any(code_dir.glob("*.c")))
+
+        result2 = self.make_job().run()
+        events2 = EventStream.read(Path(result2["events"]))
+        analyze_done = [
+            e for e in events2 if e["stage"] == "analyze" and e["event"] == "stage.done"
+        ]
+        self.assertEqual(len(analyze_done), 1)
+        self.assertTrue(analyze_done[0]["reused"])
+        self.assertEqual(result2["functions"], 4)
+
+    def test_cli_analyze_only_and_standalone_analyze(self) -> None:
+        registry_path = self.root / "registry.json"
+        fixture.write_registry(registry_path, [self.fingerprint])
+        ws = self.root / "cli-workspace"
+        build = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "tools" / "qs_build.py"),
+                str(self.ipa_path),
+                "--workspace",
+                str(ws),
+                "--registry",
+                str(registry_path),
+                "--analyze-only",
+                "--json",
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(build.returncode, 0, build.stderr + build.stdout)
+        payload = json.loads(build.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["analyze_only"])
+        self.assertEqual(payload["functions"], 4)
+        self.assertTrue(Path(payload["manifest"]).is_file())
+
+        exe_path = self.root / "standalone-exec"
+        exe_path.write_bytes(self.macho)
+        manifest_out = self.root / "local-run" / "manifest.json"
+        analyze = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "tools" / "qs_ipa.py"),
+                "analyze",
+                str(exe_path),
+                "--out",
+                str(manifest_out),
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(analyze.returncode, 0, analyze.stderr + analyze.stdout)
+        summary = json.loads(analyze.stdout)
+        self.assertEqual(summary["fingerprint"], self.fingerprint)
+        self.assertEqual(summary["entry_va"], fixture.CODE_VA)
+        self.assertEqual(summary["text_va"], fixture.CODE_VA)
+        self.assertEqual(summary["functions"], 4)
+        manifest = json.loads(manifest_out.read_text())
+        self.assertEqual(manifest["fingerprint"], self.fingerprint)
+        self.assertEqual(len(manifest["functions"]), 4)
+
+        bad = self.root / "not-macho"
+        bad.write_bytes(b"not an executable")
+        rejected = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "tools" / "qs_ipa.py"), "analyze", str(bad)],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(rejected.returncode, 1)
+        self.assertEqual(json.loads(rejected.stdout)["code"], "E_UNSUPPORTED_SLICE")
+
+
+@unittest.skipUnless(HOST_CC is not None, "host C compiler not available")
+class ExtendedBuilderCodegenTests(unittest.TestCase):
+    def test_extended_thumb_shard_compiles_and_matches_interpreter(self) -> None:
+        programs = [
+            thumb.encode(
+                [
+                    ("movw", 0, 0x1234),
+                    ("movt", 0, 0xABCD),
+                    ("add_w_imm", 0, 0, 0x20C),
+                    ("str_wide", 0, 2, 0),
+                    ("ldr_wide", 1, 2, 0),
+                    ("ldrsb_wide", 3, 2, 3),
+                    ("bx", 14),
+                ]
+            ),
+            thumb.encode(
+                [
+                    ("push", [4, 14]),
+                    ("lsls_reg", 0, 2),
+                    ("rors", 3, 2),
+                    ("pop", [4, 15]),
+                ]
+            ),
+            thumb.encode(
+                [
+                    ("it", "t", "eq"),
+                    ("add_w_reg", 0, 0, 2),
+                    ("subs_w_reg", 3, 4, 5, "lsl", 3),
+                    ("bx", 14),
+                ]
+            ),
+            thumb.encode(
+                [
+                    ("vst1_multi", 64, 8, 2, 4),
+                    ("vld1_multi", 64, 10, 2, 4, 15, 0),
+                    ("lsrs_w", 0, 1, 2),
+                    ("bx", 14),
+                ]
+            ),
+        ]
+        with tempfile.TemporaryDirectory(prefix="qs-builder-ext-") as td:
+            root = Path(td)
+            ipa_path = root / "synthetic.ipa"
+            info = fixture.build_ipa(ipa_path, programs)
+            registry = {
+                "format": "qs-fingerprint-registry/1",
+                "builds": {info["fingerprint"]: {"name": "synthetic-ext", "supported": True}},
+            }
+            vas = [fixture.CODE_VA]
+            for blob in programs[:-1]:
+                vas.append(vas[-1] + len(blob))
+            vectors = [
+                {
+                    "va": vas[0],
+                    "regs": [[2, 0x200]],
+                    "flags": [0, 1, 0, 0],
+                    "mem_words": [[0x200, 0x00000005]],
+                },
+                {"va": vas[1], "regs": [[0, 0x00000081], [2, 4], [13, 0x400], [14, 0x101]]},
+                {
+                    "va": vas[2],
+                    "regs": [[0, 0x10], [2, 5], [4, 0x20], [5, 3]],
+                    "flags": [0, 1, 0, 0],
+                },
+                {
+                    "va": vas[3],
+                    "regs": [[4, 0x300], [1, 0x80000000], [2, 31]],
+                    "flags": [0, 1, 0, 0],
+                    "vfp_words": [
+                        [16, 0x11223344], [17, 0x55667788],
+                        [18, 0x99AABBCC], [19, 0xDDEEFF00],
+                    ],
+                },
+            ]
+            vectors_path = root / "vectors.json"
+            fixture.write_vectors(vectors_path, vectors)
+            job = job_mod.BuildJob(
+                ipa_path,
+                root / "workspace",
+                registry,
+                vectors_path=vectors_path,
+                shard_size=1,
+            )
+            result = job.run()
+            manifest = json.loads(
+                (Path(result["instance_dir"]) / "manifest.json").read_text()
+            )
+            mismatches = diff.run_diff(manifest, vectors, Path(result["exe"]))
+            self.assertEqual(mismatches, [])
 
 
 if __name__ == "__main__":

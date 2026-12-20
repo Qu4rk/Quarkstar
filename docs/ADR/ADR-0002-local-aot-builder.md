@@ -110,4 +110,5 @@ clean-VM acceptance remains a Phase 9 release gate.
 `python3 -m unittest tests.builder.test_spike5_fixture -v` — host-side synthetic
 fixture consistency test (generated shard + runtime + driver vs interpreter).
 The clean-VM Spike 5 run is recorded in §Spike 5 evidence above (observed
-2026-12-19); `python3 -m unittest discover -s tests` → 79 tests OK.
+2026-12-19); at that slice `python3 -m unittest discover -s tests` → 79 tests OK
+(current count: 421 Python tests, 0 failures on 2026-12-20; Phase 4 complete; see `AGENTS.md` §11).

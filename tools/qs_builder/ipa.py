@@ -149,6 +149,21 @@ def validate_ipa(
     }
 
 
+def inspect_executable(exec_path: Path) -> dict:
+    """Validate a standalone executable's headers and return identity metadata."""
+    try:
+        executable = Path(exec_path).read_bytes()
+    except OSError as exc:
+        raise BuildError("E_BAD_ARCHIVE", diagnostics=str(exc)) from exc
+    parsed, code, fingerprint = _parse_macho(executable)
+    return {
+        "executable_sha256": hashlib.sha256(executable).hexdigest(),
+        "code_sha256": hashlib.sha256(code).hexdigest(),
+        "fingerprint": fingerprint,
+        "entry_va": (parsed.get("entry") or {}).get("entry_va"),
+    }
+
+
 def decode_function_starts(raw: bytes, dataoff: int, datasize: int, base_va: int) -> list[int]:
     """Decode LC_FUNCTION_STARTS ULEB128 deltas relative to base_va."""
     out: list[int] = []
@@ -174,7 +189,10 @@ def decode_function_starts(raw: bytes, dataoff: int, datasize: int, base_va: int
 
 def analyze_executable(exec_path: Path) -> dict:
     """Extract the function manifest (VA, size, code bytes) from a Mach-O."""
-    macho = phase1_manifest.MachO(Path(exec_path))
+    try:
+        macho = phase1_manifest.MachO(Path(exec_path))
+    except ValueError as exc:
+        raise BuildError("E_UNSUPPORTED_SLICE", diagnostics=str(exc)) from exc
     parsed = macho.parse_load_commands()
     sec = macho.section_by_name.get(("__TEXT", "__text"))
     if sec is None:

@@ -1,6 +1,6 @@
 # ADR-0001 — Path B Lifter Architecture
 
-- **Status:** Accepted (Phase 2, NA-09 slice 2)
+- **Status:** Accepted (Phase 2, NA-09 slice 2); implementation extended through Phase 4 NA-11 slices 1–16 and **Phase 4 closed 2026-12-20** (full Thumb/Thumb-2 decode coverage + ARM scalar core/parallel/VFP/NEON + Mach-O dyld metadata/dynamic guest executor; Python reference-runtime bring-up with M1–M5 observed, U-22–U-26 resolved, 421 Python tests pass; C runtime loader/4 GiB sparse arena in `runtime/c/qs_loader.[ch]` with dyld bind/rebase/initializer enumeration; C runtime modules `qs_sjlj`, `qs_heap`, `qs_objc`, `qs_objc_bridge`, `qs_exec` with explicit FPSCR and guest-memory binding; external branch emission for lifted shards; CTest 3/3; ARM cluster decode 2,941/2,941 aligned words with 0 failures; clean-room 333 files / 0 violations)
 - **Date:** 2026-12-18
 - **Deciders:** build-mode agent (OpenCode)
 - **Relates to:** D-001 (Path B), D-004 (lifted ABI), D-011 (oracles)
@@ -71,20 +71,145 @@ is not settled here.
 - **Cost:** flag semantics and the `QsCpu` boundary must be kept explicit in every
   future instruction family; the interpreter and emitter must stay independent to
   preserve the oracle's value.
-- **Open:** NEON *vector* lowering, atomics/exclusives, IT blocks, ARM-mode
-  (non-Thumb) decode, and indirect dispatch are not yet in the subset. VFP
-  *scalar* FP is now covered: `vadd/vsub/vmul/vcmp` (single + double) with
-  explicit IEEE-754 semantics and FPSCR→NZCV flag mapping (vcmp), whose Thumb-2
-  encodings were derived byte-exact from clang `armv7-apple-ios`. Still deferred:
-  `vmov`/`vcvt`, full FPSCR (rounding-mode/FTZ/denormal) control, and NEON
-  vectors — the next lifter increments (Spike 2 continuation / Phase 4).
+- **Coverage update (Phase 4 NA-11 slices 1–13):** the decoder/interpreter/emitter
+  cover the full Thumb/Thumb-2 instruction set present in the local binary:
+  **4,694,959 Thumb instruction lines decoded with 0 failures** in the local
+  disassembly (ARM ranges and data markers excluded). Coverage includes the major
+  16-bit Thumb-1 formats, `cbz`/`cbnz`, Thumb-2 `movw/movt`, wide/signed/64-bit
+  loads-stores, branches/BLX, `push.w`/`pop.w`, modified-immediate and
+  register/shifted data-processing, IT blocks, wide literal loads,
+  variable-register shifts (`FA0x`), `ldrd`/`strd`, `tbb`/`tbh` jump tables with
+  unit-label dispatch, wide LDM/STM, multiply/long-multiply/halfword multiply and
+  `smmul`, bitfield ops, extend/reverse ops, CLZ, atomics/exclusives/barriers,
+  VFP scalar/multiple loads-stores, core↔VFP moves, arithmetic/compare, and major
+  NEON load/store, lane/replicate, integer/float data-processing, shift,
+  permute, compare, integer/float/fixed-point `vcvt`, diff-length and
+  long-multiply families. `QsCpu.vfp` was expanded to 256 bytes for d0–d31
+  (resolves U-21).
+- **Coverage update (Phase 4 NA-11 slice 14):** added `lifter/arm.py`, an ARM-mode
+  (A32) scalar-core assembler/decoder with condition fields: `push`/`pop`, `bx`,
+  conditional/unconditional `b`, immediate and register/shifted data-processing,
+  `ubfx`, and word `LDR`/`STR` immediate/pre-index/post-index/shifted-register
+  forms. Interpreter/emitter handle ARM condition guards and `addr+8` PC-relative
+  memory ops. 21 clang-verified encodings and 13 tests (semantics + differential).
+  Real ARM clusters decode two pushes then stop at VFP `vpush` `0xED2D0B20`
+  (`0x555d08`/`0xb51008`); 982 aligned scalar words decode with 0 core-named
+  misses.
+- **Coverage update (Phase 4 NA-11 slice 16):** ARM-mode VFP load/store multiple
+  (`vpush`/`vpop`/`vldmia`/`vldmdb`/`vstmia`/`vstmdb`, `0xED2D0B20` = `vpush
+  {d0-d15}` / `0xED6D0B20` = `vpush {d16-d31}` at the real clusters): assembler
+  and decoder (`lifter/arm.py`), reusing the interpreter/emitter `vldm`/`vstm`
+  paths with ARM condition guards; single (s0–s31) and double (d0–d31) lists,
+  IA/DB addressing, writeback, invalid-list checks, unsupported single `vldr`/
+  `vstr` and other VFP forms rejected with encoding address. 15 clang-verified
+  encoding rows and 17 focused tests (encoding, decode fields, real cluster bytes,
+  differential semantics, conditional guard). Real ARM clusters now decode 1,056
+  aligned scalar words with 0 core-named misses; linear decode runs 15 (`0x555d00`)
+  and 12 (`0xb51000`) instructions before stopping at NEON (`0xf427075f` /
+  `0xf3c0aa50`).
+- **Coverage update (Phase 4 NA-11, ARM parallel/SEL + NEON saturating/halving/min-max/qdmulh):** `QsCpu` gained explicit 4-bit `ge` and sticky `q` fields (Python interpreter, emitted C, and `runtime/c/qs_runtime.[ch]`); emitted state output is unchanged. Added ARM-mode parallel add/sub (`S/Q/SH/U/UQ/UH` × `add16/sub16/add8/sub8/asx/sax`) and `SEL` in `lifter/arm.py`, interpreter, emitter, and C runtime (`qs_arm_parallel`, `qs_arm_sel`), with 18 clang-verified encodings and semantics/differential tests. Added NEON `VHADD`/`VHSUB` (8/16/32), `VQADD`/`VQSUB` (8/16/32/64), integer `VMAX`/`VMIN`, `VQDMULH`/`VQRDMULH` (vector and scalar-by-element), and `VQNEG`/`VQABS` across `lifter/thumb.py`, interpreter, emitter, and C runtime (`qs_neon_hqaddsub`, `qs_neon_minmax_i`, `qs_neon_qdmulh`, `qs_neon_qdmulh_scalar`, `qs_neon_qnegabs_i`); 36 clang-verified encodings and four differential tests in `tests/lift/test_neon_sat.py`. Fixed `SEL` decode mask, `vqneg` sign-bit encode check, vqneg/vqabs width decode, and unsigned 64-bit saturating-add overflow detection. Real ARM cluster linear decode now runs 109/891 instructions before stopping at NEON shift `0xEF90CAC7` and two-register misc `0xFFB44986`. Full Python suite **402 tests, 0 failures**; CTest 2/2; `run_ci.py` exit 0; clean-room 321 files / 0 violations.
+- **Coverage update (Phase 4 NA-11, ARM-cluster NEON decode closure):** added scalar long multiply-by-element (`neon_vmull_scalar`/`neon_vmlal_scalar`/`neon_vmlsl_scalar`), shift-narrow (`vshrn`/`vrshrn`/`vqshrn`/`vqrshrn`/`vqshrn_u`/`vqrshrn_u`/`vqshrun`/`vqrshrun`), saturating narrowing move (`vqmovn`/`vqmovn_u`/`vqmovun`), `vtbl`/`vtbx`, add/subtract-high-narrow (`vaddhn`/`vraddhn`/`vsubhn`/`vrsubhn`), saturating doubling long multiply/accumulate (`vqdmlal`/`vqdmlsl`/`vqdmull`), and structure load/store multiple (`vld2_multi`..`vst4_multi`) across `lifter/thumb.py`, interpreter, emitter, and C runtime helpers. Fixed `VLD3` itype 4/5 alignment restriction. Added `tests/lift/test_arm_neon.py` (58 clang-verified encodings, decode/ARM-mapping tests, invalid-form rejections, interpreter semantics, four interpreter-vs-compiled-C differential tests). Real ARM clusters decode **2,941/2,941 aligned words with 0 failures** (`0x555d00` 960, `0xb51000` 1,981). Full Python suite **418 tests, 0 failures**; CTest 2/2; `run_ci.py` exit 0; clean-room 322 files / 0 violations.
+- **Coverage update (Phase 4 NA-11 slice 15):** Mach-O dyld/import metadata
+  parsing (`runtime/loader.py`) and a dynamic guest executor (`runtime/executor.py`)
+  now run real `main` `0xbd8e10` under the reference interpreter with valid guest
+  argc/argv/envp (**M1 complete on the reference runtime**); the run dispatches
+  import stubs to host shims and stops at unimplemented C++ import
+  `__ZNSsC1EPKcRKSaIcE` (`0xbe2558`). Fixed `add_hi`/`cmp_hi`/`mov_hi` Rm=15
+  PC-operand semantics in interpreter and emitter.
+- **Coverage update (Phase 4 reference-runtime bring-up, 2026-12-20):** Python
+  reference-runtime shims (`runtime/{cxx,darwin,foundation,objc,uikit,gles,audio,libc,libm,compiler_rt}.py`)
+  carry real `main` through app launch into `GameDelegate drawViewEventPump:`
+  asset loading (real `.g4` archives open and guest `0xbf3f68` LZ4-decompresses
+  asset data; 6 decompressions / 4,260,309 bytes in the latest run, no fallbacks).
+  U-22/U-23 are resolved: implemented copy-on-write `std::string::reserve` and
+  guest `stringstream`/VTT/locale ABI shims (`runtime/cxx.py`, `runtime/executor.py`),
+  and fixed NaN payload/sign propagation in the interpreter. A clean replay from
+  ignored `local_run/tmp/snap_vfx_ctor.pkl` returns from `main` at step 5,559,665
+  (`r0=0`) and enters the pump; later pump replays returned callbacks 4–15
+  (callback 11 read `city_high.g4`) and reached **GL 18 draws / 18 presents /
+  183 programs / 282 shaders** with real asset streaming (58 fast LZ4
+  decompressions / 2,636,619 bytes, 0 fallbacks), then hit guest heap exhaustion
+  in `runtime/cxx.py` `push_back` (`_new_rep` -> `exe.alloc`) at pc `0xcc548`
+  after 124,105,909 steps (U-25; fault snapshot saved). Guest `stringstream` primary/secondary vptr and ios-state-byte initialization
+  plus `istream`/`getline` state updates and `basic_ios::clear` state resets
+  (`runtime/cxx.py`, 17 focused tests including float/double `_M_extract` shims) make guest extraction loops terminate. A
+  resumed pump replay returned from `drawViewEventPump:` callbacks 4–15 and
+  reached **GL 18 draws / 18 presents / 183 programs / 282 shaders** after the
+  callback-16 fault at `__ZNSi10_M_extractIfEERSiRT_` (`std::istream::_M_extract<float>`)
+  was shimmed with float/double extraction helpers. U-24 was stale snapshot
+  instruction-cache entries, fixed in the ignored `local_run/tmp/snap.py` helper.
+  Full Python suite: **419 tests, 0 failures** (after the U-25/U-26 fixes,
+  ARM parallel/SEL + NEON saturating/halving/min-max/qdmulh/qneg/qabs, the
+  ARM-cluster NEON decode closure, and the C runtime/FPSCR slice);
+  `scripts/run_ci.py` passes CMake/CTest (3/3), Rust fmt/clippy/tests (9), Python
+  419 tests, and clean-room (`331 files / 0 violations`). The C runtime loader/4 GiB sparse arena is ported
+  (`runtime/c/qs_loader.[ch]`, `qs_loader_tests`), including dyld bind/rebase and
+  initializer enumeration helpers (`qs_find_stub_address`, `qs_find_export_value`,
+  `qs_apply_bindings`, `qs_apply_rebases`, `qs_initializer_entries`); new C runtime
+  modules add `qs_sjlj` (register/unregister, setjmp/longjmp, landing pads, throw),
+  `qs_heap` (free-reusing/splitting guest heap with sparse 64 MiB chunk growth),
+  `qs_objc` (`__objc_classlist`/categories/protocols/methods/categories merge/host
+  placeholders/super-chain lookup), and `qs_exec` (VA dispatch, import bridge with
+  call log/missing tracking, core Darwin imports, `qs_run_initializers`); explicit
+  `QsCpu.fpscr` with `qs_fpscr_read`/`qs_fpscr_write` (mask `0x07FF9F9F`) is in the
+  interpreter, emitted C prologue, and C runtime; lifted C memory helpers now bind
+  to `QsGuestMemory` with a fault hook (static test arena when unbound). A fresh
+  reference-executor probe runs all 898 initializers to return (1,417,771 steps,
+  3.2 s), and a clean boot from entry returns from `main` and reaches run-loop
+  callback 6 (`drawViewEventPump:`, returned with GL `0/0/40/62`). A real-binary C
+  probe (`local_run/tmp/probe_c_runtime.c`, ignored) matched Phase 1 counts (208
+  non-host classes, 8 categories, 58 protocols, 3,351 selrefs, 316 classrefs,
+  3,532 instance + 604 class methods; 30 sections, 8,628 binds, 896 stubs),
+  resolved `AppDelegate Present:` → `0xbf5c5d` and `GameDelegate drawView:` →
+  `0xa88d`, and ran all 898 real `__mod_init_func` entries via counted C dispatch
+  (898 distinct registrations, 0 duplicates). Static FPSCR evidence is closed for
+  this binary: Thumb 8,175 `vmrs` (8,057 plain + conditional), 0 `vmsr`; ARM
+  clusters 0 `vmrs`/`vmsr` — control bits stay reset (control storage/read/write
+  implemented for completeness).
+- **Phase 4 closed (2026-12-20):** M2–M5 closed; pump replay reaches GL 29 draws /
+  27 presents (183 programs / 282 shaders) with no fault. Phase 5+ residue:
+  full C++/libstdc++/Foundation/UIKit bridge shims in the C runtime and real
+  lifted-function execution from the built exe; atomics runtime lowering
+  details; single `vldr`/`vstr` and unobserved ARM core forms if reached;
+  continued pump callbacks/asset loading (see `AGENTS.md` §11/§14
+  U-02/U-03/U-04/U-17/U-27).
 
 ## Verification
 
 ```bash
+python3 -m unittest discover -s tests -v            # full suite: 421 tests, 0 failures on 2026-12-20
+python3 scripts/run_ci.py                             # CMake/CTest + Cargo fmt/clippy/tests + Python + clean-room
+python3 -m unittest tests.lift.test_arm -v          # 22 ARM-mode encoding + differential tests
+python3 -m unittest tests.lift.test_arm_neon -v     # ARM-cluster NEON decode closure tests (16 tests)
 python3 -m unittest tests.lift.test_thumb -v        # 17 decoder/flag/interpreter tests
-python3 -m unittest tests.lift.test_lift_micro -v   # 6 differential tests (clang)
+python3 -m unittest tests.lift.test_thumb2 -v       # 23 Thumb-2 encoding + differential tests
+python3 -m unittest tests.lift.test_thumb2_neon2 -v # NEON/Thumb-2 extension encoding + differential tests
+python3 -m unittest tests.lift.test_neon_dp -v      # NEON data-processing tests
+python3 -m unittest tests.lift.test_neon_sat -v     # NEON halving/saturating/min-max/qdmulh/qneg/qabs tests
 python3 -m unittest tests.lift.test_vfp -v          # 13 VFP encoding + FP-semantics differential tests
+python3 -m unittest tests.lift.test_control_64 -v   # 7 CBZ/CBNZ + LDRD/STRD tests
+python3 -m unittest tests.lift.test_tbb -v          # 6 TBB/TBH jump-table tests
+python3 -m unittest tests.loader.test_executor -v   # 5 dyld metadata + dynamic executor tests
 ```
 
-Observed passing on 2026-12-18 (see the Phase 2 progress-log entry).
+Observed passing on 2026-12-18 (Phase 2 base tests) and 2026-12-19: full Python suite 318 tests OK, `tests.lift.test_arm` 13 OK, `tests.loader.test_executor` 5 OK, CMake build exit 0 / CTest 1/1 PASS, clean-room 299 files / 0 violations; full Thumb disassembly decode census 4,694,959 instructions / 0 failures; ARM clusters decode 982 aligned scalar words / 0 core-named misses (both stop at VFP `vpush`); real `main` entered on reference runtime with valid argc/argv/envp (M1 complete). On 2026-12-20 the reference runtime advanced through launch and real asset loading (M4 evidence observed); after the U-22/U-23 fixes a clean replay returns from `main` and the pump reports GL 2 draws / 2 presents (M5 evidence observed on the reference runtime; not formally closed). Final verification on 2026-12-20: **421 Python tests, 0 failures** (after ARM VFP load/store multiple slice 16, the M2 static-initializer evidence slice, the C runtime loader slice, the CFUUID shim, guest `stringstream`/`istream` ABI/state fixes, U-24 snapshot-cache fix, float/double `_M_extract` shims, U-25/U-26 string/allocator fixes, C runtime dyld fixup/initializer helpers, ARM parallel/SEL + NEON saturating/halving/min-max/qdmulh/qneg/qabs coverage, the ARM-cluster NEON decode closure, and the C runtime ObjC bridge/closeout; see `AGENTS.md` §11); reference-runtime pump replay reaches GL `29/27/183/282` with real asset streaming (300M+ steps, still running at handoff, no fault/import); `scripts/run_ci.py` passes CMake/CTest (3/3: `qs_runtime_tests`, `qs_loader_tests`, `qs_exec_tests`), Rust fmt/clippy/tests (9), Python 421 tests, and clean-room scan; clean-room scan `checked 333 file(s); 0 violation(s)`. On 2026-12-20 the C runtime added `qs_sjlj`, `qs_heap`, `qs_objc`, `qs_exec`, explicit FPSCR read/write, guest-memory binding/fault hook, and the real-binary C probe validated Phase 1 ObjC counts and ran all 898 initializers via counted C dispatch. See `AGENTS.md` §11 for full evidence.
+
+
+## Update 2026-12-20 — Phase 4 closeout
+
+Phase 4 is complete. External `bl`/`blx_imm`/`b`/`b_uncond`/`cbz`/`cbnz` targets
+outside a lifted unit now emit as guest-PC set + return for host dispatch, and
+the C runtime has the sparse 4 GiB arena/Mach-O loader, dyld bind/rebase and
+initializer enumeration, guest heap, SJLJ manager, dispatch/executor, ObjC
+registry and `qs_objc_bridge` (objc_msgSend/Super2/stret with `QS_REDIRECT`
+guest IMP dispatch and host fallbacks, verified against the real binary:
+`AppDelegate Present:` -> `0xbf5c5c`, `GameDelegate drawView:` -> `0xa88c`).
+On the reference runtime, M1–M5 are observed: real `main`, all 898 static
+initializers, ObjC launch and run-loop callbacks, real `.g4` asset loading/LZ4
+decompression, and 29 GL draws / 27 presents (183 programs / 282 shaders).
+All 4,694,959 local Thumb instructions and all 2,941 aligned ARM words decode
+with 0 failures. Verification: 421 Python tests OK; CTest 3/3
+(`qs_runtime_tests`, `qs_loader_tests`, `qs_exec_tests`); `scripts/run_ci.py`
+exit 0; clean-room 333 files / 0 violations. Phase 5+ residue: full
+C++/libstdc++/Foundation/UIKit import shims in the C runtime and the lifted
+real-binary C frame, residual ARM NEON/DSP/FPSCR hardening.

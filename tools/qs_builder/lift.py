@@ -35,7 +35,9 @@ def plan_shards(functions: list[dict], shard_size: int = DEFAULT_SHARD_SIZE) -> 
 
 
 def decode_function(fn: dict) -> list[dict]:
-    return thumb.decode(bytes.fromhex(fn["code_hex"]))
+    # Decode with the function's guest VA so PC-relative operands and branch
+    # targets are absolute guest addresses.
+    return thumb.decode(bytes.fromhex(fn["code_hex"]), base_addr=fn["va"])
 
 
 def shard_source(name: str, functions: list[dict]) -> str:
@@ -103,7 +105,7 @@ static void qs_print_state(uint32_t va, const QsCpu *cpu) {
     for (i = 0; i < 16; i++) printf(i ? ",%08x" : "%08x", (unsigned)cpu->r[i]);
     printf(" flags=%u%u%u%u mem=%08x vfp=", (unsigned)cpu->n, (unsigned)cpu->z,
            (unsigned)cpu->c, (unsigned)cpu->v, (unsigned)qs_arena_cksum());
-    for (i = 0; i < 32; i++) {
+    for (i = 0; i < 64; i++) {
         uint32_t w;
         memcpy(&w, &cpu->vfp[i * 4], 4);
         printf(i ? ",%08x" : "%08x", (unsigned)w);

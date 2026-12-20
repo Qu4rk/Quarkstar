@@ -34,7 +34,7 @@ Counts are distinct undefined symbols; "called" = at least one static
 | `cpp_runtime` (`libstdc++.6`/C++ ABI) | 234 | 175 | 60,312 | 0 | `shims/cxx` | `needs-real-impl` |
 | `foundation_corefoundation` | 140 | 41 | 308 | 0 | `shims/foundation` | `needs-real-impl` |
 | `uikit_quartzcore_coregraphics` | 129 | 62 | 250 | 70 | `shims/uikit` | `needs-real-impl` |
-| `gles` | 128 | 120 | 448 | 3 | `shims/gfx` | `needs-real-impl` (Phase 2 graphics spike first) |
+| `gles` | 128 | 120 | 448 | 3 | `shims/gfx` | `needs-real-impl` (Phase 2 graphics spike passed; shim pending) |
 | `network_device` | 84 | 31 | 78 | 11 | `shims/services` | `needs-real-impl` (offline policy) |
 | `objc_runtime` | 36 | 30 | 19,006 | 5 | `runtime/objc` | `needs-real-impl` |
 | `services_offline` | 33 | 8 | 33 | 4 | `shims/services` | `needs-real-impl` (A1–A4 policy) |
@@ -57,7 +57,7 @@ Across 41 selected boot-seam functions there are 88 direct stub call sites over
 |---|---:|---:|---|---|---|
 | C++ runtime/`libstdc++.6` | 7 | 29 | allocation (`operator new`/`delete`), string construct/assign/destroy, exception cleanup helpers | `shims/cxx` | `needs-real-impl` |
 | Darwin libc | 4 | 10 | `strlen` 5, `sysctl` 2, `__stack_chk_fail` 2, `sprintf` 1 | `shims/darwin` | `needs-real-impl` |
-| SJLJ exceptions | 3 | 9 | `__Unwind_SjLj_Register` 3, `__Unwind_SjLj_Unregister` 3, `__Unwind_SjLj_Resume` 3 | `runtime/sjlj` | `needs-real-impl` (Phase 2 SJLJ spike first) |
+| SJLJ exceptions | 3 | 9 | `__Unwind_SjLj_Register` 3, `__Unwind_SjLj_Unregister` 3, `__Unwind_SjLj_Resume` 3 | `runtime/sjlj` | `needs-real-impl` (Phase 2 SJLJ spike passed; shim pending) |
 | ObjC runtime | 2 | 40 | `_objc_msgSend` 39, `_objc_msgSendSuper2` 1 | `runtime/objc` | `needs-real-impl` |
 
 Notes:
@@ -105,3 +105,84 @@ Notes:
    the inspectable full list in ignored `local_inputs/` and commit only
    aggregate/registry documentation unless a later ADR approves a generated
    registry format.
+
+## 7. Phase 4 reference-runtime status (2026-12-20, partial; not the final registry)
+
+The Python reference runtime now has partial shims used by real-binary replay:
+`runtime/{libc,darwin,foundation,objc,uikit,gles,audio,libm,compiler_rt,cxx}.py`
+(plus `runtime/executor.py` dispatch). These cover reached boot/asset-loading
+imports, including Security keychain (`_SecItemCopyMatching` returns `-25300`,
+writes 0 to `*r1`; add/update/delete return 0), `_CFBundleGetValueForInfoDictionaryKey`
+(nil key defaults to `CFBundleVersion`), `std::ostream::_M_insert<unsigned long>` /
+`Im`/`Ij`/`Il`/`Ii`, the COW `std::string::_leak_hard()` fix, and basic `_sqrtf`,
+GL, ObjC, and UIKit behavior. U-22/U-23 are resolved: real copy-on-write
+`std::string::reserve` and guest `stringstream`/VTT/locale ABI shims fixed the
+shared-empty-string corruption and the null-page fault at `0x14ae78`; NaN
+propagation is fixed in the interpreter. U-24 was stale pickled instruction-cache
+entries in old local snapshots, fixed in the ignored `local_run/tmp/snap.py`
+helper (no tracked decoder change). Guest `stringstream` primary/secondary vptr
+and ios-state-byte initialization, `istream`/`getline` state updates,
+`basic_ios::clear` state resets, and float/double `std::istream::_M_extract`
+shims (`runtime/cxx.py`; 17 focused tests in `tests/loader/test_cxx_shims.py`)
+make guest extraction loops terminate. A clean replay returns from `main` at
+step 5,559,665 and enters the pump. Resumed pump replays returned
+`drawViewEventPump:` callbacks 4–15 (callback 11 read `city_high.g4`), hit
+`__ZNSi10_M_extractIfEERSiRT_` at `0xcd250`, and after that shim reached **GL 18
+draws / 18 presents / 183 programs / 282 shaders** with real asset streaming;
+they later hit guest heap exhaustion in `push_back` at pc `0xcc548` (U-25,
+resolved by guest allocator reuse/growth, COW string rep disposal, and in-place
+`push_back`) and a leaked-string map-key fault (U-26, resolved by cloning
+leaked reps on copy). A later pump replay reached **GL 28 draws / 27 presents /
+183 programs / 282 shaders** and ended at its 500M-step callback budget in
+`0xbf5b45` at pc `0x142156` with no fault or unimplemented import (log
+`local_run/tmp/pump_u26fix.txt`). A fresh-process `GuestExecutor` runs all 898 `__mod_init_func`
+initializers in section order to return (1,417,771 total steps, 3.2 s, no fault —
+M2 evidence observed on the reference runtime). A clean-process boot from entry
+runs all 898 initializers, returns from `main` (`r0=0`) after 45,807,448 total
+steps, and the run loop delivers callbacks 0–6 (`drawViewEventPump:` callback 6
+returns after 571.5 s with GL `0/0/40/62`); callback 7 hit `_CFUUIDCreate`
+(`0x7cd6cc`), now shimmed deterministically along with `_CFUUIDCreateString` in
+`runtime/foundation.py`. The C runtime loader adds dyld bind/rebase and
+initializer enumeration helpers (`qs_find_stub_address`, `qs_find_export_value`,
+`qs_apply_bindings`, `qs_apply_rebases`, `qs_initializer_entries` in
+`runtime/c/qs_loader.[ch]`). The C runtime now also has `qs_sjlj` (SJLJ manager),
+`qs_heap` (guest heap), `qs_objc` (ObjC metadata registry: real-binary probe matches
+Phase 1 counts — 208 non-host classes, 8 categories, 58 protocols, 3,351 selrefs,
+316 classrefs, 3,532 instance + 604 class methods), and `qs_exec` (VA dispatch,
+import bridge, core Darwin imports `_memset`/`_memcpy`/`_memmove`/`_getpid`/`_syscall`/
+`_sysctl`/`___stack_chk_fail`, missing-import tracking, and `qs_run_initializers`,
+which ran all 898 real `__mod_init_func` entries via counted dispatch). Explicit
+`QsCpu.fpscr` read/write is implemented across interpreter, emitted C and C runtime;
+static FPSCR evidence shows 8,175 Thumb `vmrs` and 0 `vmsr` (ARM clusters 0/0), so
+control bits stay reset on this binary. Full Python suite: **421 tests, 0 failures**;
+CTest **3/3** (`qs_runtime_tests`, `qs_loader_tests`, `qs_exec_tests`); clean-room
+scan: 333 files / 0 violations. ARM parallel/SEL and NEON
+halving/saturating/min-max/qdmulh/qneg/qabs decoder/runtime coverage was added
+with explicit `QsCpu.ge`/`q` state. The C runtime import bridge is still partial
+(most C++/ObjC/Foundation/UIKit imports remain Python-only). These rows are **partial** and
+are not yet mapped to per-symbol registry entries; Phase 5 must still give every
+reached import a status/test/owner row. See `AGENTS.md` §11 and §14.
+
+
+## Update 2026-12-20 — Phase 4 C runtime ObjC bridge
+
+Added `runtime/c/qs_objc_bridge.[ch]` (registered in CMake and Builder job
+sources): `qs_objc_bridge_msg_send` resolves `objc_msgSend`,
+`objc_msgSendSuper2` and `objc_msgSend_stret` against the parsed C ObjC
+registry, returns `QS_REDIRECT` with the guest IMP in `cpu->r[15]` for guest
+methods, and implements host fallbacks for alloc/new/class/introspection/
+identity selectors; `qs_objc_bridge_register` registers 28 ObjC runtime import
+shims. Synthetic coverage: `tests/c/test_exec.c::test_objc_bridge`. Real-binary
+probe (ignored) confirmed `_objc_getClass("AppDelegate")` -> `0xeca924`,
+`Present:` -> `0xbf5c5c`, `GameDelegate drawView:` -> `0xa88c`; the C
+initializer runner executed all 898 initializers (`ran=898 hits=898`). The
+broader C++/libstdc++/Foundation/UIKit import surface remains the Python
+reference runtime's scope and is carried into Phase 5 per-symbol registry work
+(see `AGENTS.md` §14 U-27).
+
+Phase 4 closed on 2026-12-20: final verification 421 Python tests OK, CTest 3/3,
+`scripts/run_ci.py` exit 0, clean-room 333 files / 0 violations; the reference
+pump replay reached GL 29 draws / 27 presents / 183 programs / 282 shaders
+(300M+ steps, no fault at last observation; background replay still running at
+handoff). Phase 5 starts with porting the reached C++/libstdc++/Foundation/UIKit
+import shims into the C runtime and giving each reached import a per-symbol row.

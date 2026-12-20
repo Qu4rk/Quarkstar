@@ -23,10 +23,22 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_SOURCES = [
     REPO_ROOT / "runtime" / "c" / "qs_runtime.c",
     REPO_ROOT / "runtime" / "c" / "qs_crash.c",
+    REPO_ROOT / "runtime" / "c" / "qs_loader.c",
+    REPO_ROOT / "runtime" / "c" / "qs_sjlj.c",
+    REPO_ROOT / "runtime" / "c" / "qs_heap.c",
+    REPO_ROOT / "runtime" / "c" / "qs_objc.c",
+    REPO_ROOT / "runtime" / "c" / "qs_objc_bridge.c",
+    REPO_ROOT / "runtime" / "c" / "qs_exec.c",
 ]
 RUNTIME_HEADERS = [
     REPO_ROOT / "runtime" / "c" / "qs_runtime.h",
     REPO_ROOT / "runtime" / "c" / "qs_crash.h",
+    REPO_ROOT / "runtime" / "c" / "qs_loader.h",
+    REPO_ROOT / "runtime" / "c" / "qs_sjlj.h",
+    REPO_ROOT / "runtime" / "c" / "qs_heap.h",
+    REPO_ROOT / "runtime" / "c" / "qs_objc.h",
+    REPO_ROOT / "runtime" / "c" / "qs_objc_bridge.h",
+    REPO_ROOT / "runtime" / "c" / "qs_exec.h",
 ]
 CFLAGS = [
     "-std=c11",
@@ -78,6 +90,7 @@ class BuildJob:
         cancel=None,
         max_workers: int | None = None,
         free_bytes: int | None = None,
+        analyze_only: bool = False,
     ) -> None:
         self.ipa_path = Path(ipa_path)
         self.workspace = Path(workspace)
@@ -88,6 +101,7 @@ class BuildJob:
         self.cancel = cancel or (lambda: False)
         self.max_workers = max_workers or min(4, os.cpu_count() or 1)
         self.free_bytes = free_bytes
+        self.analyze_only = analyze_only
         self.events: EventStream | None = None
         self.stage = "init"
         self.instance_dir: Path | None = None
@@ -138,6 +152,24 @@ class BuildJob:
         try:
             self._verify()
             self._analyze()
+            if self.analyze_only:
+                self.result = {
+                    "fingerprint": self.info["fingerprint"],
+                    "instance_dir": str(self.instance_dir),
+                    "manifest": str(self.instance_dir / "manifest.json"),
+                    "functions": len(self.manifest["functions"]),
+                    "text_va": self.manifest["text_va"],
+                    "events": str(self.events.path),
+                    "analyze_only": True,
+                }
+                self.events.emit(
+                    "done",
+                    "job.done",
+                    fingerprint=self.info["fingerprint"],
+                    functions=len(self.manifest["functions"]),
+                    analyze_only=True,
+                )
+                return self.result
             self._lift()
             self._compile()
             self._link()

@@ -1,0 +1,9 @@
+[package]
+name = "qs-builder-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "qs_builder_core"
+path = "src/lib.rs"

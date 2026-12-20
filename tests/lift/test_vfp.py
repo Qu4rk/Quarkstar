@@ -43,7 +43,7 @@ def f64_from_bits(bits: int) -> float:
 
 
 def vfp_bytes(singles=None, doubles=None) -> bytes:
-    v = bytearray(128)
+    v = bytearray(256)
     for n, val in (singles or {}).items():
         struct.pack_into("<f", v, 4 * n, val)
     for n, val in (doubles or {}).items():
@@ -69,7 +69,7 @@ def interp_state(prog, vfp=None, regs=None):
 def compiled_state(prog, vfp=None, regs=None):
     data = thumb.encode(prog)
     instrs = thumb.decode(data)
-    csrc = emit_c.emit_c_program(instrs, regs or {}, (0, 0, 0, 0), {}, ARENA, vfp or bytes(128))
+    csrc = emit_c.emit_c_program(instrs, regs or {}, (0, 0, 0, 0), {}, ARENA, vfp or bytes(256))
     with tempfile.TemporaryDirectory() as td:
         cpath = Path(td) / "lifted.c"
         epath = Path(td) / "lifted"

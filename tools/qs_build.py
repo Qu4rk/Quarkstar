@@ -29,6 +29,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--vectors", help="synthetic test vectors JSON")
     parser.add_argument("--shard-size", type=int, default=lift.DEFAULT_SHARD_SIZE)
     parser.add_argument("--cc", help="host C compiler")
+    parser.add_argument(
+        "--analyze-only",
+        action="store_true",
+        help="verify and analyze only; stop before lift/compile/link",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -41,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
             vectors_path=Path(args.vectors) if args.vectors else None,
             shard_size=args.shard_size,
             compiler=args.cc,
+            analyze_only=args.analyze_only,
         )
         result = job.run()
     except (BuildError, OSError, ValueError) as exc:
@@ -61,6 +67,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         print(json.dumps({"ok": True, **result}, sort_keys=True))
+    elif result.get("analyze_only"):
+        print(f"analyzed: {result['functions']} function(s)")
+        print(f"manifest: {result['manifest']}")
+        print(f"events: {result['events']}")
     else:
         print(f"ready: {result['exe']}")
         print(f"events: {result['events']}")
