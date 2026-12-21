@@ -242,9 +242,10 @@ tests OK**, `scripts/run_ci.py` exit 0 (Rust fmt/clippy/9 tests, clean-room
 Phase 6). Remaining Phase 5 validation/integration work:
 lifted real-binary C executable to first frame through `qs_host_run`,
 per-symbol rows for remaining reached imports, full NSRunLoop source
-integration, growable catch type-info matching, GitHub Actions on the uncommitted
-Phase 5 + Phase 6 tree, and native x86-64 Windows 11 hardware validation (Phase 9
-gate). See `AGENTS.md` §11, §13 NA-12/NA-13 and §14.
+integration, growable catch type-info matching, and native x86-64 Windows 11
+hardware validation (Phase 9 gate). The Phase 5 + Phase 6 tree is now
+committed/pushed through `62651fd` and GitHub Actions run `50771759885` is green
+(after six Linux-portability fixes). See `AGENTS.md` §11, §13 NA-12/NA-13 and §14.
 
 ## Phase 6 slices 1–5 update (2026-12-21)
 

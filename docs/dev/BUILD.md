@@ -205,13 +205,14 @@ Host (macOS) work is complete and verified (`scripts/run_ci.py` exit 0, CTest
 violations). Every remaining exit gate needs native Windows hardware, real game
 data, or M6–M8. Move primary development to the **Windows 10/11 x64 laptop**.
 
-**Exact git state:** branch `main`, local HEAD `da60953` (`origin/main` matches),
-remote `https://github.com/Qu4rk/Quarkstar.git` (account **Qu4rk**). The green
-Actions run `50629990850` was on the earlier Phase 4 tree `cdf5c49`. The working
-tree has 25 modified + 66 untracked files (Phase 5 slices 1–15 + Windows VFS fix
-+ Phase 6 slices 1–5) and is **uncommitted**; with the user's approval, commit
-and push it first so GitHub Actions validates the Phase 5 + Phase 6 tree. Do not
-add a LICENSE file; do not commit game IP/game-derived artifacts.
+**Exact git state:** branch `main`, local HEAD **`62651fd`** (`origin/main`
+matches), remote `https://github.com/Qu4rk/Quarkstar.git` (account **Qu4rk**).
+The Phase 5 slices 1–15 + Windows VFS fix + Phase 6 slices 1–5 tree was
+committed as `fbd0cd8` plus six Linux-portability follow-ups through `62651fd`,
+**pushed, and GitHub Actions run `50771759885` is green**; the working tree is
+clean. (The earlier green run `50629990850` was the Phase 4 tree `cdf5c49`;
+the Windows Arm64 VM CTest 10/10 was the pre-Phase-6 tree under x64 emulation.)
+Do not add a LICENSE file; do not commit game IP/game-derived artifacts.
 
 **Prerequisites:** Git, Python 3, stable Rust (`cargo`/`rustc`), CMake + Ninja,
 MSVC (clang-cl also supported). The player-side bundled toolchain is the pinned
