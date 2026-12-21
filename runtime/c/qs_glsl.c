@@ -853,7 +853,7 @@ static GExpr *parse_unary(Parser *p) {
         char op[8];
         GExpr *e;
         GExpr *a;
-        snprintf(op, sizeof op, "%s", peek(p)->text);
+        snprintf(op, sizeof op, "%.7s", peek(p)->text);
         p->pos++;
         if (p->depth >= G_MAX_DEPTH) {
             p_error(p, "expression nesting limit", NULL, peek(p)->line);
@@ -897,7 +897,7 @@ static GExpr *parse_mul(Parser *p) {
     while (e != NULL && (tok_is(p, "*") || tok_is(p, "/") || tok_is(p, "%"))) {
         char op[8];
         GExpr *b;
-        snprintf(op, sizeof op, "%s", peek(p)->text);
+        snprintf(op, sizeof op, "%.7s", peek(p)->text);
         p->pos++;
         b = parse_unary(p);
         if (b == NULL) {
@@ -913,7 +913,7 @@ static GExpr *parse_add(Parser *p) {
     while (e != NULL && (tok_is(p, "+") || tok_is(p, "-"))) {
         char op[8];
         GExpr *b;
-        snprintf(op, sizeof op, "%s", peek(p)->text);
+        snprintf(op, sizeof op, "%.7s", peek(p)->text);
         p->pos++;
         b = parse_mul(p);
         if (b == NULL) {
@@ -930,7 +930,7 @@ static GExpr *parse_rel(Parser *p) {
                          tok_is(p, "<=") || tok_is(p, ">="))) {
         char op[8];
         GExpr *b;
-        snprintf(op, sizeof op, "%s", peek(p)->text);
+        snprintf(op, sizeof op, "%.7s", peek(p)->text);
         p->pos++;
         b = parse_add(p);
         if (b == NULL) {
@@ -946,7 +946,7 @@ static GExpr *parse_eq(Parser *p) {
     while (e != NULL && (tok_is(p, "==") || tok_is(p, "!="))) {
         char op[8];
         GExpr *b;
-        snprintf(op, sizeof op, "%s", peek(p)->text);
+        snprintf(op, sizeof op, "%.7s", peek(p)->text);
         p->pos++;
         b = parse_rel(p);
         if (b == NULL) {
@@ -1023,7 +1023,7 @@ static GExpr *parse_expression(Parser *p) {
         char op[8];
         GExpr *rhs;
         GExpr *e;
-        snprintf(op, sizeof op, "%s", peek(p)->text);
+        snprintf(op, sizeof op, "%.7s", peek(p)->text);
         p->pos++;
         rhs = parse_expression(p);
         if (rhs == NULL) {
@@ -1162,7 +1162,7 @@ static GStmt *parse_statement(Parser *p) {
                         p->depth--;
                         return NULL;
                     }
-                    snprintf(d->name, sizeof d->name, "%s", nt->text);
+                    snprintf(d->name, sizeof d->name, "%.31s", nt->text);
                     p->pos++;
                     d->vtype = p->last_type;
                     if (accept(p, "=")) {
@@ -1259,7 +1259,7 @@ static GStmt *parse_statement(Parser *p) {
                 p_error(p, "expected variable name", NULL, nt->line);
                 return NULL;
             }
-            snprintf(d->name, sizeof d->name, "%s", nt->text);
+            snprintf(d->name, sizeof d->name, "%.31s", nt->text);
             p->pos++;
             d->vtype = vtype;
             if (accept(p, "=")) {
@@ -1366,7 +1366,7 @@ static int parse_function_params(Parser *p, GFunc *fn) {
             return 0;
         }
         fn->param_type[fn->nparams] = t;
-        snprintf(fn->param_name[fn->nparams], sizeof fn->param_name[0], "%s",
+        snprintf(fn->param_name[fn->nparams], sizeof fn->param_name[0], "%.31s",
                  nt->text);
         fn->nparams++;
         p->pos++;
@@ -1433,7 +1433,7 @@ static int parse_global_decl(Parser *p, int kind, int type) {
                 return 0;
             }
             memset(g, 0, sizeof *g);
-            snprintf(g->name, sizeof g->name, "%s", nt->text);
+            snprintf(g->name, sizeof g->name, "%.31s", nt->text);
             g->kind = kind;
             g->type = type;
             g->slot = slot;
@@ -1529,7 +1529,7 @@ static int parse_shader(Parser *p, const char *src, uint32_t len,
             }
             fn = &p->sh->funcs[p->sh->nfuncs];
             memset(fn, 0, sizeof *fn);
-            snprintf(fn->name, sizeof fn->name, "%s", name_tok->text);
+            snprintf(fn->name, sizeof fn->name, "%.31s", name_tok->text);
             fn->ret_type = type;
             if (!parse_function_params(p, fn)) {
                 return 0;
