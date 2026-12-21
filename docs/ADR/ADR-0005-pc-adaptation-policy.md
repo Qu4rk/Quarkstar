@@ -63,3 +63,49 @@ only written after static evidence or a runtime trace confirms its VA.
 The acceptance checks are defined in §5.10 (input/adaptation/save) and the §9
 adaptation matrix (replay across on-foot/vehicle/menu, aspect ratios, focus loss,
 offline startup, save/reload 10/10). These run in Phase 6+.
+
+## Phase 6 slice 2 update (2026-12-21)
+
+- `runtime/c/qs_adapt.[ch]` implements the A1–A12 enable matrix (default on),
+  key=value config load/save with unknown-key and line validation, policy queries
+  (store/IAP, Game Center, ads/A3, offline network, controls/HUD hiding, resizable,
+  local saves, device profile string), and 12 named acceptance checks; synthetic
+  coverage is in `qs_phase6_tests`.
+- `runtime/c/qs_input.[ch]` implements keyboard/mouse/gamepad bindings with
+  deadzone, sensitivity/Y-invert, cursor capture, focus loss/gain and
+  pointer→logical-size mapping. `runtime/c/qs_save.[ch]` implements per-slot save
+  containers with temp+fsync+rename atomic writes, rotating backups, corrupt-primary
+  recovery, export/import/delete/reset/list. Both are synthetic-tested; the SDL
+  backend, touch-HUD hiding and fingerprint-gated hook activation remain open.
+
+## Phase 6 slice 3 update (2026-12-21)
+
+- `runtime/c/qs_host_sdl.[ch]` now maps SDL2 keyboard/mouse/window/gamepad events
+  into `qs_input`, releases cursor capture on Esc, auto-pauses on focus loss when
+  A6 `qs_adapt_auto_pause` is enabled, and applies `qs_adapt_adaptive_hud`; the
+  policy layer is already wired into `qs_host` and checked by 12 acceptance
+  checks in `qs_phase6_tests`.
+
+## Phase 6 slice 5 update (2026-12-21)
+
+- Per-A1–A12 acceptance-check matrix added in `qs_phase6_tests`: defaults pass
+  all 12 checks; disabling each ID fails its own check (A5 off also fails A12
+  because A12 requires the adaptive HUD; A7 is tied to native text entry and
+  A9 to the synthetic device profile field). A5/A12 HUD state, cross-restart
+  save read/backup restore, and a 10-minute simulated audio soak
+  (28,800,000 frames, 18,000 due video frames) are covered by the same suite
+  (688 checks total). Phase 6 host implementation complete (~98% rubric);
+  real save-format/hook VA activation and M6–M9 remain open.
+
+## Phase 6 slice 4 update (2026-12-21)
+
+- `runtime/c/qs_adapt.[ch]` now tracks A5/A12 HUD state (`in_gameplay`,
+  `touch_hud_hidden`, `key_hints_enabled`, `hud_updates`) with a `key_hints`
+  config key and includes HUD state in the A5/A12 acceptance checks.
+- `runtime/c/qs_hooks.[ch]` adds a fingerprint-gated, explicit-evidence hook
+  registry: only the supported executable fingerprint and a verified,
+  non-empty evidence tag can register a hook; no game VAs are preloaded and
+  unknown fingerprints resolve nothing. Real hook VA activation still requires a
+  verified trace/evidence record. `qs_save` now bridges export/import to the
+  runtime VFS. Input/adaptation rubric ~96%, saves ~96% (game save-format
+  integration pending).

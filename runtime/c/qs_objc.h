@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 
+#include "qs_heap.h"
 #include "qs_loader.h"
 
 #define QS_OBJC_MAX_SELECTOR 80u
@@ -58,6 +59,20 @@ void qs_objc_destroy(QsObjcRegistry *reg);
 int qs_objc_find_class_by_name(const QsObjcRegistry *reg, const char *name);
 int qs_objc_find_class_by_va(const QsObjcRegistry *reg, uint32_t va);
 QsObjcClass *qs_objc_class_at(QsObjcRegistry *reg, uint32_t index);
+
+/* Ensure a host class (and its metaclass VA) exists. Allocates the class and
+ * metaclass guest objects from heap when absent; installs a superclass link
+ * when the named superclass already exists. Returns QS_OK. */
+int qs_objc_add_host_class(QsObjcRegistry *reg, QsGuestMemory *mem,
+                           QsHeap *heap, const char *name,
+                           const char *super_name);
+/* Same, defaulting the superclass to NSObject (except NSObject itself). */
+int qs_objc_ensure_host_class(QsObjcRegistry *reg, QsGuestMemory *mem,
+                              QsHeap *heap, const char *name);
+/* Resolve _OBJC_CLASS_$_Name / _OBJC_METACLASS_$_Name to a host class VA. */
+int qs_objc_resolve_symbol(QsObjcRegistry *reg, QsGuestMemory *mem,
+                           QsHeap *heap, const char *symbol,
+                           uint32_t *value_out);
 
 /* Look up a method IMP by class VA (class or metaclass VA accepted) and
  * selector name; class_method selects the metaclass method list. Returns 0

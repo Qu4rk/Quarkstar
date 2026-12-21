@@ -1,0 +1,786 @@
+/* Synthetic tests for the C runtime Foundation / CoreFoundation / UIKit shims.
+ * No game data. */
+#include "qs_foundation.h"
+#include "qs_objc_bridge.h"
+#include "qs_vfs.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures = 0;
+static int checks = 0;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        checks++;                                                            \
+        if (!(cond)) {                                                       \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);  \
+            failures++;                                                      \
+        }                                                                    \
+    } while (0)
+
+static void w32(QsGuestMemory *mem, uint32_t addr, uint32_t v) {
+    CHECK(qs_mem_write32(mem, addr, v) == QS_OK);
+}
+
+static void wstr(QsGuestMemory *mem, uint32_t addr, const char *s) {
+    CHECK(qs_mem_write(mem, addr, s, (uint32_t)strlen(s) + 1u) == QS_OK);
+}
+
+static uint32_t f32b(float v) {
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    return bits;
+}
+
+static float bf32(uint32_t bits) {
+    float v;
+    memcpy(&v, &bits, sizeof v);
+    return v;
+}
+
+static uint32_t add_sel(QsGuestMemory *mem, int idx, const char *text) {
+    uint32_t addr = 0x21000u + (uint32_t)idx * 0x40u;
+    wstr(mem, addr, text);
+    return addr;
+}
+
+static uint32_t cls_va(QsObjcRegistry *reg, const char *name) {
+    int idx = qs_objc_find_class_by_name(reg, name);
+    CHECK(idx >= 0);
+    if (idx < 0) {
+        return 0u;
+    }
+    return qs_objc_class_at(reg, (uint32_t)idx)->class_va;
+}
+
+static int send0(QsObjcBridge *br, QsCpu *cpu, uint32_t recv, uint32_t sel,
+                 int kind) {
+    qs_cpu_reset(cpu);
+    cpu->r[0] = recv;
+    cpu->r[1] = sel;
+    cpu->r[13] = 0x24000u;
+    return qs_objc_bridge_msg_send(br, cpu, kind);
+}
+
+static int send1(QsObjcBridge *br, QsCpu *cpu, uint32_t recv, uint32_t sel,
+                 uint32_t a0) {
+    qs_cpu_reset(cpu);
+    cpu->r[0] = recv;
+    cpu->r[1] = sel;
+    cpu->r[2] = a0;
+    cpu->r[13] = 0x24000u;
+    return qs_objc_bridge_msg_send(br, cpu, QS_OBJC_MSG_SEND);
+}
+
+static int send2(QsObjcBridge *br, QsCpu *cpu, uint32_t recv, uint32_t sel,
+                 uint32_t a0, uint32_t a1) {
+    qs_cpu_reset(cpu);
+    cpu->r[0] = recv;
+    cpu->r[1] = sel;
+    cpu->r[2] = a0;
+    cpu->r[3] = a1;
+    cpu->r[13] = 0x24000u;
+    return qs_objc_bridge_msg_send(br, cpu, QS_OBJC_MSG_SEND);
+}
+
+static int send_stret0(QsObjcBridge *br, QsCpu *cpu, uint32_t dest,
+                       uint32_t recv, uint32_t sel) {
+    qs_cpu_reset(cpu);
+    cpu->r[0] = dest;
+    cpu->r[1] = recv;
+    cpu->r[2] = sel;
+    cpu->r[13] = 0x24000u;
+    return qs_objc_bridge_msg_send(br, cpu, QS_OBJC_MSG_SEND_STRET);
+}
+
+static int read_str(QsFoundation *f, uint32_t obj, char *buf, uint32_t cap) {
+    return qs_foundation_read_string(f, obj, buf, cap);
+}
+
+static void setup(QsGuestMemory *mem, QsHeap *heap, QsObjcRegistry *reg,
+                  QsObjcBridge *ob, QsImportBridge *ib, QsVfs *vfs,
+                  QsFoundation *f, QsLoadedImage *img) {
+    memset(img, 0, sizeof *img);
+    CHECK(qs_mem_init(mem) == QS_OK);
+    CHECK(qs_mem_map(mem, 0x20000u, 0x10000u, NULL, 0u,
+                     QS_PROT_READ | QS_PROT_WRITE, "foundation") == QS_OK);
+    CHECK(qs_heap_init(heap, mem, 0x60000000u, 0x100000u) == QS_OK);
+    memset(reg, 0, sizeof *reg);
+    qs_objc_bridge_init(ob, reg, mem, heap);
+    CHECK(qs_import_init(ib) == QS_OK);
+    CHECK(qs_vfs_init(vfs, ".", NULL) == QS_OK);
+
+    /* Synthetic __cfstring section at 0x25000: flags@+4, cstr@+8, len@+12. */
+    w32(mem, 0x25000u, 0u);
+    w32(mem, 0x25004u, 0u);
+    w32(mem, 0x25008u, 0x25040u);
+    w32(mem, 0x2500Cu, 5u);
+    wstr(mem, 0x25040u, "Hello");
+    /* Second constant for CFStringCompare. */
+    w32(mem, 0x25020u, 0u);
+    w32(mem, 0x25024u, 0u);
+    w32(mem, 0x25028u, 0x25048u);
+    w32(mem, 0x2502Cu, 5u);
+    wstr(mem, 0x25048u, "World");
+    img->section_count = 1u;
+    strcpy(img->sections[0].sectname, "__cfstring");
+    img->sections[0].addr = 0x25000u;
+    img->sections[0].size = 0x100u;
+    img->segment_count = 1u;
+    strcpy(img->segments[0].name, "__TEXT");
+    img->segments[0].vmaddr = 0x4000u;
+
+    /* Synthetic guest class GameDelegate with
+     * application:didFinishLaunchingWithOptions: -> 0x30001. */
+    wstr(mem, 0x26100u, "GameDelegate");
+    wstr(mem, 0x26120u, "application:didFinishLaunchingWithOptions:");
+    w32(mem, 0x26000u, 0x26040u); /* isa */
+    w32(mem, 0x26004u, 0u);       /* super */
+    w32(mem, 0x26010u, 0x26020u); /* ro */
+    w32(mem, 0x26040u, 0u);
+    w32(mem, 0x26044u, 0u);
+    w32(mem, 0x26050u, 0x26060u); /* meta ro */
+    w32(mem, 0x26028u, 0x40u);    /* instance size */
+    w32(mem, 0x26030u, 0x26100u); /* name */
+    w32(mem, 0x26034u, 0x26080u); /* inst methods */
+    w32(mem, 0x26068u, 0x40u);
+    w32(mem, 0x26070u, 0x26100u);
+    w32(mem, 0x26074u, 0u);
+    w32(mem, 0x26080u, 12u);
+    w32(mem, 0x26084u, 1u);
+    w32(mem, 0x26088u, 0x26120u);
+    w32(mem, 0x26090u, 0x30001u);
+    w32(mem, 0x26200u, 0x26000u);
+    /* Synthetic TouchView class with touchesBegan:withEvent: -> 0x40001 and
+     * timerFired: -> 0x40003. */
+    wstr(mem, 0x26400u, "TouchView");
+    wstr(mem, 0x26420u, "touchesBegan:withEvent:");
+    wstr(mem, 0x26460u, "timerFired:");
+    w32(mem, 0x26300u, 0x26340u); /* isa */
+    w32(mem, 0x26304u, 0u);       /* super */
+    w32(mem, 0x26310u, 0x26320u); /* ro */
+    w32(mem, 0x26328u, 0x40u);    /* instance size */
+    w32(mem, 0x26330u, 0x26400u); /* name */
+    w32(mem, 0x26334u, 0x26380u); /* inst methods */
+    w32(mem, 0x26340u, 0u);
+    w32(mem, 0x26344u, 0u);
+    w32(mem, 0x26350u, 0x26360u); /* meta ro */
+    w32(mem, 0x26368u, 0x40u);
+    w32(mem, 0x26370u, 0x26400u);
+    w32(mem, 0x26374u, 0u);
+    w32(mem, 0x26380u, 12u);
+    w32(mem, 0x26384u, 2u);
+    w32(mem, 0x26388u, 0x26420u);
+    w32(mem, 0x26390u, 0x40001u);
+    w32(mem, 0x26394u, 0x26460u);
+    w32(mem, 0x2639Cu, 0x40003u);
+    w32(mem, 0x26204u, 0x26300u);
+    img->section_count = 2u;
+    strcpy(img->sections[1].sectname, "__objc_classlist");
+    img->sections[1].addr = 0x26200u;
+    img->sections[1].size = 8u;
+    {
+        QsGuestMemory *m = mem;
+        /* Minimal inline memory-backed image for qs_objc_parse. */
+        QsLoadedImage parse_img;
+        memset(&parse_img, 0, sizeof parse_img);
+        parse_img.section_count = 1u;
+        strcpy(parse_img.sections[0].sectname, "__objc_classlist");
+        parse_img.sections[0].addr = 0x26200u;
+        parse_img.sections[0].size = 8u;
+        /* qs_objc_parse reads memory through img->memory only for sections;
+         * the registry and loader functions take mem explicitly. */
+        CHECK(qs_objc_parse(reg, m, &parse_img) == QS_OK);
+    }
+    CHECK(qs_foundation_init(f, ob, reg, mem, heap, vfs, img) == QS_OK);
+    CHECK(qs_foundation_register_imports(ib, f) == QS_OK);
+}
+
+int main(void) {
+    QsGuestMemory mem;
+    QsHeap heap;
+    QsObjcRegistry reg;
+    QsObjcBridge ob;
+    QsImportBridge ib;
+    QsVfs vfs;
+    QsFoundation f;
+    QsLoadedImage img;
+    QsCpu cpu;
+    uint32_t sels[48];
+    uint32_t home, home2, arr, dict, data, url, uuid, uuid2, ustr1, ustr2;
+    uint32_t nsstring_va, mutable_array_va, ui_view_va, ui_app_va, uid_va;
+    uint32_t ui_dev_va;
+    char buf[256];
+    int st;
+
+    setup(&mem, &heap, &reg, &ob, &ib, &vfs, &f, &img);
+    memset(sels, 0, sizeof sels);
+    {
+        const char *names[] = {
+            "length", "UTF8String", "isEqualToString:", "hasPrefix:",
+            "uppercaseString", "componentsSeparatedByString:",
+            "stringByAppendingPathComponent:", "stringWithFormat:",
+            "intValue", "count", "objectAtIndex:", "addObject:",
+            "componentsJoinedByString:", "setObject:forKey:",
+            "objectForKey:", "removeAllObjects", "dataWithBytes:length:",
+            "getBytes:length:", "fileURLWithPath:", "path", "alloc", "init",
+            "bounds", "setHidden:", "layer", "sharedApplication",
+            "setDelegate:", "currentDevice", "name", "orientation", "initWithArray:",
+            "containsKey:"
+        };
+        size_t i;
+        for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+            sels[i] = add_sel(&mem, (int)i, names[i]);
+        }
+    }
+    nsstring_va = cls_va(&reg, "NSString");
+    mutable_array_va = cls_va(&reg, "NSMutableArray");
+    ui_view_va = cls_va(&reg, "UIView");
+    ui_app_va = cls_va(&reg, "UIApplication");
+    ui_dev_va = cls_va(&reg, "UIDevice");
+
+    /* Import shims: NSHomeDirectory, NSSearchPath, array getters. */
+    qs_cpu_reset(&cpu);
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_NSHomeDirectory", 0) == QS_OK);
+    home = cpu.r[0];
+    CHECK(read_str(&f, home, buf, sizeof buf) == QS_OK);
+    CHECK(strcmp(buf, "/var/mobile") == 0);
+    cpu.r[0] = 0u;
+    cpu.r[1] = 11u; /* length */
+    CHECK(send0(&ob, &cpu, home, sels[0], QS_OBJC_MSG_SEND) == QS_OK);
+    CHECK(cpu.r[0] == 11u);
+    CHECK(send0(&ob, &cpu, home, sels[1], QS_OBJC_MSG_SEND) == QS_OK);
+    CHECK(cpu.r[0] != 0u);
+    {
+        char tmp[32];
+        CHECK(qs_mem_read(&mem, cpu.r[0], tmp, 12u) == QS_OK);
+        CHECK(strcmp(tmp, "/var/mobile") == 0);
+    }
+    qs_cpu_reset(&cpu);
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_NSHomeDirectory", 0) == QS_OK);
+    home2 = cpu.r[0];
+    CHECK(home2 != home);
+    CHECK(send1(&ob, &cpu, home, sels[2], home2) == QS_OK);
+    CHECK(cpu.r[0] == 1u);
+    /* hasPrefix: takes a string object. */
+    {
+        uint32_t prefix = qs_foundation_make_nsstring(&f, "/var");
+        CHECK(send1(&ob, &cpu, home, sels[3], prefix) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+    }
+    CHECK(send0(&ob, &cpu, home, sels[4], QS_OBJC_MSG_SEND) == QS_OK);
+    CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+    CHECK(strcmp(buf, "/VAR/MOBILE") == 0);
+    {
+        uint32_t sep = qs_foundation_make_nsstring(&f, "/");
+        CHECK(send1(&ob, &cpu, home, sels[5], sep) == QS_OK);
+    }
+    arr = cpu.r[0];
+    CHECK(send0(&ob, &cpu, arr, sels[9], QS_OBJC_MSG_SEND) == QS_OK);
+    CHECK(cpu.r[0] == 3u);
+    CHECK(send1(&ob, &cpu, arr, sels[10], 1u) == QS_OK);
+    CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+    CHECK(strcmp(buf, "var") == 0);
+    {
+        uint32_t comp = qs_foundation_make_nsstring(&f, "Documents");
+        CHECK(send1(&ob, &cpu, home, sels[6], comp) == QS_OK);
+        CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+        CHECK(strcmp(buf, "/var/mobile/Documents") == 0);
+    }
+    /* Class factory NSString stringWithFormat:. */
+    {
+        uint32_t fmt = qs_foundation_make_nsstring(&f, "abc");
+        CHECK(send1(&ob, &cpu, nsstring_va, sels[7], fmt) == QS_OK);
+        CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+        CHECK(strcmp(buf, "abc") == 0);
+    }
+    /* NSMutableArray via alloc/init/addObject. */
+    CHECK(send0(&ob, &cpu, mutable_array_va, sels[20], QS_OBJC_MSG_SEND) ==
+          QS_OK);
+    arr = cpu.r[0];
+    CHECK(arr != 0u);
+    CHECK(send0(&ob, &cpu, arr, sels[21], QS_OBJC_MSG_SEND) == QS_OK);
+    {
+        uint32_t item = qs_foundation_make_nsstring(&f, "item");
+        CHECK(send1(&ob, &cpu, arr, sels[11], item) == QS_OK);
+        CHECK(send0(&ob, &cpu, arr, sels[9], QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+        CHECK(send1(&ob, &cpu, arr, sels[10], 0u) == QS_OK);
+        CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+        CHECK(strcmp(buf, "item") == 0);
+    }
+    /* NSMutableDictionary. */
+    {
+        uint32_t cls = cls_va(&reg, "NSMutableDictionary");
+        uint32_t key = qs_foundation_make_nsstring(&f, "key");
+        uint32_t val = qs_foundation_make_nsstring(&f, "value");
+        CHECK(send0(&ob, &cpu, cls, sels[20], QS_OBJC_MSG_SEND) == QS_OK);
+        dict = cpu.r[0];
+        CHECK(send0(&ob, &cpu, dict, sels[21], QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(send2(&ob, &cpu, dict, sels[13], val, key) == QS_OK);
+        CHECK(send1(&ob, &cpu, dict, sels[9], 0u) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+        CHECK(send1(&ob, &cpu, dict, sels[14], key) == QS_OK);
+        CHECK(cpu.r[0] == val);
+        CHECK(send1(&ob, &cpu, dict, sels[31], key) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+    }
+    /* NSData class factory + getBytes. */
+    wstr(&mem, 0x23000u, "hello");
+    CHECK(send2(&ob, &cpu, cls_va(&reg, "NSData"), sels[16], 0x23000u, 5u) ==
+          QS_OK);
+    data = cpu.r[0];
+    CHECK(data != 0u);
+    CHECK(send0(&ob, &cpu, data, sels[0], QS_OBJC_MSG_SEND) == QS_OK);
+    CHECK(cpu.r[0] == 5u);
+    CHECK(send2(&ob, &cpu, data, sels[17], 0x23100u, 5u) == QS_OK);
+    memset(buf, 0, sizeof buf);
+    CHECK(qs_mem_read(&mem, 0x23100u, buf, 5u) == QS_OK);
+    CHECK(strcmp(buf, "hello") == 0);
+    /* NSURL class factory. */
+    {
+        uint32_t path = qs_foundation_make_nsstring(&f, "/tmp/file.txt");
+        CHECK(send1(&ob, &cpu, cls_va(&reg, "NSURL"), sels[18], path) == QS_OK);
+        url = cpu.r[0];
+        CHECK(url != 0u);
+        CHECK(send0(&ob, &cpu, url, sels[19], QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+        CHECK(strcmp(buf, "/tmp/file.txt") == 0);
+    }
+
+    /* NSSearchPathForDirectoriesInDomains. */
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 1u;
+    CHECK(qs_import_call(&ib, &mem, &cpu,
+                         "_NSSearchPathForDirectoriesInDomains", 0) == QS_OK);
+    arr = cpu.r[0];
+    cpu.r[0] = arr;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CFArrayGetCount", 0) == QS_OK);
+    CHECK(cpu.r[0] == 1u);
+    cpu.r[0] = arr;
+    cpu.r[1] = 0u;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CFArrayGetValueAtIndex", 0) ==
+          QS_OK);
+    CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+    CHECK(strcmp(buf, "/var/mobile/Documents") == 0);
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 2u;
+    CHECK(qs_import_call(&ib, &mem, &cpu,
+                         "_NSSearchPathForDirectoriesInDomains", 0) == QS_OK);
+    arr = cpu.r[0];
+    cpu.r[0] = arr;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CFArrayGetCount", 0) == QS_OK);
+    CHECK(cpu.r[0] == 2u);
+
+    /* CFUUID deterministic pair. */
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 0u;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CFUUIDCreate", 0) == QS_OK);
+    uuid = cpu.r[0];
+    CHECK(uuid != 0u);
+    cpu.r[0] = 0u;
+    cpu.r[1] = uuid;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CFUUIDCreateString", 0) == QS_OK);
+    ustr1 = cpu.r[0];
+    CHECK(read_str(&f, ustr1, buf, sizeof buf) == QS_OK);
+    CHECK(strlen(buf) == 36u);
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 0u;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CFUUIDCreate", 0) == QS_OK);
+    uuid2 = cpu.r[0];
+    cpu.r[0] = 0u;
+    cpu.r[1] = uuid2;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CFUUIDCreateString", 0) == QS_OK);
+    ustr2 = cpu.r[0];
+    CHECK(send1(&ob, &cpu, ustr1, sels[2], ustr2) == QS_OK);
+    CHECK(cpu.r[0] == 0u);
+
+    /* CFString constants via __cfstring section. */
+    CHECK(send0(&ob, &cpu, 0x25000u, sels[0], QS_OBJC_MSG_SEND) == QS_OK);
+    CHECK(cpu.r[0] == 5u);
+    CHECK(send0(&ob, &cpu, 0x25000u, sels[1], QS_OBJC_MSG_SEND) == QS_OK);
+    CHECK(qs_mem_read(&mem, cpu.r[0], buf, 6u) == QS_OK);
+    CHECK(strcmp(buf, "Hello") == 0);
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 0x25000u;
+    cpu.r[1] = 0x23200u;
+    cpu.r[2] = 32u;
+    cpu.r[3] = 4u;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CFStringGetCString", 0) == QS_OK);
+    CHECK(cpu.r[0] == 1u);
+    memset(buf, 0, sizeof buf);
+    CHECK(qs_mem_read(&mem, 0x23200u, buf, 6u) == QS_OK);
+    CHECK(strcmp(buf, "Hello") == 0);
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 0x25000u;
+    cpu.r[1] = 0x25020u;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CFStringCompare", 0) == QS_OK);
+    CHECK((int32_t)cpu.r[0] < 0);
+
+    /* NSStringFromClass / NSClassFromString. */
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = nsstring_va;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_NSStringFromClass", 0) == QS_OK);
+    CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+    CHECK(strcmp(buf, "NSString") == 0);
+    {
+        uint32_t n = qs_foundation_make_nsstring(&f, "NSString");
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = n;
+        CHECK(qs_import_call(&ib, &mem, &cpu, "_NSClassFromString", 0) ==
+              QS_OK);
+        CHECK(cpu.r[0] == nsstring_va);
+        n = qs_foundation_make_nsstring(&f, "NoSuchClassXYZ");
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = n;
+        CHECK(qs_import_call(&ib, &mem, &cpu, "_NSClassFromString", 0) ==
+              QS_OK);
+        CHECK(cpu.r[0] == 0u);
+    }
+
+    /* UIApplicationMain redirects to GameDelegate callback. */
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 2u;
+    cpu.r[1] = 0u;
+    cpu.r[2] = 0u;
+    cpu.r[3] = qs_foundation_make_nsstring(&f, "GameDelegate");
+    cpu.r[14] = 0x12345u;
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_UIApplicationMain", 0) ==
+          QS_REDIRECT);
+    CHECK(cpu.r[15] == 0x30000u);
+    CHECK(cpu.r[14] == 0x12344u);
+    CHECK(cpu.r[0] != 0u);
+    CHECK(cpu.r[1] != 0u);
+    {
+        char selname[64];
+        CHECK(qs_mem_read32(&mem, cpu.r[0], &home) == QS_OK);
+        CHECK(home == 0x26000u);
+        CHECK(qs_mem_read(&mem, cpu.r[1], selname, 44u) == QS_OK);
+        selname[43] = '\0';
+        CHECK(strcmp(selname, "application:didFinishLaunchingWithOptions:") ==
+              0);
+    }
+
+    /* UIKit / geometry imports. */
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 0x27000u;
+    cpu.r[1] = f32b(10.0f);
+    cpu.r[2] = f32b(20.0f);
+    cpu.r[3] = f32b(100.0f);
+    cpu.r[13] = 0x24000u;
+    w32(&mem, 0x24000u, f32b(50.0f));
+    w32(&mem, 0x24004u, f32b(5.0f));
+    w32(&mem, 0x24008u, f32b(-3.0f));
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CGRectOffset", 0) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x27000u, &home) == QS_OK);
+    CHECK(bf32(home) == 15.0f);
+    CHECK(qs_mem_read32(&mem, 0x27004u, &home) == QS_OK);
+    CHECK(bf32(home) == 17.0f);
+    CHECK(qs_mem_read32(&mem, 0x27008u, &home) == QS_OK);
+    CHECK(bf32(home) == 100.0f);
+    CHECK(qs_mem_read32(&mem, 0x2700Cu, &home) == QS_OK);
+    CHECK(bf32(home) == 50.0f);
+
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 0x27010u;
+    cpu.r[1] = f32b(10.0f);
+    cpu.r[2] = f32b(20.0f);
+    cpu.r[3] = f32b(100.0f);
+    cpu.r[13] = 0x24000u;
+    w32(&mem, 0x24000u, f32b(50.0f));
+    w32(&mem, 0x24004u, f32b(5.0f));
+    w32(&mem, 0x24008u, f32b(5.0f));
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CGRectInset", 0) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x27010u, &home) == QS_OK);
+    CHECK(bf32(home) == 15.0f);
+    CHECK(qs_mem_read32(&mem, 0x27018u, &home) == QS_OK);
+    CHECK(bf32(home) == 90.0f);
+    CHECK(qs_mem_read32(&mem, 0x2701Cu, &home) == QS_OK);
+    CHECK(bf32(home) == 40.0f);
+
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = f32b(10.0f);
+    cpu.r[1] = f32b(20.0f);
+    cpu.r[2] = f32b(100.0f);
+    cpu.r[3] = f32b(50.0f);
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CGRectGetWidth", 0) == QS_OK);
+    CHECK(cpu.r[0] == f32b(100.0f));
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = f32b(10.0f);
+    cpu.r[1] = f32b(20.0f);
+    cpu.r[2] = f32b(100.0f);
+    cpu.r[3] = f32b(50.0f);
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CGRectGetHeight", 0) == QS_OK);
+    CHECK(cpu.r[0] == f32b(50.0f));
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = f32b(10.0f);
+    cpu.r[1] = f32b(20.0f);
+    cpu.r[2] = f32b(100.0f);
+    cpu.r[3] = f32b(50.0f);
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CGRectGetMaxX", 0) == QS_OK);
+    CHECK(bf32(cpu.r[0]) == 110.0f);
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = f32b(10.0f);
+    cpu.r[1] = f32b(20.0f);
+    cpu.r[2] = f32b(100.0f);
+    cpu.r[3] = f32b(50.0f);
+    CHECK(qs_import_call(&ib, &mem, &cpu, "_CGRectGetMidY", 0) == QS_OK);
+    CHECK(bf32(cpu.r[0]) == 45.0f);
+
+    /* Host fallback: UIApplication, UIDevice, UIView via bridge. */
+    CHECK(send0(&ob, &cpu, ui_app_va, sels[25], QS_OBJC_MSG_SEND) == QS_OK);
+    ui_app_va = cpu.r[0];
+    CHECK(ui_app_va != 0u);
+    {
+        uint32_t status_sel = add_sel(&mem, 43, "statusBarFrame");
+        CHECK(send_stret0(&ob, &cpu, 0x27020u, ui_app_va, status_sel) ==
+              QS_OK);
+    }
+    CHECK(qs_mem_read32(&mem, 0x27020u, &home) == QS_OK);
+    CHECK(bf32(home) == 0.0f);
+    CHECK(qs_mem_read32(&mem, 0x27028u, &home) == QS_OK);
+    CHECK(bf32(home) == 480.0f);
+    CHECK(qs_mem_read32(&mem, 0x2702Cu, &home) == QS_OK);
+    CHECK(bf32(home) == 20.0f);
+
+    uid_va = cls_va(&reg, "UIDevice");
+    CHECK(send0(&ob, &cpu, uid_va, sels[27], QS_OBJC_MSG_SEND) == QS_OK);
+    {
+        uint32_t dev = cpu.r[0];
+        CHECK(dev != 0u);
+        CHECK(send0(&ob, &cpu, dev, sels[28], QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+        CHECK(strcmp(buf, "iPhone") == 0);
+        CHECK(send0(&ob, &cpu, dev, sels[29], QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+    }
+    CHECK(send0(&ob, &cpu, ui_view_va, sels[20], QS_OBJC_MSG_SEND) == QS_OK);
+    {
+        uint32_t view = cpu.r[0];
+        CHECK(view != 0u);
+        CHECK(send0(&ob, &cpu, view, sels[21], QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(send_stret0(&ob, &cpu, 0x27030u, view, sels[22]) == QS_OK);
+        CHECK(qs_mem_read32(&mem, 0x27038u, &home) == QS_OK);
+        CHECK(bf32(home) == 480.0f);
+        CHECK(send1(&ob, &cpu, view, sels[23], 1u) == QS_OK);
+        CHECK(send0(&ob, &cpu, view, sels[24], QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] != 0u);
+    }
+    /* UIDevice class name check. */
+    CHECK(ui_dev_va == cls_va(&reg, "UIDevice"));
+
+    /* NSUserDefaults key/value via import names present in bridge. */
+    {
+        uint32_t def = 0u, key, val;
+        const char *set_sel = "setObject:forKey:";
+        const char *get_sel = "objectForKey:";
+        key = qs_foundation_make_nsstring(&f, "slot");
+        val = qs_foundation_make_nsstring(&f, "v1");
+        /* Send to NSUserDefaults standardUserDefaults. */
+        CHECK(send0(&ob, &cpu, cls_va(&reg, "NSUserDefaults"),
+                    add_sel(&mem, 40, "standardUserDefaults"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        def = cpu.r[0];
+        CHECK(def != 0u);
+        CHECK(send2(&ob, &cpu, def, add_sel(&mem, 41, set_sel), val, key) ==
+              QS_OK);
+        CHECK(send1(&ob, &cpu, def, add_sel(&mem, 42, get_sel), key) == QS_OK);
+        CHECK(cpu.r[0] == val);
+    }
+
+    /* UIKit responder/view geometry, hit testing, touches and timers. */
+    {
+        uint32_t root, child, hit = 0u, sel_set_hidden, sel_set_frame,
+                 sel_bounds, sel_point_inside, sel_become, sel_is_first,
+                 sel_resign, sel_timer_cls;
+        const char *timer_sel = "timerWithTimeInterval:target:selector:userInfo:repeats:";
+        uint32_t timer;
+        uint32_t fired = 0u;
+        float fx, fy, fw, fh;
+
+        root = qs_foundation_make_view(&f, "UIWindow", 0u, 0.0f, 0.0f,
+                                       480.0f, 320.0f);
+        CHECK(root != 0u);
+        child = qs_foundation_make_view(&f, "TouchView", root, 50.0f, 40.0f,
+                                        100.0f, 80.0f);
+        CHECK(child != 0u);
+        CHECK(qs_foundation_hit_test(&f, root, 60.0f, 50.0f, &hit) == QS_OK);
+        CHECK(hit == child);
+        CHECK(qs_foundation_hit_test(&f, root, 10.0f, 10.0f, &hit) == QS_OK);
+        CHECK(hit == root);
+        sel_set_hidden = add_sel(&mem, 44, "setHidden:");
+        CHECK(send1(&ob, &cpu, child, sel_set_hidden, 1u) == QS_OK);
+        CHECK(qs_foundation_hit_test(&f, root, 60.0f, 50.0f, &hit) == QS_OK &&
+              hit == root);
+        CHECK(send1(&ob, &cpu, child, sel_set_hidden, 0u) == QS_OK);
+        CHECK(qs_foundation_hit_test(&f, root, 60.0f, 50.0f, &hit) == QS_OK &&
+              hit == child);
+
+        /* setFrame:/bounds via msgSend (x:r2, y:r3, w:[sp], h:[sp+4]). */
+        sel_set_frame = add_sel(&mem, 45, "setFrame:");
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = child;
+        cpu.r[1] = sel_set_frame;
+        cpu.r[2] = f32b(5.0f);
+        cpu.r[3] = f32b(6.0f);
+        cpu.r[13] = 0x24000u;
+        w32(&mem, 0x24000u, f32b(70.0f));
+        w32(&mem, 0x24004u, f32b(90.0f));
+        CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
+        sel_bounds = add_sel(&mem, 46, "bounds");
+        CHECK(send_stret0(&ob, &cpu, 0x27040u, child, sel_bounds) == QS_OK);
+        CHECK(qs_mem_read32(&mem, 0x27040u, &home) == QS_OK);
+        CHECK(bf32(home) == 0.0f);
+        CHECK(qs_mem_read32(&mem, 0x27048u, &home) == QS_OK);
+        CHECK(bf32(home) == 70.0f);
+        CHECK(qs_mem_read32(&mem, 0x2704Cu, &home) == QS_OK);
+        CHECK(bf32(home) == 90.0f);
+        sel_point_inside = add_sel(&mem, 47, "pointInside:withEvent:");
+        CHECK(send1(&ob, &cpu, child, sel_point_inside, f32b(10.0f)) == QS_OK);
+        /* r3 was clobbered by send1; use explicit message for x/y. */
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = child;
+        cpu.r[1] = sel_point_inside;
+        cpu.r[2] = f32b(10.0f);
+        cpu.r[3] = f32b(10.0f);
+        cpu.r[13] = 0x24000u;
+        CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+        cpu.r[2] = f32b(200.0f);
+        CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 0u);
+        CHECK(qs_foundation_find_host(&f, child) != NULL);
+        {
+            const QsHostObject *ce = qs_foundation_find_host(&f, child);
+            fx = ce->frame_x;
+            fy = ce->frame_y;
+            fw = ce->frame_w;
+            fh = ce->frame_h;
+            CHECK(fx == 5.0f && fy == 6.0f && fw == 70.0f && fh == 90.0f);
+        }
+
+        /* Touch delivery hits the deepest visible view and redirects to its
+         * guest touchesBegan:withEvent: IMP. */
+        qs_cpu_reset(&cpu);
+        CHECK(qs_foundation_deliver_touch(&f, &cpu, 20.0f, 20.0f, 0u) ==
+              QS_REDIRECT);
+        CHECK(cpu.r[15] == 0x40000u);
+        CHECK(cpu.r[0] == child);
+        CHECK(cpu.r[2] != 0u && cpu.r[3] != 0u);
+        CHECK(f.touches_delivered == 1u);
+        CHECK(f.last_touch_target == child && f.last_touch_phase == 0u);
+        qs_cpu_reset(&cpu);
+        CHECK(qs_foundation_deliver_touch(&f, &cpu, 20.0f, 20.0f, 2u) ==
+              QS_OK);
+        CHECK(f.touches_delivered == 2u && f.last_touch_phase == 2u);
+
+        /* First responder state. */
+        sel_become = add_sel(&mem, 48, "becomeFirstResponder");
+        sel_is_first = add_sel(&mem, 49, "isFirstResponder");
+        sel_resign = add_sel(&mem, 50, "resignFirstResponder");
+        CHECK(send0(&ob, &cpu, child, sel_become, QS_OBJC_MSG_SEND) == QS_OK &&
+              cpu.r[0] == 1u);
+        CHECK(f.first_responder == child);
+        CHECK(send0(&ob, &cpu, child, sel_is_first, QS_OBJC_MSG_SEND) ==
+              QS_OK && cpu.r[0] == 1u);
+        CHECK(send0(&ob, &cpu, child, sel_resign, QS_OBJC_MSG_SEND) ==
+              QS_OK && cpu.r[0] == 1u);
+        CHECK(f.first_responder == 0u);
+
+        /* Timer: NSTimer factory stores target/selector/interval and the
+         * host pump redirects to the guest target at/after the due time. */
+        sel_timer_cls = add_sel(&mem, 51, timer_sel);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = cls_va(&reg, "NSTimer");
+        cpu.r[1] = sel_timer_cls;
+        cpu.r[2] = f32b(0.05f);
+        cpu.r[3] = child;
+        cpu.r[13] = 0x24000u;
+        w32(&mem, 0x24000u, add_sel(&mem, 52, "timerFired:"));
+        w32(&mem, 0x24004u, 0u);
+        CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
+        timer = cpu.r[0];
+        CHECK(timer != 0u);
+        CHECK(qs_foundation_pump_timers(&f, &cpu, 0u, 8u, &fired) == QS_OK);
+        CHECK(fired == 0u);
+        CHECK(qs_foundation_pump_timers(&f, &cpu, 100u, 8u, &fired) ==
+              QS_REDIRECT);
+        CHECK(fired == 1u);
+        CHECK(cpu.r[15] == 0x40002u);
+        CHECK(cpu.r[0] == child);
+        CHECK(f.timer_fires == 1u);
+
+        /* NSRunLoop: current runloop, add/remove/contains timers, run counts,
+         * and runMode:beforeDate: pumping a due timer into a guest redirect. */
+        {
+            uint32_t rl, mode;
+            rl = 0u;
+            CHECK(send0(&ob, &cpu, cls_va(&reg, "NSRunLoop"),
+                        add_sel(&mem, 53, "currentRunLoop"),
+                        QS_OBJC_MSG_SEND) == QS_OK);
+            rl = cpu.r[0];
+            CHECK(rl != 0u);
+            mode = qs_foundation_make_nsstring(&f, "NSDefaultRunLoopMode");
+            CHECK(send2(&ob, &cpu, rl, add_sel(&mem, 54, "addTimer:forMode:"),
+                        timer, mode) == QS_OK);
+            CHECK(f.runloop_timers_added == 1u);
+            CHECK(send1(&ob, &cpu, rl, add_sel(&mem, 55, "containsTimer:"),
+                        timer) == QS_OK && cpu.r[0] == 1u);
+            CHECK(send1(&ob, &cpu, rl, add_sel(&mem, 56, "removeTimer:"),
+                        timer) == QS_OK);
+            CHECK(f.runloop_timers_removed == 1u);
+            CHECK(send1(&ob, &cpu, rl, add_sel(&mem, 55, "containsTimer:"),
+                        timer) == QS_OK && cpu.r[0] == 0u);
+            CHECK(send2(&ob, &cpu, rl, add_sel(&mem, 54, "addTimer:forMode:"),
+                        timer, mode) == QS_OK);
+            CHECK(send0(&ob, &cpu, rl, add_sel(&mem, 57, "run"),
+                        QS_OBJC_MSG_SEND) == QS_OK);
+            CHECK(f.runloop_runs == 1u && f.runloop_stopped == 0);
+            f.now_ms = 200u;
+            CHECK(send2(&ob, &cpu, rl,
+                        add_sel(&mem, 58, "runMode:beforeDate:"), mode,
+                        0u) == QS_REDIRECT);
+            CHECK(f.runloop_runs == 2u);
+            CHECK(cpu.r[15] == 0x40002u && cpu.r[0] == child);
+            CHECK(f.runloop_stopped == 0);
+            qs_cpu_reset(&cpu);
+            cpu.r[0] = rl;
+            CHECK(qs_import_call(&ib, &mem, &cpu, "_CFRunLoopAddSource",
+                                 0u) == QS_OK);
+            CHECK(f.runloop_sources_changed == 1u);
+            CHECK(qs_foundation_pending_runloop_sources(&f) == 1u);
+            CHECK(qs_foundation_remove_runloop_source(&f, 0u) == QS_OK);
+            CHECK(qs_foundation_add_runloop_source(
+                      &f, 1, 0x5000u, "NSDefaultRunLoopMode") == QS_OK);
+            CHECK(qs_foundation_pending_runloop_sources(&f) == 1u);
+            qs_cpu_reset(&cpu);
+            cpu.r[0] = rl;
+            CHECK(send2(&ob, &cpu, rl, add_sel(&mem, 58, "runMode:beforeDate:"),
+                        mode, 0u) == QS_OK);
+            CHECK(cpu.r[0] == 1u && f.runloop_source_fires == 1u &&
+                  f.sources[0].fires == 1u);
+            CHECK(qs_foundation_remove_runloop_source(&f, 0x5000u) == QS_OK);
+            CHECK(qs_foundation_pending_runloop_sources(&f) == 0u);
+            qs_cpu_reset(&cpu);
+            CHECK(qs_import_call(&ib, &mem, &cpu, "_CFRunLoopStop", 0) ==
+                  QS_OK);
+            CHECK(f.runloop_stopped == 1);
+        }
+    }
+
+    /* No game data touched; destroy cleanly. */
+    qs_foundation_destroy(&f);
+    qs_vfs_destroy(&vfs);
+    qs_import_destroy(&ib);
+    qs_objc_destroy(&reg);
+    qs_heap_destroy(&heap);
+    qs_mem_destroy(&mem);
+    (void)st;
+    (void)ustr1;
+    (void)ustr2;
+    (void)ui_dev_va;
+    printf("qs_foundation_tests: %d checks, %d failure(s)\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

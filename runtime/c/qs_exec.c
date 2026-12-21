@@ -24,8 +24,9 @@ void qs_dispatch_destroy(QsDispatch *d) {
     memset(d, 0, sizeof *d);
 }
 
-int qs_dispatch_register(QsDispatch *d, uint32_t va, QsFn fn) {
-    uint32_t target;
+int qs_dispatch_register_range(QsDispatch *d, uint32_t va, uint32_t size,
+                               QsFn fn) {
+    uint32_t target, end;
     QsDispatchEntry *p;
     if (d == NULL || fn == NULL) {
         return QS_ERR_ARG;
@@ -33,6 +34,13 @@ int qs_dispatch_register(QsDispatch *d, uint32_t va, QsFn fn) {
     target = va & ~1u;
     if (target == 0u) {
         return QS_ERR_ARG;
+    }
+    end = 0u;
+    if (size != 0u) {
+        if (size > 0xFFFFFFFFu - target || target + size == target) {
+            return QS_ERR_RANGE;
+        }
+        end = target + size;
     }
     if (qs_dispatch_find(d, target) != NULL) {
         return QS_ERR_ARG;
@@ -50,9 +58,14 @@ int qs_dispatch_register(QsDispatch *d, uint32_t va, QsFn fn) {
         d->cap = cap;
     }
     d->entries[d->count].va = target;
+    d->entries[d->count].end_va = end;
     d->entries[d->count].fn = fn;
     d->count++;
     return QS_OK;
+}
+
+int qs_dispatch_register(QsDispatch *d, uint32_t va, QsFn fn) {
+    return qs_dispatch_register_range(d, va, 0u, fn);
 }
 
 QsFn qs_dispatch_find(const QsDispatch *d, uint32_t va) {
@@ -69,18 +82,58 @@ QsFn qs_dispatch_find(const QsDispatch *d, uint32_t va) {
     return NULL;
 }
 
+int qs_dispatch_find_containing(const QsDispatch *d, uint32_t va,
+                                uint32_t *entry_va, uint32_t *end_va,
+                                QsFn *fn_out) {
+    uint32_t i, target;
+    if (d == NULL) {
+        return QS_ERR_ARG;
+    }
+    target = va & ~1u;
+    for (i = 0; i < d->count; i++) {
+        const QsDispatchEntry *e = &d->entries[i];
+        if (target == e->va ||
+            (e->end_va > e->va && target > e->va && target < e->end_va)) {
+            if (entry_va != NULL) {
+                *entry_va = e->va;
+            }
+            if (end_va != NULL) {
+                *end_va = e->end_va;
+            }
+            if (fn_out != NULL) {
+                *fn_out = e->fn;
+            }
+            return QS_OK;
+        }
+    }
+    return QS_ERR_NOT_FOUND;
+}
+
 int qs_dispatch_call(QsDispatch *d, QsCpu *cpu, uint32_t va) {
     uint32_t i, target;
+    QsFn fn = NULL;
     if (d == NULL || cpu == NULL) {
         return QS_ERR_ARG;
     }
     target = va & ~1u;
     for (i = 0; i < d->count; i++) {
         if (d->entries[i].va == target) {
-            d->calls++;
-            d->entries[i].fn(cpu);
-            return QS_OK;
+            fn = d->entries[i].fn;
+            break;
         }
+    }
+    if (fn == NULL) {
+        uint32_t entry_va = 0u;
+        if (qs_dispatch_find_containing(d, target, &entry_va, NULL, &fn) ==
+            QS_OK) {
+            /* Preserve the continuation PC in r[15] for the entry switch. */
+            cpu->r[15] = target;
+        }
+    }
+    if (fn != NULL) {
+        d->calls++;
+        fn(cpu);
+        return QS_OK;
     }
     d->missing_calls++;
     if (d->fallback != NULL) {

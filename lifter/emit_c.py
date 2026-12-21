@@ -1058,6 +1058,20 @@ def emit_fn(instrs: list[dict]) -> str:
     """Emit the body of ``void qs_fn(QsCpu *cpu)``."""
     labels = {i["addr"] for i in instrs}
     lines = []
+    if not instrs:
+        return "    cpu->r[15] = cpu->r[14] & ~1u;\n    return;"
+    entry = instrs[0]["addr"]
+    # Mid-function continuation: the host dispatch loop may re-enter a lifted
+    # function with cpu->r[15] set to an address inside this function (for
+    # example the return address after a cross-function call). Jump directly
+    # to the matching instruction label instead of restarting at entry.
+    lines.append(f"    if (cpu->r[15] != {entry}u) {{")
+    lines.append("        switch (cpu->r[15]) {")
+    for addr in sorted(labels):
+        lines.append(f"        case {addr}u: goto L_{addr};")
+    lines.append("        default: break; /* outside the range: normal entry */")
+    lines.append("        }")
+    lines.append("    }")
     for i in instrs:
         lines.append(f"L_{i['addr']}:")
         op = i["op"]
@@ -1149,6 +1163,9 @@ def emit_fn(instrs: list[dict]) -> str:
                     + " cpu->n = _qn; cpu->z = _qz; cpu->c = _qc; cpu->v = _qv; }"
                 )
             lines.append("    " + body)
+    # Natural fall-through returns to the link register.
+    lines.append("    cpu->r[15] = cpu->r[14] & ~1u;")
+    lines.append("    return;")
     return "\n".join(lines)
 
 

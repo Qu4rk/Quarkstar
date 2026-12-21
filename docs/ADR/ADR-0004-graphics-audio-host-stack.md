@@ -157,3 +157,90 @@ in local temp/VM paths, not tracked.
   readback all PASS (`RESULT=PASS`, `glGetError=0x0`).
 - Spike 6 VM run (2026-12-19): miniaudio WASAPI decode/mix/playback `RESULT=PASS`;
   Media Foundation H.264/AAC decode `RESULT=PASS`.
+
+## Phase 6 slice 5 update (2026-12-21)
+
+- `runtime/c/qs_angle.[ch]`/`qs_host.[ch]`: `qs_angle_try_dynamic_window` and
+  `qs_host_angle_try_dynamic_window` pass a non-NULL native window handle to
+  `eglCreateWindowSurface` (`angle-egl-window`) and keep the pbuffer path for
+  NULL (`angle-egl-pbuffer`); missing library/symbol or EGL failure returns
+  `QS_ERR_NOT_FOUND`/`QS_ERR_UNSUPPORTED`, clears `window_surface` and keeps
+  the software GLES fallback usable. Window-argument/fallback/custom-backend
+  checks are in `qs_phase6_tests` (688 checks).
+- `runtime/c/qs_host_sdl.[ch]`: SDL2 queued audio now runs through
+  `qs_audio_device` (`sdl_audio_backend` open/close/set_paused/queued_bytes/
+  queue, `qs_host_sdl_audio_device_open`, `qs_host_sdl_pump` refills via
+  `qs_audio_device_pump`, focus loss/gain pauses/unpauses the device);
+  `qs_host_sdl_tests` passes 41 checks under SDL dummy drivers.
+- Verification: CTest **16/16** (`qs_phase6_tests` 688, `qs_host_tests` 59,
+  `qs_host_sdl_tests` 41 checks), Python 425 tests OK, `scripts/run_ci.py`
+  exit 0, clean-room **652 files / 0 violations**. Phase 6 host implementation
+  complete, rubric weighted ~98%; real ANGLE→D3D11/HW GPU,
+  WASAPI/miniaudio/MP3, Media Foundation H.264/AAC, real game traces and M6–M9
+  remain unverified.
+
+## Phase 6 slice 4 update (2026-12-21)
+
+- `runtime/c/qs_texture_cache.[ch]` adds a bounded LRU decoded-RGBA cache keyed
+  by GL format, dimensions and source hash, integrated into compressed GLES
+  uploads with hit/miss/store/eviction counters.
+- `runtime/c/qs_angle.[ch]` adds an optional ANGLE/EGL backend abstraction:
+  injectable `QsAngleBackend` vtable plus dynamic libEGL loading (`QS_ANGLE_LIBRARY`
+  override) creating an ES2 RGB8888+16-bit-depth pbuffer context with software
+  fallback; wired into `QsHost` and the optional SDL present path. `qs_hooks.[ch]`
+  adds a verified-fingerprint + explicit-evidence hook registry with no preloaded
+  game VAs.
+- `runtime/c/qs_media_backend.[ch]` adds RGB32→RGBA8888 and PCM16→f32 conversion
+  helpers and a `QsMediaBackend` open/close/decode_frame vtable wired into
+  `qs_media` tick (Y4M remains the default). `qs_audio_device.[ch]` adds a queued
+  PCM device abstraction pumped by `qs_host_frame` with pause/failure counters;
+  `qs_save` adds VFS export/import; `qs_adapt` adds A5/A12 HUD/key-hint state.
+- Verification: CTest **16/16** (`qs_phase6_tests` 605 checks, `qs_host_tests` 58
+  checks), Python 425 tests OK, `scripts/run_ci.py` exit 0, clean-room **652
+  files / 0 violations**. Phase 6 rubric weighted ~95% (graphics ~95%, audio ~94%,
+  video ~94%, input/A1–A12 ~96%, saves ~96%, Builder/host ~95%); real
+  ANGLE→D3D11/HW GPU, WASAPI/miniaudio/MP3, Media Foundation H.264/AAC and real
+  game traces remain unverified.
+
+## Phase 6 slice 3 update (2026-12-21)
+
+- `runtime/c/qs_glsl.[ch]` implements a GLSL ES 1.00 subset parser/evaluator
+  (attributes, uniforms, varyings, void functions, constructors, vector math,
+  swizzles, control flow, texture2D, built-in math) and `qs_softgles.[ch]` a
+  CPU GLES 2.0 rasterizer (clear/scissor/viewport, depth, blend, cull,
+  triangles/strips/fans, client/VBO attributes, 16/8-bit indices, FBO/RBO sync,
+  readpixels, bilinear texture sampling, present counter). It is opt-in via
+  `QsGles.soft`; `qs_softgles_tests` runs 14 tests / 120 checks. The real ANGLE →
+  D3D11/HW GPU backend remains the Windows production path.
+- `runtime/c/qs_host_sdl.[ch]` adds an optional dynamically loaded SDL2 window,
+  input and queued audio backend (`QS_SDL2_LIBRARY` override; no build-time SDL
+  dependency) that presents the software framebuffer, maps keyboard/mouse/
+  window/gamepad events into `qs_input`, releases capture on Esc and auto-pauses
+  on focus loss when A6 is enabled. `qs_host_sdl_tests` passes 24 checks under
+  SDL dummy drivers.
+- `runtime/c/qs_video.[ch]` decodes Y4M (4:2:0/4:2:2/4:4:4/mono) to RGBA8888 and
+  integrates with `qs_media`; `qs_mixer` adds WAV PCM8/24/32 + IMA ADPCM decode
+  and linear resampling. `qs_video_tests` passes 84 checks. Media Foundation
+  H.264/AAC and MP3 remain the Windows production decode paths.
+- Verification: CTest **16/16**, Python 425 tests OK, clean-room 642 files /
+  0 violations. Phase 6 rubric weighted ~74% (graphics ~80%, audio ~80%, video
+  ~65%, input/A1–A12 ~80%, saves ~75%, Builder/host ~68%).
+
+## Phase 6 slices 1–2 update (2026-12-21)
+
+- Slice 2 adds the headless working core for each backend boundary: `qs_texture.[ch]` software transcode for PVRTC1 4bpp RGB/RGBA, ETC1, ATC RGB/RGBA and DXT1/3/5 (hooked into GLES compressed upload; ATC RGBA palette decode is a provisional model under U-06), `qs_shader.[ch]` GLSL ES preflight/link/info-log, `qs_mixer.[ch]` float stereo mixer (voices, loop, pause, 3D pan/attenuation, WAV PCM decode, s16 quantization) with an audio-driven A/V clock attached to `qs_audio` render, and `qs_media.[ch]` a MediaPlayer-style load/play/pause/stop/tick/loop/sink state machine (provisional decode skip under U-08). Synthetic `qs_phase6_tests` passes 433 checks; CTest 13/13, clean-room 631 files / 0 violations. Phase 6 rubric: graphics ~40%, audio ~55%, video ~30%.
+- Still open for later slices: real ANGLE→D3D11 EGL/GLES device, HWND/swapchain and shader execution; miniaudio/WASAPI device output and MP3; Media Foundation H.264/AAC decode; transcode cache policy.
+
+## Phase 6 slice 1 update (2026-12-21)
+
+- The C runtime now registers the complete callable GLES 2.0/EAGL import surface
+  (`runtime/c/qs_gles.[ch]`, 123 names) and AudioToolbox/AudioSession/AudioUnit
+  surface (`runtime/c/qs_audio.[ch]`, 12 names) on the `qs_host` import bridge,
+  with synthetic suites `qs_gles_tests` (691 checks) and `qs_audio_tests`
+  (206 checks). `qs_import_surface_tests` reports 924 imports, 227 checks, 0
+  failures; registered coverage is 825/1,138 real names (72.5%).
+- These are state/recording shims (capability strings, object tables, counters,
+  observed/compressed format lists, session/unit state, render-callback
+  recording). The ANGLE→D3D11 backend, WASAPI/miniaudio mixer, PVRTC/ATC
+  transcode cache, Media Foundation video path and HWND/swapchain validation
+  remain the next Phase 6 slices.
