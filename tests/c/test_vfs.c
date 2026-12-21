@@ -175,7 +175,10 @@ int main(void) {
      * Windows) resolve via the OS and have no ambiguity. */
     {
         int insens;
-        snprintf(p, sizeof p, "%s/dup.txt", bundle);
+        /* Probe the ALL-CAPS spelling: it only opens on a case-insensitive
+         * host. On a case-sensitive host neither "Dup.txt" nor "dup.txt"
+         * matches "DUP.TXT", so the two files are a genuine collision. */
+        snprintf(p, sizeof p, "%s/DUP.TXT", bundle);
         {
             FILE *probe = fopen(p, "rb");
             insens = probe != NULL;
