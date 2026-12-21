@@ -5,6 +5,13 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
+# Strict C11 hides POSIX declarations (strdup, nanosleep, strcasecmp, ...) on
+# glibc with -Werror=implicit-function-declaration. Declare the POSIX surface
+# explicitly so the same sources build on macOS, Linux and MinGW.
+if(NOT MSVC)
+    add_compile_definitions(_POSIX_C_SOURCE=200809L)
+endif()
+
 # Strict FP and warnings policy (AGENTS.md §5.2, §5.7).
 add_library(qs_runtime STATIC
     runtime/c/qs_runtime.c
