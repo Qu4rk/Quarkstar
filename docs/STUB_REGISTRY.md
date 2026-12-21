@@ -16,9 +16,10 @@
 > failures in both presets. **This was the Phase 5 tree before Phase 6 and under
 > x64 emulation — it is NOT native x86-64 validation and did NOT include the
 > Phase 6 modules (924 imports / CTest 16/16).** Native x86-64 hardware remains a
-> Phase 9 release gate; GitHub Actions on the uncommitted Phase 5 + Phase 6 tree
-> is still pending (the Phase 6 modules are not yet built on Windows). The next
-> Windows step is the **x86 laptop** — exact state, prerequisites and commands in
+> Phase 9 release gate. The Phase 5 + Phase 6 tree is now committed/pushed
+> (`62651fd`) and GitHub Actions run `50771759885` is green (after six
+> Linux-portability fixes); the Phase 6 modules are still not built on Windows.
+> The next Windows step is the **x86 laptop** — prerequisites and commands in
 > `AGENTS.md` §11 "Windows x86 laptop handoff" and `docs/dev/BUILD.md` §"Windows
 > x86 laptop handoff". Boot-seam statuses in §3 below are the Phase 1 seed;
 > current implementation status is in the slice 10 per-module table and the
