@@ -491,3 +491,123 @@ uint32_t qs_objc_lookup_method(const QsObjcRegistry *reg, uint32_t class_va,
     return qs_objc_lookup_method_from_index(
         reg, qs_objc_find_class_by_va(reg, class_va), selector, class_method);
 }
+
+int qs_objc_add_host_class(QsObjcRegistry *reg, QsGuestMemory *mem,
+                           QsHeap *heap, const char *name,
+                           const char *super_name) {
+    int idx;
+    QsObjcClass *cls;
+    if (reg == NULL || mem == NULL || heap == NULL || name == NULL ||
+        name[0] == '\0') {
+        return QS_ERR_ARG;
+    }
+    if (strlen(name) >= QS_OBJC_MAX_NAME) {
+        return QS_ERR_RANGE;
+    }
+    idx = qs_objc_find_class_by_name(reg, name);
+    if (idx < 0) {
+        idx = objc_add_class(reg, name, 1, 0u, 0u);
+        if (idx < 0) {
+            return QS_ERR_NOMEM;
+        }
+    }
+    cls = &reg->classes[idx];
+    if (!cls->is_host) {
+        return QS_OK; /* guest class with this name already exists */
+    }
+    if (cls->class_va == 0u || cls->meta_va == 0u) {
+        int err = 0;
+        uint32_t cva = qs_heap_alloc(heap, 0x40u, 8u, &err);
+        uint32_t mva;
+        if (cva == 0u) {
+            return err != 0 ? err : QS_ERR_NOMEM;
+        }
+        mva = qs_heap_alloc(heap, 0x40u, 8u, &err);
+        if (mva == 0u) {
+            return err != 0 ? err : QS_ERR_NOMEM;
+        }
+        if (qs_mem_write32(mem, cva, mva) != QS_OK ||
+            qs_mem_write32(mem, mva, 0u) != QS_OK) {
+            return QS_ERR_UNMAPPED;
+        }
+        cls->class_va = cva;
+        cls->meta_va = mva;
+    }
+    if (cls->instance_size == 0u) {
+        cls->instance_size = 0x40u;
+    }
+    if (super_name != NULL && super_name[0] != '\0' &&
+        cls->super_name[0] == '\0') {
+        snprintf(cls->super_name, sizeof cls->super_name, "%s", super_name);
+    }
+    if (strcmp(name, "NSObject") == 0) {
+        cls->super_index = -1;
+    } else if (cls->super_index < 0) {
+        const char *sup =
+            cls->super_name[0] != '\0' ? cls->super_name : "NSObject";
+        int si;
+        if (strcmp(sup, name) != 0) {
+            si = qs_objc_find_class_by_name(reg, sup);
+            if (si >= 0) {
+                cls->super_index = si;
+            }
+        }
+    }
+    return QS_OK;
+}
+
+int qs_objc_ensure_host_class(QsObjcRegistry *reg, QsGuestMemory *mem,
+                              QsHeap *heap, const char *name) {
+    const char *super_name;
+    if (name == NULL || name[0] == '\0') {
+        return QS_ERR_ARG;
+    }
+    super_name = strcmp(name, "NSObject") == 0 ? NULL : "NSObject";
+    return qs_objc_add_host_class(reg, mem, heap, name, super_name);
+}
+
+int qs_objc_resolve_symbol(QsObjcRegistry *reg, QsGuestMemory *mem,
+                           QsHeap *heap, const char *symbol,
+                           uint32_t *value_out) {
+    static const char class_prefix[] = "_OBJC_CLASS_$_";
+    static const char meta_prefix[] = "_OBJC_METACLASS_$_";
+    int is_meta = 0;
+    const char *name;
+    int idx, st;
+    if (reg == NULL || mem == NULL || heap == NULL || symbol == NULL ||
+        value_out == NULL) {
+        return QS_ERR_ARG;
+    }
+    *value_out = 0u;
+    if (strncmp(symbol, class_prefix, sizeof class_prefix - 1u) == 0) {
+        name = symbol + sizeof class_prefix - 1u;
+    } else if (strncmp(symbol, meta_prefix, sizeof meta_prefix - 1u) == 0) {
+        name = symbol + sizeof meta_prefix - 1u;
+        is_meta = 1;
+    } else {
+        return QS_ERR_NOT_FOUND;
+    }
+    if (name[0] == '\0') {
+        return QS_ERR_ARG;
+    }
+    idx = qs_objc_find_class_by_name(reg, name);
+    if (idx < 0) {
+        st = qs_objc_ensure_host_class(reg, mem, heap, name);
+        if (st != QS_OK) {
+            return st;
+        }
+        idx = qs_objc_find_class_by_name(reg, name);
+    }
+    if (idx < 0) {
+        return QS_ERR_NOT_FOUND;
+    }
+    if (reg->classes[idx].is_host && reg->classes[idx].class_va == 0u) {
+        st = qs_objc_ensure_host_class(reg, mem, heap, name);
+        if (st != QS_OK) {
+            return st;
+        }
+    }
+    *value_out = is_meta ? reg->classes[idx].meta_va
+                         : reg->classes[idx].class_va;
+    return *value_out != 0u ? QS_OK : QS_ERR_NOT_FOUND;
+}

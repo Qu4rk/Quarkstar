@@ -11,6 +11,7 @@
 
 typedef struct QsDispatchEntry {
     uint32_t va;
+    uint32_t end_va; /* exclusive end of the function range, 0 = exact only */
     QsFn fn;
 } QsDispatchEntry;
 
@@ -34,8 +35,18 @@ int qs_dispatch_init(QsDispatch *d);
 void qs_dispatch_destroy(QsDispatch *d);
 /* Register a lifted function at a guest VA (Thumb bit ignored). */
 int qs_dispatch_register(QsDispatch *d, uint32_t va, QsFn fn);
+/* Register a lifted function and its exclusive end VA so returns into the
+ * middle of the function can be dispatched back to its entry with r[15] set
+ * to the continuation PC. */
+int qs_dispatch_register_range(QsDispatch *d, uint32_t va, uint32_t size,
+                               QsFn fn);
 QsFn qs_dispatch_find(const QsDispatch *d, uint32_t va);
-/* Call the lifted function at va, or the fallback interpreter hook. */
+/* Find the registered entry containing va (exact or within [va, end_va)). */
+int qs_dispatch_find_containing(const QsDispatch *d, uint32_t va,
+                                uint32_t *entry_va, uint32_t *end_va,
+                                QsFn *fn_out);
+/* Call the lifted function at va (or its containing range entry with r[15]
+ * left at va), or the fallback interpreter hook. */
 int qs_dispatch_call(QsDispatch *d, QsCpu *cpu, uint32_t va);
 
 /* Import shims receive guest CPU state and memory; set cpu->r[0] for the

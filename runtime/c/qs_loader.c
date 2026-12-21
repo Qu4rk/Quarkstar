@@ -1667,3 +1667,20 @@ int qs_initializer_entries(QsGuestMemory *mem, const QsLoadedImage *img,
     *count_out = count;
     return count > cap ? QS_ERR_TOO_MANY : QS_OK;
 }
+
+int qs_find_section(const QsLoadedImage *img, const char *sectname,
+                    QsSectionInfo *out) {
+    uint32_t i;
+    if (img == NULL || sectname == NULL) {
+        return QS_ERR_ARG;
+    }
+    for (i = 0; i < img->section_count; i++) {
+        if (strcmp(img->sections[i].sectname, sectname) == 0) {
+            if (out != NULL) {
+                *out = img->sections[i];
+            }
+            return QS_OK;
+        }
+    }
+    return QS_ERR_NOT_FOUND;
+}

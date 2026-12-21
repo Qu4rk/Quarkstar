@@ -556,6 +556,80 @@ class ExtendedBuilderCodegenTests(unittest.TestCase):
             mismatches = diff.run_diff(manifest, vectors, Path(result["exe"]))
             self.assertEqual(mismatches, [])
 
+    def test_lifted_shard_runs_through_c_host_loop(self) -> None:
+        programs = [thumb.encode([("movs", 0, 5), ("adds_imm8", 0, 3), ("bx", 14)])]
+        with tempfile.TemporaryDirectory(prefix="qs-builder-host-") as td:
+            root = Path(td)
+            ipa_path = root / "synthetic.ipa"
+            info = fixture.build_ipa(ipa_path, programs)
+            registry = {
+                "format": "qs-fingerprint-registry/1",
+                "builds": {info["fingerprint"]: {"name": "synthetic-host", "supported": True}},
+            }
+            vectors_path = root / "vectors.json"
+            fixture.write_vectors(
+                vectors_path, [{"va": fixture.CODE_VA, "regs": []}]
+            )
+            job = job_mod.BuildJob(
+                ipa_path,
+                root / "workspace",
+                registry,
+                vectors_path=vectors_path,
+                shard_size=1,
+            )
+            result = job.run()
+            instance = Path(result["instance_dir"])
+            macho_path = root / "synthetic.bin"
+            macho_path.write_bytes(fixture.build_macho(programs))
+            driver = root / "host_driver.c"
+            driver.write_text(
+                "#include \"qs_host.h\"\n"
+                "#include <stdio.h>\n"
+                "#include <stdlib.h>\n"
+                f"extern void qs_fn_{fixture.CODE_VA:x}(QsCpu *cpu);\n"
+                "int main(int argc, char **argv) {\n"
+                "    FILE *f; long n; unsigned char *buf; QsHost h; uint32_t steps=0; int st;\n"
+                "    if (argc < 2) return 9;\n"
+                "    f = fopen(argv[1], \"rb\"); if (!f) return 8;\n"
+                "    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);\n"
+                "    buf = (unsigned char *)malloc((size_t)n);\n"
+                "    if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) return 7;\n"
+                "    fclose(f);\n"
+                "    st = qs_host_init(&h, buf, (uint32_t)n, NULL, NULL, \"synthetic\");\n"
+                "    if (st != QS_OK) { printf(\"init=%d %s\\n\", st, h.last_error); return 6; }\n"
+                f"    if (qs_dispatch_register_range(&h.dispatch, 0x{fixture.CODE_VA:x}u, "
+                f"{len(programs[0])}u, qs_fn_{fixture.CODE_VA:x}) != QS_OK) return 5;\n"
+                f"    st = qs_host_call(&h, 0x{fixture.CODE_VA:x}u, 8u, &steps);\n"
+                "    printf(\"st=%d steps=%u r0=%u r15=%u\\n\", st, steps, h.cpu.r[0], h.cpu.r[15]);\n"
+                "    return (st == QS_OK && steps <= 1u && h.cpu.r[0] == 8u && h.cpu.r[15] == 0u) ? 0 : 4;\n"
+                "}\n"
+            )
+            exe = root / ("host_test.exe" if sys.platform == "win32" else "host_test")
+            subprocess.run(
+                [
+                    HOST_CC,
+                    *job_mod.CFLAGS,
+                    job_mod.INCLUDE_FLAG,
+                    str(driver),
+                    str(instance / "obj" / "shard_000.o"),
+                    str(instance / "obj" / "libqs_runtime.a"),
+                    "-lm",
+                    "-o",
+                    str(exe),
+                ],
+                check=True,
+            )
+            run = subprocess.run(
+                [str(exe), str(macho_path)],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("st=0", run.stdout)
+            self.assertIn("r0=8 r15=0", run.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 # ADR-0001 — Path B Lifter Architecture
 
-- **Status:** Accepted (Phase 2, NA-09 slice 2); implementation extended through Phase 4 NA-11 slices 1–16 and **Phase 4 closed 2026-12-20** (full Thumb/Thumb-2 decode coverage + ARM scalar core/parallel/VFP/NEON + Mach-O dyld metadata/dynamic guest executor; Python reference-runtime bring-up with M1–M5 observed, U-22–U-26 resolved, 423 Python tests pass; C runtime loader/4 GiB sparse arena in `runtime/c/qs_loader.[ch]` with dyld bind/rebase/initializer enumeration; C runtime modules `qs_sjlj`, `qs_heap`, `qs_objc`, `qs_objc_bridge`, `qs_exec` with explicit FPSCR and guest-memory binding; external branch emission for lifted shards; CTest 3/3; ARM cluster decode 2,941/2,941 aligned words with 0 failures; clean-room 526 files / 0 violations)
+- **Status:** Accepted (Phase 2, NA-09 slice 2); implementation extended through Phase 4 NA-11 slices 1–16 and **Phase 4 closed 2026-12-20** (full Thumb/Thumb-2 decode coverage + ARM scalar core/parallel/VFP/NEON + Mach-O dyld metadata/dynamic guest executor; Python reference-runtime bring-up with M1–M5 observed, U-22–U-26 resolved, 425 Python tests pass; C runtime loader/4 GiB sparse arena in `runtime/c/qs_loader.[ch]` with dyld bind/rebase/initializer enumeration; C runtime modules `qs_sjlj`, `qs_heap`, `qs_objc`, `qs_objc_bridge`, `qs_exec` with explicit FPSCR and guest-memory binding; external branch emission for lifted shards; CTest 10/10 with Phase 5 slices 1–15 C runtime shim modules (`qs_cxx`, `qs_vfs`, `qs_foundation`, `qs_libc` incl. softfp math, `qs_gcd` incl. real worker pool, `qs_services`, `qs_objc_bridge` blocks/sync/autorelease depth, `qs_sjlj` setjmp/longjmp + guest ARM EABI LSDA parse/unwind/rethrow, and `qs_host` host loop with mid-function range continuation; 789 registered imports, 690/1,138 real names); Phase 6 slices 1–5 complete on host (2026-12-21, ~98% by rubric; host implementation complete; native hardware backends, real game traces and real hook VAs unverified): slice 1 `qs_gles` 123 names and `qs_audio` 12 names; slice 2 `qs_texture`, `qs_shader`, `qs_save`, `qs_adapt`, `qs_input`, `qs_mixer`, `qs_media`, `qs_host` wiring; slice 3 software GLES 2.0/GLSL ES subset (`qs_glsl`, `qs_softgles`), optional SDL2 host (`qs_host_sdl`), Y4M video (`qs_video`) + `qs_media` integration, WAV PCM8/24/32 + IMA ADPCM/resample; slice 4 `qs_texture_cache` (LRU cache), `qs_angle` (optional ANGLE/EGL backend abstraction + dynamic libEGL pbuffer context), `qs_hooks` (verified-fingerprint/evidence registry, no preloaded VAs), `qs_media_backend` (RGB32/PCM16 + decoder vtable), `qs_audio_device` (queued PCM device), save↔VFS bridge, A5/A12 HUD state and unified `qs_host_frame`; slice 5 `qs_angle_try_dynamic_window` native-window surface path and SDL2 queued audio through `qs_audio_device`; **924 registered imports / 825 of 1,138 real names (72.5%)**, CTest **16/16** (`qs_phase6_tests` 688 checks, `qs_host_tests` 59 checks, `qs_softgles_tests` 120 checks, `qs_host_sdl_tests` 41 checks, `qs_video_tests` 84 checks); Builder lifted-shard host-loop E2E test; ARM cluster decode 2,941/2,941 aligned words with 0 failures; clean-room **652 files / 0 violations**)
 - **Date:** 2026-12-18
 - **Deciders:** build-mode agent (OpenCode)
 - **Relates to:** D-001 (Path B), D-004 (lifted ABI), D-011 (oracles)
@@ -177,7 +177,7 @@ is not settled here.
 ## Verification
 
 ```bash
-python3 -m unittest discover -s tests -v            # full suite: 423 tests, 0 failures on 2026-12-20
+python3 -m unittest discover -s tests -v            # full suite: 425 tests, 0 failures on 2026-12-20
 python3 scripts/run_ci.py                             # CMake/CTest + Cargo fmt/clippy/tests + Python + clean-room
 python3 -m unittest tests.lift.test_arm -v          # 22 ARM-mode encoding + differential tests
 python3 -m unittest tests.lift.test_arm_neon -v     # ARM-cluster NEON decode closure tests (16 tests)
@@ -213,3 +213,76 @@ with 0 failures. Verification: 421 Python tests OK; CTest 3/3
 exit 0; clean-room 333 files / 0 violations. Phase 5+ residue: full
 C++/libstdc++/Foundation/UIKit import shims in the C runtime and the lifted
 real-binary C frame, residual ARM NEON/DSP/FPSCR hardening.
+
+## Update 2026-12-21 — Phase 5 slices 1–15 complete; Windows presets validated (pre-Phase-6 historical)
+
+Phase 5 runtime scope is **complete on host** (slices 1–15), and Windows x64 presets (`dev-win-x64`, `release-win-x64`) built and passed CTest **10/10** on the Windows 11 Arm64 VM under x64 emulation — **pre-Phase-6/Phase-5 historical validation only (789 imports / 196 checks): not native x86-64 and not the Phase 6 modules (CTest 16/16, 924 imports / 227 checks).** Primary continuation is the Windows x86 laptop — exact state, commands and ordered native tasks in `AGENTS.md` §11 "Windows x86 laptop handoff" and `docs/dev/BUILD.md` §"Windows x86 laptop handoff". The C
+runtime now carries shim modules for every §5.9 layer: `qs_cxx`
+(C++/libstdc++), `qs_vfs`, `qs_foundation` (Foundation/CF/UIKit + NSRunLoop
+timers/sources), `qs_libc` (Darwin/POSIX/pthread + 15 softfp math shims),
+`qs_gcd` (GCD/OSAtomic + real pthread/Win32 worker pool + queued host pump),
+`qs_services` (offline network/Security/device/AddressBook), `qs_objc_bridge`
+(blocks, autorelease pools, recursive sync depth/counters), `qs_sjlj`
+(setjmp/longjmp imports + guest ARM EABI LSDA parse/classify/unwind/rethrow),
+and `qs_host` (host loop binding every layer, M1 setup, initializer runner,
+rebase/bind resolver, import-stub/external-PC dispatch, mid-function range
+continuation, and GCD/timer pump). Lifted C emits a mid-function resume switch
+(`r15` → instruction label; out-of-range normal entry) and a natural LR return;
+`qs_dispatch_register_range`/`qs_dispatch_find_containing` re-enter returned
+PCs. A Builder host-loop E2E test compiles a generated lifted shard with the
+runtime archive and runs it through `qs_host_init`/`qs_host_call` (`r0=8`,
+`r15=0`). The frozen import census has **789 registered names with 0 collisions
+(690 / 1,138 real names, 60.6%)**; remaining real names are 123 GLES + 12
+audio/video (Phase 6 scope), with data symbols/ObjC classes resolved by host
+binding. Per-symbol reached-import rows live in `docs/STUB_REGISTRY.md`.
+Verification: **CTest 10/10** on macOS and **pre-Phase-6** Windows presets (the
+Phase 6 tree is CTest **16/16** on macOS only, not yet on Windows), **Python 425
+tests OK**, `scripts/run_ci.py` exit 0 (Rust fmt/clippy/9 tests, clean-room
+**610 files / 0 violations** at Phase 5 close; **652 files / 0 violations** with
+Phase 6). Remaining Phase 5 validation/integration work:
+lifted real-binary C executable to first frame through `qs_host_run`,
+per-symbol rows for remaining reached imports, full NSRunLoop source
+integration, growable catch type-info matching, GitHub Actions on the uncommitted
+Phase 5 + Phase 6 tree, and native x86-64 Windows 11 hardware validation (Phase 9
+gate). See `AGENTS.md` §11, §13 NA-12/NA-13 and §14.
+
+## Phase 6 slices 1–5 update (2026-12-21)
+
+Phase 6 slices 1–5 are complete on host (uncommitted, ~98% by rubric; host implementation complete; native hardware backends, real game traces and real hook VAs remain unverified):
+slice 1 adds `runtime/c/qs_gles.[ch]` (all 123 callable GLES 2.0/EAGL names)
+and `qs_audio.[ch]` (all 12 callable AudioToolbox/AudioSession/AudioUnit
+names); slice 2 adds `qs_texture.[ch]` (8 GL texture formats, software
+transcode to RGBA8888), `qs_shader.[ch]` (GLSL ES preflight/link/logs),
+`qs_save.[ch]` (atomic save container, rotation, recovery, export/import),
+`qs_adapt.[ch]` (A1–A12 matrix/config/checks), `qs_input.[ch]` (bindings,
+capture, focus, pointer map), `qs_mixer.[ch]` (float mixer, 3D pan, WAV
+decode, s16, A/V clock) and `qs_media.[ch]` (MediaPlayer state machine),
+wired into `qs_gles`/`qs_audio` and `qs_host`; slice 3 adds `qs_glsl.[ch]` +
+`qs_softgles.[ch]` (GLSL ES 1.00 subset interpreter and CPU GLES 2.0
+rasterizer, opt-in via `QsGles.soft`), `qs_host_sdl.[ch]` (optional dynamically
+loaded SDL2 window/input/audio backend), `qs_video.[ch]` (Y4M decoder) wired
+into `qs_media`, and WAV PCM8/24/32 + IMA ADPCM decode and resampling in
+`qs_mixer`; slice 4 adds `qs_texture_cache.[ch]` (LRU decoded-RGBA cache wired
+into compressed GLES uploads), `qs_angle.[ch]` (injectable backend + dynamic
+libEGL ES2 pbuffer context, `QS_ANGLE_LIBRARY` override), `qs_hooks.[ch]`
+(verified-fingerprint/evidence registry, no preloaded game VAs),
+`qs_media_backend.[ch]` (RGB32/PCM16 conversion + `QsMediaBackend` vtable in
+`qs_media` tick), `qs_audio_device.[ch]` (queued PCM device pumped by the host
+frame), save↔VFS export/import, A5/A12 HUD state and unified `qs_host_frame`;
+slice 5 adds `qs_angle_try_dynamic_window`/`qs_host_angle_try_dynamic_window`
+(native-window `eglCreateWindowSurface` path with software fallback) and routes
+SDL2 queued audio through `qs_audio_device` (`sdl_audio_backend`,
+`qs_host_sdl_audio_device_open`).
+The C runtime bridge registers **924 import names / 825 of 1,138 real names
+(72.5%)**. Verification: CTest **16/16** (`qs_gles_tests` 691 checks,
+`qs_audio_tests` 206 checks, `qs_phase6_tests` 688 checks, `qs_host_tests` 59
+checks, `qs_softgles_tests` 120 checks, `qs_host_sdl_tests` 41 checks,
+`qs_video_tests` 84 checks, `qs_import_surface_tests` 924 imports / 227
+checks), Python **425 tests OK**, `scripts/run_ci.py` exit 0, clean-room **652
+files / 0 violations**. Phase 6 rubric weighted ~98% (graphics ~98%, audio ~98%,
+video ~95%, input/A1–A12 ~98%, saves ~98%, Builder/host ~98%; host implementation
+complete). Not yet observed:
+real ANGLE→D3D11/HW GPU rendering, real WASAPI/miniaudio/MP3 output, Media
+Foundation H.264/AAC decode, real game save-format/hook activation, Windows
+runs of the slice 4–5 modules, lifted real-binary C frame. Next: backend
+integration and M6–M9 bring-up (see `AGENTS.md` §11, §13 NA-13 and §14).

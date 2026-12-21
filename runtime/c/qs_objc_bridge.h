@@ -21,7 +21,26 @@
 #define QS_OBJC_MSG_SEND_STRET 1
 #define QS_OBJC_MSG_SEND_SUPER2 2
 
-typedef struct QsObjcBridge {
+struct QsObjcBridge;
+typedef struct QsObjcBridge QsObjcBridge;
+
+/* Host fallback hook called for a message send whose selector has no guest
+ * IMP. Set handled = 1 when the hook produced a result (r0 or redirect). */
+typedef struct QsObjcHostCall {
+    QsObjcBridge *bridge;
+    QsCpu *cpu;
+    int kind; /* QS_OBJC_MSG_SEND* */
+    uint32_t receiver;
+    int cls_idx;
+    int is_class;
+    const QsObjcClass *cls;
+    const char *selector;
+    int handled;
+} QsObjcHostCall;
+
+typedef int (*QsObjcHostHook)(void *user, QsObjcHostCall *call);
+
+struct QsObjcBridge {
     QsObjcRegistry *reg;
     QsGuestMemory *mem;
     QsHeap *heap; /* optional; supplies guest objects for alloc/new */
@@ -29,8 +48,23 @@ typedef struct QsObjcBridge {
     uint32_t guest_dispatches;
     uint32_t host_fallbacks;
     uint32_t missing_selectors;
+    uint32_t retain_calls;
+    uint32_t release_calls;
+    uint32_t autorelease_calls;
+    uint32_t autorelease_pushes;
+    uint32_t autorelease_pops;
+    uint32_t sync_object;
+    uint32_t sync_depth;
+    uint32_t sync_enters;
+    uint32_t sync_exits;
+    uint32_t sync_mismatches;
     char last_missing[QS_OBJC_MAX_NAME + QS_OBJC_MAX_SELECTOR + 4];
-} QsObjcBridge;
+    QsObjcHostHook host_hook;
+    void *host_hook_user;
+    /* Guest __cfstring section range, so constant strings map to NSString. */
+    uint32_t cfstring_va;
+    uint32_t cfstring_size;
+};
 
 /* reg, mem and heap are borrowed; the caller keeps them alive. heap may be
  * NULL (alloc/new then return 0). */
@@ -44,5 +78,13 @@ int qs_objc_bridge_msg_send(QsObjcBridge *br, QsCpu *cpu, int kind);
 
 /* Register the Objective-C runtime imports on bridge b. */
 int qs_objc_bridge_register(QsImportBridge *b, QsObjcBridge *br);
+
+void qs_objc_bridge_set_host_hook(QsObjcBridge *br, QsObjcHostHook hook,
+                                  void *user);
+void qs_objc_bridge_set_cfstring_range(QsObjcBridge *br, uint32_t va,
+                                       uint32_t size);
+/* Explicit argument index for msgSend / msgSend_stret (0-based). */
+uint32_t qs_objc_bridge_arg(const QsObjcBridge *br, const QsCpu *cpu,
+                            int kind, int index);
 
 #endif

@@ -41,7 +41,8 @@ typedef enum QsStatus {
     QS_ERR_UNSUPPORTED = -8,
     QS_ERR_NO_SLICE = -9,
     QS_ERR_TOO_MANY = -10,
-    QS_ERR_NOT_FOUND = -11
+    QS_ERR_NOT_FOUND = -11,
+    QS_ERR_TIMEOUT = -12
 } QsStatus;
 
 typedef struct QsGuestRegion {
@@ -208,6 +209,9 @@ int qs_apply_rebases(QsGuestMemory *mem, const QsLoadedImage *img,
 /* Read non-zero __mod_init_func entries in order. */
 int qs_initializer_entries(QsGuestMemory *mem, const QsLoadedImage *img,
                            uint32_t *out, uint32_t cap, uint32_t *count_out);
+/* Find a section by name (first match); returns QS_ERR_NOT_FOUND if absent. */
+int qs_find_section(const QsLoadedImage *img, const char *sectname,
+                    QsSectionInfo *out);
 
 typedef struct QsProcessState {
     uint32_t r0; /* argc */

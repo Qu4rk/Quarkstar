@@ -29,7 +29,34 @@ RUNTIME_SOURCES = [
     REPO_ROOT / "runtime" / "c" / "qs_heap.c",
     REPO_ROOT / "runtime" / "c" / "qs_objc.c",
     REPO_ROOT / "runtime" / "c" / "qs_objc_bridge.c",
+    REPO_ROOT / "runtime" / "c" / "qs_cxx.c",
+    REPO_ROOT / "runtime" / "c" / "qs_vfs.c",
+    REPO_ROOT / "runtime" / "c" / "qs_foundation.c",
+    REPO_ROOT / "runtime" / "c" / "qs_libc.c",
+    REPO_ROOT / "runtime" / "c" / "qs_libc_extra.c",
+    REPO_ROOT / "runtime" / "c" / "qs_platform_extra.c",
+    REPO_ROOT / "runtime" / "c" / "qs_gcd.c",
+    REPO_ROOT / "runtime" / "c" / "qs_services.c",
+    REPO_ROOT / "runtime" / "c" / "qs_gles.c",
+    REPO_ROOT / "runtime" / "c" / "qs_texture_cache.c",
+    REPO_ROOT / "runtime" / "c" / "qs_angle.c",
+    REPO_ROOT / "runtime" / "c" / "qs_hooks.c",
+    REPO_ROOT / "runtime" / "c" / "qs_glsl.c",
+    REPO_ROOT / "runtime" / "c" / "qs_softgles.c",
+    REPO_ROOT / "runtime" / "c" / "qs_audio.c",
+    REPO_ROOT / "runtime" / "c" / "qs_audio_device.c",
+    REPO_ROOT / "runtime" / "c" / "qs_texture.c",
+    REPO_ROOT / "runtime" / "c" / "qs_shader.c",
+    REPO_ROOT / "runtime" / "c" / "qs_save.c",
+    REPO_ROOT / "runtime" / "c" / "qs_adapt.c",
+    REPO_ROOT / "runtime" / "c" / "qs_input.c",
+    REPO_ROOT / "runtime" / "c" / "qs_mixer.c",
+    REPO_ROOT / "runtime" / "c" / "qs_video.c",
+    REPO_ROOT / "runtime" / "c" / "qs_media.c",
+    REPO_ROOT / "runtime" / "c" / "qs_media_backend.c",
     REPO_ROOT / "runtime" / "c" / "qs_exec.c",
+    REPO_ROOT / "runtime" / "c" / "qs_host.c",
+    REPO_ROOT / "runtime" / "c" / "qs_host_sdl.c",
 ]
 RUNTIME_HEADERS = [
     REPO_ROOT / "runtime" / "c" / "qs_runtime.h",
@@ -39,7 +66,33 @@ RUNTIME_HEADERS = [
     REPO_ROOT / "runtime" / "c" / "qs_heap.h",
     REPO_ROOT / "runtime" / "c" / "qs_objc.h",
     REPO_ROOT / "runtime" / "c" / "qs_objc_bridge.h",
+    REPO_ROOT / "runtime" / "c" / "qs_cxx.h",
+    REPO_ROOT / "runtime" / "c" / "qs_vfs.h",
+    REPO_ROOT / "runtime" / "c" / "qs_foundation.h",
+    REPO_ROOT / "runtime" / "c" / "qs_libc.h",
+    REPO_ROOT / "runtime" / "c" / "qs_platform_extra.h",
+    REPO_ROOT / "runtime" / "c" / "qs_gcd.h",
+    REPO_ROOT / "runtime" / "c" / "qs_services.h",
+    REPO_ROOT / "runtime" / "c" / "qs_gles.h",
+    REPO_ROOT / "runtime" / "c" / "qs_texture_cache.h",
+    REPO_ROOT / "runtime" / "c" / "qs_angle.h",
+    REPO_ROOT / "runtime" / "c" / "qs_hooks.h",
+    REPO_ROOT / "runtime" / "c" / "qs_glsl.h",
+    REPO_ROOT / "runtime" / "c" / "qs_softgles.h",
+    REPO_ROOT / "runtime" / "c" / "qs_audio.h",
+    REPO_ROOT / "runtime" / "c" / "qs_audio_device.h",
+    REPO_ROOT / "runtime" / "c" / "qs_texture.h",
+    REPO_ROOT / "runtime" / "c" / "qs_shader.h",
+    REPO_ROOT / "runtime" / "c" / "qs_save.h",
+    REPO_ROOT / "runtime" / "c" / "qs_adapt.h",
+    REPO_ROOT / "runtime" / "c" / "qs_input.h",
+    REPO_ROOT / "runtime" / "c" / "qs_mixer.h",
+    REPO_ROOT / "runtime" / "c" / "qs_video.h",
+    REPO_ROOT / "runtime" / "c" / "qs_media.h",
+    REPO_ROOT / "runtime" / "c" / "qs_media_backend.h",
     REPO_ROOT / "runtime" / "c" / "qs_exec.h",
+    REPO_ROOT / "runtime" / "c" / "qs_host.h",
+    REPO_ROOT / "runtime" / "c" / "qs_host_sdl.h",
 ]
 CFLAGS = [
     "-std=c11",
@@ -50,6 +103,7 @@ CFLAGS = [
     "-Wextra",
     "-Werror",
     "-Wno-unused-label",
+    "-pthread",
 ]
 RUNTIME_CFLAGS = [
     "-std=c11",
@@ -60,6 +114,7 @@ RUNTIME_CFLAGS = [
     "-Wextra",
     "-Wpedantic",
     "-Werror",
+    "-pthread",
 ]
 INCLUDE_FLAG = "-I" + str(REPO_ROOT / "runtime" / "c")
 EXE_NAME = "QuarkstarFixture.exe" if os.name == "nt" else "QuarkstarFixture"
@@ -411,6 +466,8 @@ class BuildJob:
         exe = self.instance_dir / "bin" / EXE_NAME
         self._check_cancel()
         link_cmd = [self.compiler, *self.compile_objects, *self.runtime_inputs, "-o", str(exe)]
+        if not sys.platform.startswith("win"):
+            link_cmd.append("-pthread")
         if sys.platform.startswith("linux"):
             link_cmd.append("-lm")
         self._run_cmd(link_cmd, "E_LINK_FAILURE")

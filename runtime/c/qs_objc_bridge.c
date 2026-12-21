@@ -51,6 +51,11 @@ static int bridge_class_index_for_object(const QsObjcBridge *br,
     if (receiver == 0u) {
         return -1;
     }
+    if (br->cfstring_size != 0u && receiver >= br->cfstring_va &&
+        receiver < br->cfstring_va + br->cfstring_size &&
+        ((receiver - br->cfstring_va) % 4u) == 0u) {
+        return qs_objc_find_class_by_name(br->reg, "NSString");
+    }
     idx = qs_objc_find_class_by_va(br->reg, receiver);
     if (idx >= 0) {
         if (is_class != NULL) {
@@ -84,6 +89,30 @@ static uint32_t bridge_explicit_arg(const QsObjcBridge *br, const QsCpu *cpu,
     (void)qs_mem_read32(br->mem,
                         (sp + 4u * (uint32_t)(index - 2)) & 0xFFFFFFFFu, &v);
     return v;
+}
+
+uint32_t qs_objc_bridge_arg(const QsObjcBridge *br, const QsCpu *cpu,
+                            int kind, int index) {
+    if (br == NULL || cpu == NULL || index < 0) {
+        return 0u;
+    }
+    return bridge_explicit_arg(br, cpu, kind, index);
+}
+
+void qs_objc_bridge_set_host_hook(QsObjcBridge *br, QsObjcHostHook hook,
+                                  void *user) {
+    if (br != NULL) {
+        br->host_hook = hook;
+        br->host_hook_user = user;
+    }
+}
+
+void qs_objc_bridge_set_cfstring_range(QsObjcBridge *br, uint32_t va,
+                                       uint32_t size) {
+    if (br != NULL) {
+        br->cfstring_va = va;
+        br->cfstring_size = size;
+    }
 }
 
 static int bridge_alloc_object(QsObjcBridge *br, const QsObjcClass *cls,
@@ -321,6 +350,25 @@ int qs_objc_bridge_msg_send(QsObjcBridge *br, QsCpu *cpu, int kind) {
         cpu->r[15] = imp & ~1u;
         return QS_REDIRECT;
     }
+    if (br->host_hook != NULL) {
+        QsObjcHostCall call;
+        int st;
+        call.bridge = br;
+        call.cpu = cpu;
+        call.kind = kind;
+        call.receiver = receiver;
+        call.cls_idx = cls_idx;
+        call.is_class = is_class;
+        call.cls = cls_idx >= 0
+                      ? qs_objc_class_at(br->reg, (uint32_t)cls_idx)
+                      : NULL;
+        call.selector = selector;
+        call.handled = 0;
+        st = br->host_hook(br->host_hook_user, &call);
+        if (call.handled) {
+            return st;
+        }
+    }
     return bridge_host_fallback(br, cpu, kind, receiver, cls_idx, is_class,
                                 selector);
 }
@@ -368,7 +416,10 @@ static int shim_identity(void *user, QsCpu *cpu, QsGuestMemory *mem) {
 }
 
 static int shim_release(void *user, QsCpu *cpu, QsGuestMemory *mem) {
-    (void)user;
+    QsObjcBridge *br = (QsObjcBridge *)user;
+    if (br != NULL) {
+        br->release_calls++;
+    }
     (void)cpu;
     (void)mem;
     return QS_OK;
@@ -437,9 +488,133 @@ static int shim_end_catch(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     return QS_OK;
 }
 
-static int shim_sync(void *user, QsCpu *cpu, QsGuestMemory *mem) {
-    (void)user;
+static int shim_sync_enter(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsObjcBridge *br = (QsObjcBridge *)user;
     (void)mem;
+    if (br != NULL) {
+        if (br->sync_depth == 0u) {
+            br->sync_object = cpu->r[0];
+            br->sync_depth = 1u;
+        } else if (br->sync_object == cpu->r[0]) {
+            br->sync_depth++;
+        } else {
+            br->sync_mismatches++;
+        }
+        br->sync_enters++;
+    }
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_sync_exit(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsObjcBridge *br = (QsObjcBridge *)user;
+    (void)mem;
+    if (br != NULL) {
+        if (br->sync_depth > 0u && br->sync_object == cpu->r[0]) {
+            br->sync_depth--;
+        } else {
+            br->sync_mismatches++;
+        }
+        br->sync_exits++;
+    }
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_retain(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsObjcBridge *br = (QsObjcBridge *)user;
+    (void)cpu;
+    (void)mem;
+    if (br != NULL) {
+        br->retain_calls++;
+    }
+    return QS_OK;
+}
+
+static int shim_autorelease(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsObjcBridge *br = (QsObjcBridge *)user;
+    (void)cpu;
+    (void)mem;
+    if (br != NULL) {
+        br->autorelease_calls++;
+    }
+    return QS_OK;
+}
+
+static int shim_pool_push(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsObjcBridge *br = (QsObjcBridge *)user;
+    (void)cpu;
+    (void)mem;
+    if (br != NULL) {
+        br->autorelease_pushes++;
+    }
+    return QS_OK;
+}
+
+static int shim_pool_pop(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsObjcBridge *br = (QsObjcBridge *)user;
+    (void)cpu;
+    (void)mem;
+    if (br != NULL) {
+        br->autorelease_pops++;
+    }
+    return QS_OK;
+}
+
+/* Blocks: global/heap blocks pass through; stack blocks are copied to the
+ * guest heap (flags NEEDS_FREE, descriptor size at block+16 -> desc+4). */
+#define QS_BLOCK_NEEDS_FREE 0x01000000u
+#define QS_BLOCK_IS_GLOBAL 0x10000000u
+
+static int shim_block_copy(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsObjcBridge *br = (QsObjcBridge *)user;
+    uint32_t block = cpu->r[0];
+    uint32_t flags = 0u, desc = 0u, size = 0u;
+    uint8_t buf[16384];
+    if (block == 0u) {
+        cpu->r[0] = 0u;
+        return QS_OK;
+    }
+    if (qs_mem_read32(mem, block + 4u, &flags) != QS_OK ||
+        (flags & (QS_BLOCK_NEEDS_FREE | QS_BLOCK_IS_GLOBAL)) != 0u) {
+        cpu->r[0] = block;
+        return QS_OK;
+    }
+    if (qs_mem_read32(mem, block + 16u, &desc) != QS_OK || desc == 0u ||
+        qs_mem_read32(mem, desc + 4u, &size) != QS_OK || size < 16u ||
+        size > (uint32_t)sizeof buf) {
+        cpu->r[0] = block;
+        return QS_OK;
+    }
+    if (qs_mem_read(mem, block, buf, size) != QS_OK) {
+        cpu->r[0] = block;
+        return QS_OK;
+    }
+    flags |= QS_BLOCK_NEEDS_FREE;
+    memcpy(buf + 4u, &flags, 4u);
+    {
+        int err = QS_OK;
+        uint32_t copy = qs_heap_alloc(br->heap, size, 8u, &err);
+        if (copy == 0u) {
+            return err != QS_OK ? err : QS_ERR_NOMEM;
+        }
+        if (qs_mem_write(mem, copy, buf, size) != QS_OK) {
+            (void)qs_heap_free(br->heap, copy);
+            return QS_ERR_ARG;
+        }
+        cpu->r[0] = copy;
+    }
+    return QS_OK;
+}
+
+static int shim_block_release(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsObjcBridge *br = (QsObjcBridge *)user;
+    uint32_t block = cpu->r[0], flags = 0u;
+    if (block != 0u &&
+        qs_mem_read32(mem, block + 4u, &flags) == QS_OK &&
+        (flags & QS_BLOCK_NEEDS_FREE) != 0u && br->heap != NULL) {
+        (void)qs_heap_free(br->heap, block);
+    }
     cpu->r[0] = 0u;
     return QS_OK;
 }
@@ -490,11 +665,13 @@ int qs_objc_bridge_register(QsImportBridge *b, QsObjcBridge *br) {
         {"_objc_msgSendSuper2", shim_msg_send_super2},
         {"_objc_getClass", shim_get_class},
         {"_sel_registerName", shim_identity},
-        {"_objc_retain", shim_identity},
+        {"_objc_retain", shim_retain},
         {"_objc_retainAutorelease", shim_identity},
         {"_objc_retainAutoreleaseReturnValue", shim_identity},
         {"_objc_retainAutoreleasedReturnValue", shim_identity},
-        {"_objc_autorelease", shim_identity},
+        {"_objc_autorelease", shim_autorelease},
+        {"_objc_autoreleasePoolPush", shim_pool_push},
+        {"_objc_autoreleasePoolPop", shim_pool_pop},
         {"_objc_autoreleaseReturnValue", shim_identity},
         {"_objc_retainBlock", shim_identity},
         {"_objc_release", shim_release},
@@ -505,14 +682,18 @@ int qs_objc_bridge_register(QsImportBridge *b, QsObjcBridge *br) {
         {"_objc_copyStruct", shim_copy_struct},
         {"_objc_begin_catch", shim_begin_catch},
         {"_objc_end_catch", shim_end_catch},
-        {"_objc_sync_enter", shim_sync},
-        {"_objc_sync_exit", shim_sync},
+        {"_objc_sync_enter", shim_sync_enter},
+        {"_objc_sync_exit", shim_sync_exit},
         {"_objc_enumerationMutation", shim_noop},
         {"_objc_terminate", shim_noop},
         {"_class_getMethodImplementation", shim_class_get_method_impl},
         {"_class_respondsToSelector", shim_class_responds},
         {"_objc_exception_throw", shim_exception_throw},
         {"_objc_exception_rethrow", shim_exception_throw},
+        {"__Block_copy", shim_block_copy},
+        {"__Block_release", shim_block_release},
+        {"__Block_object_assign", shim_noop},
+        {"__Block_object_dispose", shim_noop},
     };
     uint32_t i;
     if (b == NULL || br == NULL) {

@@ -697,6 +697,28 @@ class ExternalBranchEmissionTests(unittest.TestCase):
         self.assertEqual(regs[15], 0)
         self.assertEqual(regs[0], 9)
 
+    def test_mid_function_resume_and_natural_return(self) -> None:
+        prog = [
+            ("movs", 0, 1),
+            ("adds_imm8", 0, 2),
+            ("adds_imm8", 0, 4),
+            ("adds_imm8", 0, 8),
+        ]
+        instrs = thumb.decode(thumb.encode(prog))
+        # Enter at the third instruction with r15 already inside the function.
+        regs = self.compile_and_run(
+            instrs, {0: 1, 13: 0x1000, 14: 0x501, 15: instrs[2]["addr"]}
+        )
+        self.assertEqual(regs[0], 13)
+        self.assertEqual(regs[15], 0x500)
+        self.assertEqual(regs[14], 0x501)
+        # Normal entry executes the whole function and returns via LR too.
+        regs = self.compile_and_run(
+            instrs, {0: 1, 13: 0x1000, 14: 0x501}
+        )
+        self.assertEqual(regs[0], 15)
+        self.assertEqual(regs[15], 0x500)
+
 
 if __name__ == "__main__":
     unittest.main()
