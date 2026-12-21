@@ -13,6 +13,18 @@
 
 #define QS_LIBC_HANDLE_MAGIC 0x51464C45u /* "QFLE" */
 
+/* POSIX strdup is not declared under strict C11 on all hosts (e.g. GCC 15 with
+ * -Werror=implicit-function-declaration on Linux). Use a local copy so this
+ * runtime builds unchanged on macOS, Linux and MinGW. */
+static char *lc_strdup(const char *s) {
+    size_t n = strlen(s) + 1u;
+    char *p = (char *)malloc(n);
+    if (p != NULL) {
+        memcpy(p, s, n);
+    }
+    return p;
+}
+
 static int lc_cstr(QsLibc *lc, uint32_t addr, char *out, uint32_t cap) {
     uint32_t i;
     if (out == NULL || cap == 0u) {
@@ -789,7 +801,7 @@ static int shim_setenv(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     snprintf(line, sizeof line, "%s=%s", name, value);
     idx = lc_env_index(lc, name);
     if (idx >= 0) {
-        char *p = strdup(line);
+        char *p = lc_strdup(line);
         if (p == NULL) {
             cpu->r[0] = 0xFFFFFFFFu;
             return QS_OK;
@@ -803,7 +815,7 @@ static int shim_setenv(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         cpu->r[0] = 0xFFFFFFFFu;
         return QS_OK;
     }
-    lc->env[lc->env_count] = strdup(line);
+    lc->env[lc->env_count] = lc_strdup(line);
     if (lc->env[lc->env_count] == NULL) {
         cpu->r[0] = 0xFFFFFFFFu;
         return QS_OK;
