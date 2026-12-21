@@ -1187,7 +1187,7 @@ static int gles_link_program(void *user, QsCpu *cpu, QsGuestMemory *mem) {
                                              sizeof glog, &glog_len);
             if (gp == NULL) {
                 ok = 0;
-                snprintf(log, sizeof log, "glsl: %s", glog);
+                snprintf(log, sizeof log, "glsl: %.153s", glog);
                 log_len = (uint32_t)strlen(log);
                 if (log_len >= sizeof log) {
                     log_len = (uint32_t)sizeof log - 1u;
