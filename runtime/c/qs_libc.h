@@ -66,7 +66,7 @@ typedef struct QsLibc {
     uint32_t strtok_slot;
     uint32_t next_ino;
     uint32_t assert_count;
-    char last_assert[192];
+    char last_assert[256];
     uint32_t stdout_bytes;
     QsLibcDir *dirs;
 } QsLibc;
