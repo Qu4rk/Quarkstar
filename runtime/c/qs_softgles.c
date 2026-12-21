@@ -723,6 +723,7 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
     float sx[3], sy[3], sz[3], invw[3];
     float area;
     int v, rc;
+    QsGlslExec tri_ex;
     uint32_t nv = qs_glsl_varying_count(p->glsl);
     uint32_t varying_bytes = nv * 4u * sizeof(float);
     uint32_t attr_count = qs_glsl_attrib_count(p->glsl);
@@ -737,10 +738,13 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
         varying_bytes = sizeof vvar[0];
         nv = SOFT_MAX_VARYINGS;
     }
-    base_ex->varyings = vvar[0];
+    /* Keep the per-triangle varying pointer local: storing it in the
+     * caller-owned base_ex would leave a dangling pointer after return. */
+    tri_ex = *base_ex;
+    tri_ex.varyings = vvar[0];
     for (v = 0; v < 3; v++) {
         float attrib4[QS_GLES_MAX_ATTRIBS * 4u];
-        QsGlslExec ex = *base_ex;
+        QsGlslExec ex = tri_ex;
         memset(attrib4, 0, sizeof attrib4);
         for (a = 0u; a < attr_count && a < QS_GLES_MAX_ATTRIBS; a++) {
             if (fetch_attrib(g, a, idx[v], attrib4 + a * 4u) != 0) {
@@ -890,7 +894,7 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
             float frag[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             float rgba[4] = {0.0f, 0.0f, 0.0f, 1.0f};
             float fc[4];
-            QsGlslExec fex = *base_ex;
+            QsGlslExec fex = tri_ex;
             uint32_t vi, ci;
             int ch;
             if (b0 < -1e-5f || b1 < -1e-5f || b2 < -1e-5f) {

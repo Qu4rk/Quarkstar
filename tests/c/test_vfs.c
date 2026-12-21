@@ -77,7 +77,7 @@ static int list_has(const ListResult *r, const char *name, int is_dir) {
 
 int main(void) {
     char cwd[256];
-    char base[256], bundle[256], data[256];
+    char base[320], bundle[340], data[340];
     char p[512], out[QS_VFS_PATH_MAX], host[QS_VFS_PATH_MAX];
     QsVfs vfs;
     int st, writable, is_dir;
