@@ -54,7 +54,7 @@ int qs_media_open(QsMediaPlayer *m, const char *url, uint32_t duration_ms,
     m->video_frames_emitted = 0u;
     m->state = QS_MEDIA_LOADING;
     m->load_calls++;
-    snprintf(m->last_log, sizeof m->last_log, "media: opened %s", m->url);
+    snprintf(m->last_log, sizeof m->last_log, "media: opened %.145s", m->url);
     return QS_OK;
 }
 
