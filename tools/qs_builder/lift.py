@@ -131,6 +131,8 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     uint32_t ran = 0u, steps = 0u;
     uint32_t frame_calls = 0u, frame_presents = 0u, frame_callbacks = 0u;
     uint64_t now_ms = 0u;
+    const char *touch_env = getenv("QS_HOST_TOUCH");
+    const char *shot_path = getenv("QS_HOST_SCREENSHOT");
     int st;
     fp = fopen(path, "rb");
     if (fp == NULL) {
@@ -151,6 +153,9 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     }
     fclose(fp);
     st = qs_host_init(&h, data, (uint32_t)len, bundle_root, data_root, "gangstar4");
+    if (st == QS_OK && getenv("QS_HOST_SOFT_GLES") != NULL && h.gles_initialized) {
+        st = qs_gles_soft_init(&h.gles, 480u, 320u);
+    }
     if (st == QS_OK) {
         st = qs_register_functions(&h.dispatch);
         if (st == QS_OK) st = qs_host_run_initializers(&h, 0u, &ran);
@@ -164,14 +169,53 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
         frame_calls++;
         frame_presents += fs.presents;
         frame_callbacks += fs.timers_ran;
+        if (touch_env != NULL && touch_env[0] != '\0') {
+            const char *p = touch_env;
+            while (*p != '\0') {
+                unsigned tf = 0u;
+                double tx = 0.0, ty = 0.0;
+                int used = 0;
+                if (sscanf(p, "%u,%lf,%lf%n", &tf, &tx, &ty, &used) == 3 && used > 0) {
+                    if (tf == frame_calls) {
+                        st = qs_host_deliver_touch(&h, (float)tx, (float)ty, 0u);
+                        if (st == QS_OK) st = qs_host_deliver_touch(&h, (float)tx, (float)ty, 2u);
+                        if (st != QS_OK) break;
+                    }
+                    p += used;
+                    while (*p == ';' || *p == ' ') p++;
+                } else {
+                    break;
+                }
+            }
+            if (st != QS_OK) break;
+        }
     }
-    printf("host status=%d returned=%d initializers=%u steps=%u dispatch_steps=%u stub_calls=%u redirects=%u unresolved_binds=%u import_missing_calls=%u import_missing=%s dispatch_missing_calls=%u last_missing_va=0x%08x foundation_missing=%u foundation_missing_name=%s gles_draws=%u gles_shaders=%u gles_programs=%u gles_links=%u present_calls=%u frames=%u frame_presents=%u frame_callbacks=%u host_objects=%u ui_delegate=0x%08x key_window=0x%08x root_vc=0x%08x became_active=%d layout_count=%u last_pc=0x%08x stage=%s init=%u last_error=%s\n",
-           st, st == QS_OK ? h.returned : 0, ran, steps, h.dispatch_steps, h.stub_calls, h.redirects, h.unresolved_binds, h.imports.missing_calls, h.imports.missing, h.dispatch.missing_calls, h.dispatch.last_missing_va, h.foundation.missing_selectors, h.foundation.last_missing, h.gles.draw_calls, h.gles.shader_creates, h.gles.program_creates, h.gles.program_links, h.foundation.present_calls, frame_calls, frame_presents, frame_callbacks, h.foundation.object_count, h.foundation.ui_delegate, h.foundation.key_window, h.foundation.root_vc, h.foundation.became_active, h.foundation.layout_count, (unsigned)h.cpu.r[15], h.stage != NULL ? h.stage : "?", (unsigned)h.initializer_index, h.last_error);
+    if (st == QS_OK && shot_path != NULL && shot_path[0] != '\0' && h.gles_initialized) {
+        uint32_t sw = 0u, sh = 0u;
+        const uint8_t *pix = qs_gles_default_pixels(&h.gles, &sw, &sh);
+        if (pix != NULL && sw > 0u && sh > 0u) {
+            FILE *out = fopen(shot_path, "wb");
+            if (out != NULL) {
+                uint32_t y, x;
+                fprintf(out, "P6\n%u %u\n255\n", (unsigned)sw, (unsigned)sh);
+                for (y = 0u; y < sh; y++) {
+                    for (x = 0u; x < sw; x++) {
+                        const uint8_t *px = pix + ((size_t)y * sw + x) * 4u;
+                        fwrite(px, 1, 3, out);
+                    }
+                }
+                fclose(out);
+            }
+        }
+    }
+    printf("host status=%d returned=%d initializers=%u steps=%u dispatch_steps=%u stub_calls=%u redirects=%u unresolved_binds=%u import_missing_calls=%u import_missing=%s dispatch_missing_calls=%u last_missing_va=0x%08x foundation_missing=%u foundation_missing_name=%s gles_draws=%u gles_shaders=%u gles_programs=%u gles_links=%u present_calls=%u frames=%u frame_presents=%u frame_callbacks=%u host_objects=%u ui_delegate=0x%08x key_window=0x%08x root_vc=0x%08x became_active=%d layout_count=%u touches_delivered=%u last_touch_target=0x%08x last_pc=0x%08x stage=%s init=%u last_error=%s\n",
+           st, st == QS_OK ? h.returned : 0, ran, steps, h.dispatch_steps, h.stub_calls, h.redirects, h.unresolved_binds, h.imports.missing_calls, h.imports.missing, h.dispatch.missing_calls, h.dispatch.last_missing_va, h.foundation.missing_selectors, h.foundation.last_missing, h.gles.draw_calls, h.gles.shader_creates, h.gles.program_creates, h.gles.program_links, h.foundation.present_calls, frame_calls, frame_presents, frame_callbacks, h.foundation.object_count, h.foundation.ui_delegate, h.foundation.key_window, h.foundation.root_vc, h.foundation.became_active, h.foundation.layout_count, h.foundation.touches_delivered, h.foundation.last_touch_target, (unsigned)h.cpu.r[15], h.stage != NULL ? h.stage : "?", (unsigned)h.initializer_index, h.last_error);
     if (st == QS_OK && h.last_error[0] != '\0') st = QS_ERR_FORMAT;
     qs_host_destroy(&h);
     free(data);
     return st == QS_OK ? 0 : 1;
 }
+
 '''
     )
     out.append("")
