@@ -506,6 +506,43 @@ static uint32_t hit_test_local(const QsFoundation *f, uint32_t view, float x,
     return view;
 }
 
+static void attach_root_view_to_window(QsFoundation *f, uint32_t window_obj,
+                                       uint32_t root_vc) {
+    const QsHostObject *re;
+    QsHostObject *we;
+    QsHostObject *ve;
+    uint32_t view;
+    uint32_t i;
+    int present = 0;
+    if (f == NULL || window_obj == 0u || root_vc == 0u) {
+        return;
+    }
+    re = qs_foundation_find_host(f, root_vc);
+    view = re != NULL ? re->view_obj : 0u;
+    if (view == 0u) {
+        return;
+    }
+    we = qs_foundation_ensure_host(f, window_obj, "UIWindow");
+    if (we == NULL) {
+        return;
+    }
+    for (i = 0u; i < we->item_count; i++) {
+        if (we->items[i] == view) {
+            present = 1;
+            break;
+        }
+    }
+    if (!present) {
+        (void)items_push(we, view);
+    }
+    ve = qs_foundation_ensure_host(f, view, "UIView");
+    if (ve != NULL) {
+        ve->parent = window_obj;
+        ve->window_obj = window_obj;
+    }
+    mark_layout(f, view);
+}
+
 int qs_foundation_hit_test(const QsFoundation *f, uint32_t root, float x,
                            float y, uint32_t *hit_out) {
     const QsHostObject *e;
@@ -1443,6 +1480,34 @@ static int handle_array(QsFoundation *f, QsObjcHostCall *call, int is_class) {
             entry->item_count = src->item_count;
         }
         return ret_u32(call, call->receiver);
+    }
+    if (strcmp(sel, "countByEnumeratingWithState:objects:count:") == 0) {
+        uint32_t state_ptr = call->cpu->r[2];
+        uint32_t stackbuf = call->cpu->r[3];
+        uint32_t count_arg = 0u;
+        uint32_t idx = 0u;
+        uint32_t n = 0u;
+        uint32_t i;
+        (void)qs_mem_read32(f->mem, call->cpu->r[13], &count_arg);
+        if (state_ptr != 0u) {
+            (void)qs_mem_read32(f->mem, state_ptr, &idx);
+        }
+        if (stackbuf == 0u || count_arg == 0u || idx >= entry->item_count) {
+            return ret_u32(call, 0u);
+        }
+        n = entry->item_count - idx;
+        if (n > count_arg) {
+            n = count_arg;
+        }
+        for (i = 0u; i < n; i++) {
+            (void)qs_mem_write32(f->mem, stackbuf + 4u * i, entry->items[idx + i]);
+        }
+        if (state_ptr != 0u) {
+            (void)qs_mem_write32(f->mem, state_ptr, idx + n);
+            (void)qs_mem_write32(f->mem, state_ptr + 4u, stackbuf);
+            (void)qs_mem_write32(f->mem, state_ptr + 8u, state_ptr);
+        }
+        return ret_u32(call, n);
     }
     if (strcmp(sel, "count") == 0) {
         return ret_u32(call, entry->item_count);
@@ -3445,6 +3510,7 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             if (re != NULL && re->view_obj != 0u) {
                 mark_layout(f, re->view_obj);
             }
+            attach_root_view_to_window(f, call->receiver, root);
             call->handled = 1;
             return QS_OK;
         }
@@ -3458,6 +3524,7 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             if (re != NULL && re->view_obj != 0u) {
                 mark_layout(f, re->view_obj);
             }
+            attach_root_view_to_window(f, call->receiver, f->root_vc);
             call->handled = 1;
             return QS_OK;
         }

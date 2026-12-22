@@ -320,6 +320,35 @@ int main(void) {
         CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
         CHECK(strcmp(buf, "item") == 0);
     }
+    /* Fast enumeration: countByEnumeratingWithState:objects:count:. */
+    {
+        uint32_t sel_enum = add_sel(&mem, 60,
+                                    "countByEnumeratingWithState:objects:count:");
+        uint32_t item2 = qs_foundation_make_nsstring(&f, "item2");
+        uint32_t state = 0x24200u, items = 0x24300u, v = 0u;
+        (void)item2;
+        CHECK(send1(&ob, &cpu, arr, sels[11], item2) == QS_OK);
+        CHECK(send0(&ob, &cpu, arr, sels[9], QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 2u);
+        w32(&mem, state, 0u);
+        w32(&mem, 0x24000u, 1u);
+        CHECK(send2(&ob, &cpu, arr, sel_enum, state, items) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+        CHECK(qs_mem_read32(&mem, items, &v) == QS_OK);
+        CHECK(v != 0u);
+        CHECK(qs_mem_read32(&mem, state, &v) == QS_OK);
+        CHECK(v == 1u);
+        CHECK(qs_mem_read32(&mem, state + 4u, &v) == QS_OK);
+        CHECK(v == items);
+        CHECK(qs_mem_read32(&mem, state + 8u, &v) == QS_OK);
+        CHECK(v == state);
+        CHECK(send2(&ob, &cpu, arr, sel_enum, state, items) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+        CHECK(qs_mem_read32(&mem, items, &v) == QS_OK);
+        CHECK(v != 0u);
+        CHECK(send2(&ob, &cpu, arr, sel_enum, state, items) == QS_OK);
+        CHECK(cpu.r[0] == 0u);
+    }
     /* NSMutableDictionary. */
     {
         uint32_t cls = cls_va(&reg, "NSMutableDictionary");
