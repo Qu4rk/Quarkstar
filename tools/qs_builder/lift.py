@@ -133,6 +133,8 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     uint64_t now_ms = 0u;
     const char *touch_env = getenv("QS_HOST_TOUCH");
     const char *shot_path = getenv("QS_HOST_SCREENSHOT");
+    const char *frame_ms_env = getenv("QS_HOST_FRAME_MS");
+    unsigned long frame_ms = 16ul;
     int st;
     fp = fopen(path, "rb");
     if (fp == NULL) {
@@ -152,6 +154,10 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
         return 2;
     }
     fclose(fp);
+    if (frame_ms_env != NULL && frame_ms_env[0] != '\0') {
+        frame_ms = strtoul(frame_ms_env, NULL, 0);
+        if (frame_ms == 0ul) frame_ms = 16ul;
+    }
     st = qs_host_init(&h, data, (uint32_t)len, bundle_root, data_root, "gangstar4");
     if (st == QS_OK && getenv("QS_HOST_SOFT_GLES") != NULL && h.gles_initialized) {
         st = qs_gles_soft_init(&h.gles, 480u, 320u);
@@ -163,7 +169,7 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     }
     while (st == QS_OK && frame_calls < frames) {
         QsHostFrameStats fs;
-        now_ms += 16u;
+        now_ms += (uint64_t)frame_ms;
         st = qs_host_frame(&h, now_ms, &fs);
         if (st != QS_OK) break;
         frame_calls++;
@@ -192,7 +198,18 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     }
     if (st == QS_OK && shot_path != NULL && shot_path[0] != '\0' && h.gles_initialized) {
         uint32_t sw = 0u, sh = 0u;
-        const uint8_t *pix = qs_gles_default_pixels(&h.gles, &sw, &sh);
+        const uint8_t *pix = NULL;
+        if (h.gles.bound_framebuffer != 0u) {
+            const QsGlFramebuffer *fb = qs_gles_find_framebuffer(&h.gles, h.gles.bound_framebuffer);
+            if (fb != NULL && fb->color != NULL && fb->width > 0u && fb->height > 0u) {
+                sw = fb->width;
+                sh = fb->height;
+                pix = fb->color;
+            }
+        }
+        if (pix == NULL) {
+            pix = qs_gles_default_pixels(&h.gles, &sw, &sh);
+        }
         if (pix != NULL && sw > 0u && sh > 0u) {
             FILE *out = fopen(shot_path, "wb");
             if (out != NULL) {
@@ -206,6 +223,76 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
                 }
                 fclose(out);
             }
+        }
+    }
+    if (getenv("QS_HOST_DUMP_STATE") != NULL) {
+        uint32_t di;
+        uint32_t tcount = 0u, bcount = 0u, fcount = 0u;
+        const QsHostObject *rv = qs_foundation_find_host(&h.foundation, h.foundation.root_vc);
+        const QsHostObject *kw = qs_foundation_find_host(&h.foundation, h.foundation.key_window);
+        fprintf(stderr, "QS_STATE foundation_objects=%u key_window=0x%08x root_vc=0x%08x layout_count=%u\n",
+                h.foundation.object_count, h.foundation.key_window, h.foundation.root_vc, h.foundation.layout_count);
+        fprintf(stderr, "QS_HIER root_vc=0x%08x cls=%s view_obj=0x%08x parent=0x%08x window_obj=0x%08x items=%u; key_window=0x%08x items=%u\n",
+                h.foundation.root_vc, rv != NULL ? rv->cls : "?", rv != NULL ? rv->view_obj : 0u,
+                rv != NULL ? rv->parent : 0u, rv != NULL ? rv->window_obj : 0u,
+                rv != NULL ? rv->item_count : 0u, h.foundation.key_window, kw != NULL ? kw->item_count : 0u);
+        for (di = 0u; di < h.foundation.object_count; di++) {
+            const QsHostObject *o = &h.foundation.objects[di];
+            if (o->kind == QS_HOST_VIEW) {
+                fprintf(stderr, "QS_VIEW i=%u obj=0x%08x cls=%s parent=0x%08x items=%u frame=%.1f,%.1f,%.1f,%.1f hidden=%d ui=%d win=0x%08x\n",
+                        di, o->obj, o->cls, o->parent, o->item_count,
+                        (double)o->frame_x, (double)o->frame_y, (double)o->frame_w, (double)o->frame_h,
+                        o->hidden, o->user_interaction, o->window_obj);
+            }
+        }
+        for (di = 0u; di < QS_GLES_MAX_TEXTURES; di++) if (h.gles.textures[di].used) tcount++;
+        for (di = 0u; di < QS_GLES_MAX_BUFFERS; di++) if (h.gles.buffers[di].used) bcount++;
+        for (di = 0u; di < QS_GLES_MAX_FRAMEBUFFERS; di++) if (h.gles.framebuffers[di].used) fcount++;
+        fprintf(stderr, "QS_GL real=%d soft=%d angle=%d draws=%u arrays=%u elements=%u clears=%u compiles=%u compile_fail=%u links=%u link_fail=%u tex_image=%u tex_sub=%u comp_tex=%u comp_sub=%u tex_decode=%u/%u/%u cache=%u/%u/%u textures=%u buffers=%u framebuffers=%u current_program=%u bound_tex=%u bound_fb=%u bound_elem=%u viewport=%d,%d,%d,%d clear=%.2f,%.2f,%.2f,%.2f enabled=%u\n",
+                h.gles.real_active, h.gles.soft != NULL ? 1 : 0, h.angle.active,
+                h.gles.draw_calls, h.gles.draw_arrays_calls, h.gles.draw_elements_calls, h.gles.clear_calls,
+                h.gles.shader_compiles, h.gles.shader_compile_failures, h.gles.program_links, h.gles.program_link_failures,
+                h.gles.tex_image_calls, h.gles.tex_sub_image_calls, h.gles.compressed_tex_calls, h.gles.compressed_tex_sub_calls,
+                h.gles.tex_decode_attempts, h.gles.tex_decode_ok, h.gles.tex_decode_failures,
+                h.gles.texture_cache_hits, h.gles.texture_cache_misses, h.gles.texture_cache_stores,
+                tcount, bcount, fcount, h.gles.current_program, h.gles.bound_texture, h.gles.bound_framebuffer, h.gles.bound_element_buffer,
+                h.gles.viewport[0], h.gles.viewport[1], h.gles.viewport[2], h.gles.viewport[3],
+                (double)h.gles.clear_color[0], (double)h.gles.clear_color[1], (double)h.gles.clear_color[2], (double)h.gles.clear_color[3],
+                h.gles.enabled_count);
+        for (di = 0u; di < QS_GLES_MAX_TEXTURES; di++) {
+            if (h.gles.textures[di].used) {
+                const QsGlTexture *t = &h.gles.textures[di];
+                fprintf(stderr, "QS_TEX name=%u w=%u h=%u fmt=0x%x type=0x%x bytes=%u comp=%d rgba_len=%u decfmt=0x%x\n",
+                        t->name, t->width, t->height, t->internal_format, t->type, t->bytes, t->compressed, t->rgba_len, t->decoded_format);
+            }
+        }
+        for (di = 0u; di < QS_GLES_MAX_PROGRAMS; di++) {
+            if (h.gles.programs[di].used) {
+                const QsGlProgram *pr = &h.gles.programs[di];
+                fprintf(stderr, "QS_PROG name=%u link=%d glsl=%d attribs=%u uniforms=%u log=%s\n",
+                        pr->name, pr->link_ok, pr->glsl != NULL ? 1 : 0,
+                        pr->glsl != NULL ? qs_glsl_attrib_count(pr->glsl) : 0u,
+                        pr->glsl != NULL ? qs_glsl_uniform_count(pr->glsl) : 0u,
+                        pr->log[0] != '\0' ? pr->log : "-");
+            }
+        }
+        for (di = 0u; di < QS_GLES_MAX_FRAMEBUFFERS; di++) {
+            if (h.gles.framebuffers[di].used) {
+                const QsGlFramebuffer *fb = &h.gles.framebuffers[di];
+                uint32_t fnz = 0u, fi;
+                if (fb->color != NULL && fb->width > 0u && fb->height > 0u) {
+                    for (fi = 0u; fi < fb->width * fb->height; fi++) {
+                        const uint8_t *fp = fb->color + fi * 4u;
+                        if (fp[0] || fp[1] || fp[2]) fnz++;
+                    }
+                }
+                fprintf(stderr, "QS_FBO name=%u w=%u h=%u color_tex=%u color_rb=%u depth_rb=%u alloc=%ux%u nonzero=%u\n",
+                        fb->name, fb->width, fb->height, fb->color_texture, fb->color_rb, fb->depth_rb, fb->alloc_w, fb->alloc_h, fnz);
+            }
+        }
+        fprintf(stderr, "QS_VFS memory_files=%u\n", h.vfs.file_count);
+        for (di = 0u; di < h.vfs.file_count && di < 64u; di++) {
+            fprintf(stderr, "QS_VFS_FILE path=%s size=%u dir=%d\n", h.vfs.files[di].path, h.vfs.files[di].size, h.vfs.files[di].is_dir);
         }
     }
     printf("host status=%d returned=%d initializers=%u steps=%u dispatch_steps=%u stub_calls=%u redirects=%u unresolved_binds=%u import_missing_calls=%u import_missing=%s dispatch_missing_calls=%u last_missing_va=0x%08x foundation_missing=%u foundation_missing_name=%s gles_draws=%u gles_shaders=%u gles_programs=%u gles_links=%u present_calls=%u frames=%u frame_presents=%u frame_callbacks=%u host_objects=%u ui_delegate=0x%08x key_window=0x%08x root_vc=0x%08x became_active=%d layout_count=%u touches_delivered=%u last_touch_target=0x%08x last_pc=0x%08x stage=%s init=%u last_error=%s\n",

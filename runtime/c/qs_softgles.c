@@ -24,6 +24,10 @@
 #define SOFT_MAX_VARYINGS 24u
 #define SOFT_MAX_VERTICES (1u << 20)
 
+#define GL_POINTS 0x0000u
+#define GL_LINES 0x0001u
+#define GL_LINE_LOOP 0x0002u
+#define GL_LINE_STRIP 0x0003u
 #define GL_TRIANGLES 0x0004u
 #define GL_TRIANGLE_STRIP 0x0005u
 #define GL_TRIANGLE_FAN 0x0006u
@@ -970,6 +974,189 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
     }
 }
 
+static void shade_line(QsGles *g, SoftTarget *t, QsGlProgram *p,
+                       QsGlslExec *base_ex, const uint32_t idx[2], int point) {
+    float pos[2][4];
+    float vvar[2][SOFT_MAX_VARYINGS * 4u];
+    float sx[2], sy[2], sz[2], invw[2];
+    uint32_t nv = qs_glsl_varying_count(p->glsl);
+    uint32_t varying_bytes = nv * 4u * sizeof(float);
+    uint32_t attr_count = qs_glsl_attrib_count(p->glsl);
+    uint32_t a, vi, ci;
+    int v, rc, ch;
+    int minx, maxx, miny, maxy, px, py;
+    int use_depth = is_enabled(g, GL_DEPTH_TEST);
+    int use_blend = is_enabled(g, GL_BLEND);
+    float vx, vy, vw, vh, dx, dy, len2;
+    QsGlslExec tri_ex;
+    if (varying_bytes > sizeof vvar[0]) {
+        varying_bytes = sizeof vvar[0];
+        nv = SOFT_MAX_VARYINGS;
+    }
+    tri_ex = *base_ex;
+    tri_ex.varyings = vvar[0];
+    for (v = 0; v < 2; v++) {
+        float attrib4[QS_GLES_MAX_ATTRIBS * 4u];
+        QsGlslExec ex = tri_ex;
+        memset(attrib4, 0, sizeof attrib4);
+        for (a = 0u; a < attr_count && a < QS_GLES_MAX_ATTRIBS; a++) {
+            if (fetch_attrib(g, a, idx[v], attrib4 + a * 4u) != 0) {
+                attrib4[a * 4u + 0u] = 0.0f;
+                attrib4[a * 4u + 1u] = 0.0f;
+                attrib4[a * 4u + 2u] = 0.0f;
+                attrib4[a * 4u + 3u] = 1.0f;
+            }
+        }
+        memset(vvar[v], 0, varying_bytes);
+        ex.attrib_values = attrib4;
+        ex.varyings = vvar[v];
+        rc = qs_glsl_run_vertex(p->glsl, &ex, pos[v]);
+        if (rc != 0) {
+            return;
+        }
+        if (!(pos[v][3] > 1e-7f)) {
+            return;
+        }
+    }
+    vx = (float)g->viewport[0];
+    vy = (float)g->viewport[1];
+    vw = (float)g->viewport[2];
+    vh = (float)g->viewport[3];
+    if (vw <= 0.0f || vh <= 0.0f) {
+        return;
+    }
+    for (v = 0; v < 2; v++) {
+        invw[v] = 1.0f / pos[v][3];
+        sx[v] = vx + (pos[v][0] * invw[v] * 0.5f + 0.5f) * vw;
+        sy[v] = vy + (pos[v][1] * invw[v] * 0.5f + 0.5f) * vh;
+        sz[v] = clampf(pos[v][2] * invw[v] * 0.5f + 0.5f, 0.0f, 1.0f);
+    }
+    dx = sx[1] - sx[0];
+    dy = sy[1] - sy[0];
+    len2 = dx * dx + dy * dy;
+    {
+        float bx0 = sx[0] < sx[1] ? sx[0] : sx[1];
+        float bx1 = sx[0] > sx[1] ? sx[0] : sx[1];
+        float by0 = sy[0] < sy[1] ? sy[0] : sy[1];
+        float by1 = sy[0] > sy[1] ? sy[0] : sy[1];
+        float clip_x0 = 0.0f, clip_y0 = 0.0f;
+        float clip_x1 = (float)t->w, clip_y1 = (float)t->h;
+        if (point || len2 < 1e-12f) {
+            bx0 -= 1.0f;
+            bx1 += 1.0f;
+            by0 -= 1.0f;
+            by1 += 1.0f;
+        } else {
+            bx0 -= 1.0f;
+            bx1 += 1.0f;
+            by0 -= 1.0f;
+            by1 += 1.0f;
+        }
+        if (vx > clip_x0) clip_x0 = vx;
+        if (vy > clip_y0) clip_y0 = vy;
+        if (vx + vw < clip_x1) clip_x1 = vx + vw;
+        if (vy + vh < clip_y1) clip_y1 = vy + vh;
+        if (is_enabled(g, GL_SCISSOR_TEST)) {
+            float scx0 = (float)g->scissor[0], scy0 = (float)g->scissor[1];
+            float scx1 = scx0 + (float)g->scissor[2];
+            float scy1 = scy0 + (float)g->scissor[3];
+            if (scx0 > clip_x0) clip_x0 = scx0;
+            if (scy0 > clip_y0) clip_y0 = scy0;
+            if (scx1 < clip_x1) clip_x1 = scx1;
+            if (scy1 < clip_y1) clip_y1 = scy1;
+        }
+        if (bx0 < clip_x0) bx0 = clip_x0;
+        if (by0 < clip_y0) by0 = clip_y0;
+        if (bx1 > clip_x1) bx1 = clip_x1;
+        if (by1 > clip_y1) by1 = clip_y1;
+        minx = (int)floorf(bx0);
+        maxx = (int)ceilf(bx1);
+        miny = (int)floorf(by0);
+        maxy = (int)ceilf(by1);
+        if (minx < 0) minx = 0;
+        if (miny < 0) miny = 0;
+        if (maxx > (int)t->w) maxx = (int)t->w;
+        if (maxy > (int)t->h) maxy = (int)t->h;
+    }
+    for (py = miny; py < maxy; py++) {
+        for (px = minx; px < maxx; px++) {
+            float fx = (float)px + 0.5f;
+            float fy = (float)py + 0.5f;
+            float tt = 0.0f;
+            float qx = sx[0], qy = sy[0];
+            float z, iw;
+            float interp[SOFT_MAX_VARYINGS * 4u];
+            float frag[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            float rgba[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            float fc[4];
+            float k0, k1;
+            QsGlslExec fex = tri_ex;
+            if (len2 > 1e-12f) {
+                tt = ((fx - sx[0]) * dx + (fy - sy[0]) * dy) / len2;
+                if (tt < 0.0f) tt = 0.0f;
+                if (tt > 1.0f) tt = 1.0f;
+                qx = sx[0] + tt * dx;
+                qy = sy[0] + tt * dy;
+            }
+            if ((fx - qx) * (fx - qx) + (fy - qy) * (fy - qy) > 0.8f) {
+                continue;
+            }
+            z = sz[0] * (1.0f - tt) + sz[1] * tt;
+            if (use_depth && !depth_pass(g->depth_func, z,
+                                         t->depth[(size_t)py * t->w + (uint32_t)px])) {
+                continue;
+            }
+            iw = invw[0] * (1.0f - tt) + invw[1] * tt;
+            if (!(fabsf(iw) > 1e-12f)) {
+                continue;
+            }
+            k0 = (1.0f - tt) * invw[0] / iw;
+            k1 = tt * invw[1] / iw;
+            for (vi = 0u; vi < nv; vi++) {
+                for (ci = 0u; ci < 4u; ci++) {
+                    uint32_t off = vi * 4u + ci;
+                    interp[off] = k0 * vvar[0][off] + k1 * vvar[1][off];
+                }
+            }
+            fc[0] = fx;
+            fc[1] = fy;
+            fc[2] = z;
+            fc[3] = iw;
+            fex.varyings = interp;
+            fex.attrib_values = NULL;
+            if (qs_glsl_run_fragment(p->glsl, &fex, interp, fc, rgba) != 0) {
+                continue;
+            }
+            for (ch = 0; ch < 4; ch++) {
+                if (!(rgba[ch] == rgba[ch])) rgba[ch] = 0.0f;
+                rgba[ch] = clampf(rgba[ch], 0.0f, 1.0f);
+            }
+            {
+                uint8_t *dst = t->color + ((size_t)py * t->w + (uint32_t)px) * 4u;
+                if (use_blend) {
+                    float d[4];
+                    d[0] = (float)dst[0] / 255.0f;
+                    d[1] = (float)dst[1] / 255.0f;
+                    d[2] = (float)dst[2] / 255.0f;
+                    d[3] = (float)dst[3] / 255.0f;
+                    for (ch = 0; ch < 4; ch++) {
+                        float sf = blend_channel(g->blend_src, rgba, d, ch);
+                        float df = blend_channel(g->blend_dst, rgba, d, ch);
+                        frag[ch] = clampf(rgba[ch] * sf + d[ch] * df, 0.0f, 1.0f);
+                    }
+                    for (ch = 0; ch < 4; ch++) dst[ch] = to_byte(frag[ch]);
+                } else {
+                    for (ch = 0; ch < 4; ch++) dst[ch] = to_byte(rgba[ch]);
+                }
+            }
+            if (use_depth && g->depth_mask != 0) {
+                t->depth[(size_t)py * t->w + (uint32_t)px] = z;
+            }
+            g->soft->fragments++;
+        }
+    }
+}
+
 static int soft_draw_indices(QsGles *g, uint32_t mode, const uint32_t *idx,
                              uint32_t count) {
     SoftTarget t;
@@ -995,6 +1182,46 @@ static int soft_draw_indices(QsGles *g, uint32_t mode, const uint32_t *idx,
     g->soft->draws++;
     g->soft->vertices += count;
     switch (mode) {
+    case GL_POINTS:
+        for (i = 0u; i < count; i++) {
+            uint32_t pt[2];
+            pt[0] = idx[i];
+            pt[1] = idx[i];
+            shade_line(g, &t, p, &base_ex, pt, 1);
+        }
+        break;
+    case GL_LINES:
+        for (i = 0u; i + 1u < count; i += 2u) {
+            uint32_t seg[2];
+            seg[0] = idx[i];
+            seg[1] = idx[i + 1u];
+            shade_line(g, &t, p, &base_ex, seg, 0);
+        }
+        break;
+    case GL_LINE_STRIP:
+        for (i = 0u; i + 1u < count; i++) {
+            uint32_t seg[2];
+            seg[0] = idx[i];
+            seg[1] = idx[i + 1u];
+            shade_line(g, &t, p, &base_ex, seg, 0);
+        }
+        break;
+    case GL_LINE_LOOP:
+        if (count >= 2u) {
+            for (i = 0u; i + 1u < count; i++) {
+                uint32_t seg[2];
+                seg[0] = idx[i];
+                seg[1] = idx[i + 1u];
+                shade_line(g, &t, p, &base_ex, seg, 0);
+            }
+            {
+                uint32_t seg[2];
+                seg[0] = idx[count - 1u];
+                seg[1] = idx[0];
+                shade_line(g, &t, p, &base_ex, seg, 0);
+            }
+        }
+        break;
     case GL_TRIANGLES:
         for (i = 0u; i + 2u < count; i += 3u) {
             uint32_t tri[3];
@@ -1065,7 +1292,8 @@ int qs_gles_soft_draw_elements(QsGles *g, uint32_t mode, uint32_t count,
                                uint32_t type, uint32_t indices) {
     uint32_t *idx;
     const uint8_t *src = NULL;
-    uint32_t src_len = 0u, i;
+    uint8_t *client = NULL;
+    uint32_t src_len = 0u, i, ebytes;
     if (g == NULL || g->soft == NULL) {
         return QS_OK;
     }
@@ -1075,6 +1303,7 @@ int qs_gles_soft_draw_elements(QsGles *g, uint32_t mode, uint32_t count,
     if (type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_BYTE) {
         return QS_OK;
     }
+    ebytes = type == GL_UNSIGNED_SHORT ? 2u : 1u;
     if (g->bound_element_buffer != 0u) {
         const QsGlBuffer *b = qs_gles_find_buffer(g, g->bound_element_buffer);
         if (b == NULL || b->data == NULL || indices > b->size) {
@@ -1083,15 +1312,31 @@ int qs_gles_soft_draw_elements(QsGles *g, uint32_t mode, uint32_t count,
         src = b->data + indices;
         src_len = b->size - indices;
     } else {
-        /* Client-side indices are not part of GLES 2.0 core; reject cleanly. */
-        (void)indices;
-        return QS_OK;
+        /* Compatibility path observed in the real guest: glDrawElements with
+         * a guest pointer and no bound element buffer. Copy the client-side
+         * index bytes from guest memory. */
+        uint64_t bytes = (uint64_t)count * ebytes;
+        if (g->mem == NULL || indices == 0u || bytes > SOFT_MAX_VERTICES * 4u) {
+            return QS_OK;
+        }
+        client = (uint8_t *)malloc((size_t)bytes);
+        if (client == NULL) {
+            return QS_ERR_NOMEM;
+        }
+        if (qs_mem_read(g->mem, indices, client, (uint32_t)bytes) != QS_OK) {
+            free(client);
+            return QS_OK;
+        }
+        src = client;
+        src_len = (uint32_t)bytes;
     }
-    if ((uint64_t)count * (type == GL_UNSIGNED_SHORT ? 2u : 1u) > src_len) {
+    if ((uint64_t)count * ebytes > src_len) {
+        free(client);
         return QS_OK;
     }
     idx = (uint32_t *)malloc((size_t)count * sizeof(uint32_t));
     if (idx == NULL) {
+        free(client);
         return QS_ERR_NOMEM;
     }
     for (i = 0u; i < count; i++) {
@@ -1105,5 +1350,6 @@ int qs_gles_soft_draw_elements(QsGles *g, uint32_t mode, uint32_t count,
     }
     soft_draw_indices(g, mode, idx, count);
     free(idx);
+    free(client);
     return QS_OK;
 }

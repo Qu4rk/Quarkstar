@@ -503,11 +503,97 @@ static void test_textured_quad(void) {
     qs_mem_destroy(&mem);
 }
 
+static void test_client_indices_and_line_loop(void) {
+    QsGuestMemory mem;
+    QsHeap heap;
+    QsGles g;
+    QsImportBridge ib;
+    QsCpu cpu;
+    static const char vs[] =
+        "attribute vec4 a_position;\n"
+        "void main(){ gl_Position = a_position; }\n";
+    static const char fs[] =
+        "precision mediump float;\n"
+        "uniform vec4 u_color;\n"
+        "void main(){ gl_FragColor = u_color; }\n";
+    uint32_t sh_v, sh_f, prog, loc_color, loc_attr, v = 0u;
+    const uint8_t *px;
+    uint32_t w = 0u, h = 0u;
+    float verts[8] = {-1.0f, -0.5f, 0.0f, 1.0f,
+                      1.0f,  -0.5f, 0.0f, 1.0f};
+    uint16_t idx[2] = {0u, 1u};
+    uint32_t i;
+    CHECK(qs_mem_init(&mem) == QS_OK);
+    CHECK(qs_mem_map(&mem, 0x10000u, 0x30000u, NULL, 0u,
+                     QS_PROT_READ | QS_PROT_WRITE, "sg") == QS_OK);
+    CHECK(qs_heap_init(&heap, &mem, 0x60000000u, 0x100000u) == QS_OK);
+    qs_gles_init(&g, &mem, &heap);
+    CHECK(qs_gles_soft_init(&g, 16u, 16u) == QS_OK);
+    CHECK(qs_import_init(&ib) == QS_OK);
+    CHECK(qs_gles_register_imports(&ib, &g) == QS_OK);
+    qs_cpu_reset(&cpu);
+    sh_v = make_shader(&ib, &mem, &cpu, 0x8B31u, vs, 0x10000u);
+    sh_f = make_shader(&ib, &mem, &cpu, 0x8B30u, fs, 0x11000u);
+    CHECK(call4(&ib, &mem, &cpu, "_glCreateProgram", 0, 0, 0, 0) == QS_OK);
+    prog = cpu.r[0];
+    CHECK(call4(&ib, &mem, &cpu, "_glAttachShader", prog, sh_v, 0, 0) == QS_OK);
+    CHECK(call4(&ib, &mem, &cpu, "_glAttachShader", prog, sh_f, 0, 0) == QS_OK);
+    CHECK(call4(&ib, &mem, &cpu, "_glLinkProgram", prog, 0, 0, 0) == QS_OK);
+    CHECK(call4(&ib, &mem, &cpu, "_glGetProgramiv", prog, 0x8B82u, 0x21300u,
+                0) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x21300u, &v) == QS_OK && v == 1u);
+    CHECK(call4(&ib, &mem, &cpu, "_glUseProgram", prog, 0, 0, 0) == QS_OK);
+    qs_mem_write(&mem, 0x22000u, "a_position", 11u);
+    CHECK(call4(&ib, &mem, &cpu, "_glGetAttribLocation", prog, 0x22000u, 0,
+                0) == QS_OK);
+    loc_attr = cpu.r[0];
+    qs_mem_write(&mem, 0x22000u, "u_color", 8u);
+    CHECK(call4(&ib, &mem, &cpu, "_glGetUniformLocation", prog, 0x22000u, 0,
+                0) == QS_OK);
+    loc_color = cpu.r[0];
+    for (i = 0u; i < 8u; i++) {
+        put_float(&mem, 0x24000u + i * 4u, verts[i]);
+    }
+    qs_mem_write(&mem, 0x24500u, idx, sizeof idx);
+    put_float(&mem, 0x23000u, 0.0f);
+    put_float(&mem, 0x23004u, 1.0f);
+    put_float(&mem, 0x23008u, 0.0f);
+    put_float(&mem, 0x2300Cu, 1.0f);
+    CHECK(call4(&ib, &mem, &cpu, "_glUniform4fv", loc_color, 1u, 0x23000u, 0) ==
+          QS_OK);
+    g.clear_color[0] = 0.0f;
+    g.clear_color[1] = 0.0f;
+    g.clear_color[2] = 1.0f;
+    g.clear_color[3] = 1.0f;
+    CHECK(qs_gles_soft_clear(&g, 0x4000u) == QS_OK);
+    CHECK(call4(&ib, &mem, &cpu, "_glEnableVertexAttribArray", loc_attr, 0, 0,
+                0) == QS_OK);
+    CHECK(call6(&ib, &mem, &cpu, "_glVertexAttribPointer", loc_attr, 4u,
+                0x1406u, 0u, 16u, 0x24000u) == QS_OK);
+    /* Client-side guest indices with no element buffer bound, GL_LINE_LOOP. */
+    CHECK(call4(&ib, &mem, &cpu, "_glDrawElements", 0x0002u, 2u, 0x1403u,
+                0x24500u) == QS_OK);
+    CHECK(qs_gles_soft_draws(&g) == 1u);
+    CHECK(qs_gles_soft_vertices(&g) == 2u);
+    px = qs_gles_default_pixels(&g, &w, &h);
+    CHECK(px != NULL && w == 16u && h == 16u);
+    if (px != NULL) {
+        CHECK(pixel_is(px, 16u, 8u, 4u, 0, 255, 0, 255, 2));
+        CHECK(pixel_is(px, 16u, 8u, 12u, 0, 0, 255, 255, 2));
+    }
+    qs_gles_soft_destroy(&g);
+    qs_gles_destroy(&g);
+    qs_import_destroy(&ib);
+    qs_heap_destroy(&heap);
+    qs_mem_destroy(&mem);
+}
+
 int main(void) {
     test_glsl_basics();
     test_clear_and_scissor();
     test_draw_arrays_and_elements();
     test_textured_quad();
+    test_client_indices_and_line_loop();
     printf("qs_softgles_tests: %d checks, %d failure(s)\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }
