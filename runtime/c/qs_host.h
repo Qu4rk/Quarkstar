@@ -169,5 +169,8 @@ typedef struct QsHostFrameStats {
     int present_backend; /* -1 none, 0 software, 1 SDL, 2 ANGLE */
 } QsHostFrameStats;
 int qs_host_frame(QsHost *h, uint64_t now_ms, QsHostFrameStats *stats_out);
+/* Deliver one synthetic touch at guest logical coordinates. Returns QS_OK
+ * after any resulting responder callback returns, or a host status code. */
+int qs_host_deliver_touch(QsHost *h, float x, float y, uint32_t phase);
 
 #endif

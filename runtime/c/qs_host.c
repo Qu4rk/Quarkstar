@@ -1095,6 +1095,20 @@ static int host_run_callback(QsHost *h) {
     return st;
 }
 
+int qs_host_deliver_touch(QsHost *h, float x, float y, uint32_t phase) {
+    int st;
+    if (h == NULL || !h->foundation_initialized) {
+        return QS_ERR_ARG;
+    }
+    h->stage = "touch";
+    st = qs_foundation_deliver_touch(&h->foundation, &h->cpu, x, y, phase);
+    if (st == QS_REDIRECT) {
+        st = host_run_callback(h);
+    }
+    h->stage = "frame";
+    return st;
+}
+
 int qs_host_frame(QsHost *h, uint64_t now_ms, QsHostFrameStats *stats_out) {
     QsHostFrameStats s;
     uint32_t ran = 0u;
