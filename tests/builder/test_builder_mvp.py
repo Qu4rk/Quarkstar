@@ -138,6 +138,7 @@ class CodegenUnitTests(unittest.TestCase):
         self.assertEqual(lines[3], f"{vas[3]:x} qs_fn_{vas[3]:x} shard_001")
         src = lift.shard_source("shard_000", functions[:2])
         self.assertIn(f"void qs_fn_{vas[0]:x}(QsCpu *cpu)", src)
+        self.assertIn('#include <string.h>', src)
         self.assertIn('#include "qs_runtime.h"', src)
 
 
@@ -605,20 +606,27 @@ class ExtendedBuilderCodegenTests(unittest.TestCase):
                 "}\n"
             )
             exe = root / ("host_test.exe" if sys.platform == "win32" else "host_test")
-            subprocess.run(
-                [
-                    HOST_CC,
-                    *job_mod.CFLAGS,
-                    job_mod.INCLUDE_FLAG,
-                    str(driver),
-                    str(instance / "obj" / "shard_000.o"),
-                    str(instance / "obj" / "libqs_runtime.a"),
-                    "-lm",
-                    "-o",
-                    str(exe),
-                ],
-                check=True,
-            )
+            link_args = [
+                HOST_CC,
+                *job_mod.CFLAGS,
+                job_mod.INCLUDE_FLAG,
+                str(driver),
+                str(instance / "obj" / "shard_000.o"),
+                str(instance / "obj" / "libqs_runtime.a"),
+            ]
+            if sys.platform == "win32":
+                link_args.extend(
+                    [
+                        "-lole32",
+                        "-luuid",
+                        "-lmmdevapi",
+                        "-lmfplat",
+                        "-lmfreadwrite",
+                        "-lmfuuid",
+                    ]
+                )
+            link_args.extend(["-lm", "-o", str(exe)])
+            subprocess.run(link_args, check=True)
             run = subprocess.run(
                 [str(exe), str(macho_path)],
                 text=True,

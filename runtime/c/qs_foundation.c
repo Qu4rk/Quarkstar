@@ -35,6 +35,13 @@ static uint64_t f64_from_bits(uint32_t lo, uint32_t hi) {
     return (uint64_t)value;
 }
 
+static double f64_double_from_bits(uint32_t lo, uint32_t hi) {
+    uint64_t u = ((uint64_t)hi << 32) | lo;
+    double value;
+    memcpy(&value, &u, sizeof value);
+    return value;
+}
+
 static void put_f32(QsFoundation *f, uint32_t addr, float value) {
     (void)qs_mem_write32(f->mem, addr, bits_from_f32(value));
 }
@@ -260,6 +267,30 @@ const QsHostObject *qs_foundation_find_host(const QsFoundation *f,
     return NULL;
 }
 
+static int is_ui_view_class(const char *cls) {
+    static const char *const names[] = {
+        "UIView", "UIWindow", "UIViewController", "UIResponder",
+        "UITextField", "UILabel", "UIButton", "UIImageView",
+        "UIScrollView", "UIActivityIndicatorView", "UITableView",
+        "UITableViewCell", "UIAlertView", "UIActionSheet", "UISwitch",
+        "UISlider", "UIPickerView", "UIToolbar", "UINavigationBar",
+        "UITabBar", "UIWebView", "UIPageControl", "UIControl",
+        "UISegmentedControl", "UITextView", "GenericView",
+        "GenericGLView", "GenericGLViewController", "MainGLView",
+        "UINavigationController", "UITabBarController"
+    };
+    size_t i;
+    if (cls == NULL) {
+        return 0;
+    }
+    for (i = 0u; i < sizeof names / sizeof names[0]; i++) {
+        if (strcmp(cls, names[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int kind_for_class(const char *cls) {
     if (strcmp(cls, "NSString") == 0 || strcmp(cls, "NSMutableString") == 0) {
         return QS_HOST_STRING;
@@ -295,10 +326,7 @@ static int kind_for_class(const char *cls) {
     if (strcmp(cls, "UIScreen") == 0) {
         return QS_HOST_SCREEN;
     }
-    if (strcmp(cls, "UIView") == 0 || strcmp(cls, "UIWindow") == 0 ||
-        strcmp(cls, "UIViewController") == 0 ||
-        strcmp(cls, "UIResponder") == 0 ||
-        strcmp(cls, "GenericGLView") == 0) {
+    if (is_ui_view_class(cls)) {
         return QS_HOST_VIEW;
     }
     if (strcmp(cls, "CALayer") == 0 || strcmp(cls, "CAEAGLLayer") == 0) {
@@ -367,6 +395,22 @@ QsHostObject *qs_foundation_ensure_host(QsFoundation *f, uint32_t obj,
         p->frame_h = 320.0f;
     }
     return p;
+}
+
+static void mark_layout(QsFoundation *f, uint32_t obj) {
+    uint32_t i;
+    if (f == NULL || obj == 0u) {
+        return;
+    }
+    for (i = 0u; i < f->layout_count; i++) {
+        if (f->layout_pending[i] == obj) {
+            return;
+        }
+    }
+    if (f->layout_count < (uint32_t)(sizeof f->layout_pending /
+                                     sizeof f->layout_pending[0])) {
+        f->layout_pending[f->layout_count++] = obj;
+    }
 }
 
 static uint32_t host_alloc_object(QsFoundation *f, const char *cls_name) {
@@ -955,6 +999,9 @@ static int handle_string(QsFoundation *f, QsObjcHostCall *call, int is_class) {
         if (strcmp(sel, "string") == 0) {
             return ret_string_buf(call, f, "");
         }
+        if (strcmp(sel, "defaultCStringEncoding") == 0) {
+            return ret_u32(call, 4u);
+        }
         if (strcmp(sel, "stringWithString:") == 0 ||
             strcmp(sel, "stringWithUTF8String:") == 0 ||
             strcmp(sel, "stringWithCString:encoding:") == 0 ||
@@ -1054,8 +1101,57 @@ static int handle_string(QsFoundation *f, QsObjcHostCall *call, int is_class) {
         (void)qs_mem_write8(f->mem, buf + entry->len, 0u);
         return ret_u32(call, 1u);
     }
-    if (strcmp(sel, "length") == 0) {
+    if (strcmp(sel, "length") == 0 ||
+        strcmp(sel, "lengthOfBytesUsingEncoding:") == 0) {
         return ret_u32(call, entry->len);
+    }
+    if (strcmp(sel, "dataUsingEncoding:") == 0) {
+        return ret_u32(call, make_data(f, entry->bytes, entry->len));
+    }
+    if (strcmp(sel, "stringByReplacingOccurrencesOfString:withString:") == 0) {
+        const char *s = (const char *)(entry->bytes != NULL ? entry->bytes : (const uint8_t *)"");
+        uint32_t slen = entry->len;
+        uint32_t tlen, rlen, count = 0u, outlen, pos = 0u, i;
+        uint8_t *out;
+        call_arg_str(f, call, 0, a, sizeof a);
+        call_arg_str(f, call, 1, b, sizeof b);
+        tlen = (uint32_t)strlen(a);
+        rlen = (uint32_t)strlen(b);
+        if (tlen == 0u) {
+            return ret_u32(call, make_shadow_string(f, entry->bytes, entry->len));
+        }
+        for (i = 0u; i + tlen <= slen; ) {
+            if (memcmp(s + i, a, tlen) == 0) { count++; i += tlen; }
+            else { i++; }
+        }
+        if (rlen >= tlen) {
+            uint64_t grow = (uint64_t)count * (uint64_t)(rlen - tlen);
+            if ((uint64_t)slen + grow > 0x01000000u) {
+                return ret_u32(call, make_shadow_string(f, entry->bytes, entry->len));
+            }
+            outlen = slen + (uint32_t)grow;
+        } else {
+            outlen = slen - count * (tlen - rlen);
+        }
+        out = (uint8_t *)malloc(outlen > 0u ? outlen : 1u);
+        if (out == NULL) {
+            return ret_u32(call, make_shadow_string(f, entry->bytes, entry->len));
+        }
+        for (i = 0u; i < slen; ) {
+            if (i + tlen <= slen && memcmp(s + i, a, tlen) == 0) {
+                if (rlen > 0u) { memcpy(out + pos, b, rlen); pos += rlen; }
+                i += tlen;
+            } else if (pos < outlen) {
+                out[pos++] = (uint8_t)s[i++];
+            } else {
+                i++;
+            }
+        }
+        {
+            uint32_t obj = make_shadow_string(f, out, pos);
+            free(out);
+            return ret_u32(call, obj);
+        }
     }
     if (strcmp(sel, "isEqualToString:") == 0 || strcmp(sel, "isEqual:") == 0) {
         uint32_t other = qs_objc_bridge_arg(call->bridge, call->cpu,
@@ -1068,12 +1164,21 @@ static int handle_string(QsFoundation *f, QsObjcHostCall *call, int is_class) {
                                (len == 0u ||
                                 memcmp(data, entry->bytes, len) == 0));
     }
-    if (strcmp(sel, "compare:") == 0) {
+    if (strcmp(sel, "compare:") == 0 ||
+        strcmp(sel, "compare:options:") == 0) {
         uint32_t other = qs_objc_bridge_arg(call->bridge, call->cpu,
                                             call->kind, 0);
         char tmp[1025];
+        tmp[0] = '\0';
         if (call_arg_str(f, call, 0, tmp, sizeof tmp) != NULL) {
             (void)other;
+        }
+        if (strcmp(sel, "compare:options:") == 0) {
+            return ret_u32(call, (uint32_t)(int32_t)strcmp(
+                                      (const char *)(entry->bytes != NULL
+                                                         ? (const char *)entry->bytes
+                                                         : ""),
+                                      tmp));
         }
         return ret_u32(call, (uint32_t)(int32_t)strcmp(
                                   (const char *)(entry->bytes != NULL
@@ -1272,8 +1377,49 @@ static int handle_array(QsFoundation *f, QsObjcHostCall *call, int is_class) {
     QsHostObject *entry;
     uint32_t a0, a1;
     if (is_class) {
-        if (strcmp(sel, "array") == 0) {
+        if (strcmp(sel, "array") == 0 || strcmp(sel, "arrayWithObjects:") == 0 ||
+            strcmp(sel, "arrayWithCapacity:") == 0) {
             return ret_u32(call, make_array(f, NULL, 0u));
+        }
+        if (strcmp(sel, "arrayWithObjects:count:") == 0) {
+            uint32_t ptr = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                              call->kind, 0);
+            uint32_t count = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                call->kind, 1);
+            uint32_t *items = NULL;
+            uint32_t i;
+            if (count > 0x10000u) {
+                count = 0x10000u;
+            }
+            if (ptr != 0u && count != 0u) {
+                items = (uint32_t *)malloc((size_t)count * sizeof *items);
+                if (items == NULL) {
+                    return QS_ERR_NOMEM;
+                }
+                for (i = 0u; i < count; i++) {
+                    if (qs_mem_read32(f->mem, ptr + 4u * i, &items[i]) !=
+                        QS_OK) {
+                        items[i] = 0u;
+                    }
+                }
+            }
+            {
+                uint32_t obj = make_array(f, items, count);
+                free(items);
+                return ret_u32(call, obj);
+            }
+        }
+        if (strcmp(sel, "arrayWithObject:") == 0) {
+            uint32_t item = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                               call->kind, 0);
+            return ret_u32(call, make_array(f, &item, 1u));
+        }
+        if (strcmp(sel, "arrayWithArray:") == 0) {
+            const QsHostObject *src = qs_foundation_find_host(
+                f, qs_objc_bridge_arg(call->bridge, call->cpu, call->kind, 0));
+            return ret_u32(call,
+                           make_array(f, src != NULL ? src->items : NULL,
+                                      src != NULL ? src->item_count : 0u));
         }
         return QS_ERR_NOT_FOUND;
     }
@@ -1422,8 +1568,41 @@ static int handle_dict(QsFoundation *f, QsObjcHostCall *call, int is_class) {
     QsHostObject *entry;
     uint32_t a0, a1, i;
     if (is_class) {
-        if (strcmp(sel, "dictionary") == 0) {
-            return ret_u32(call, host_alloc_object(f, "NSDictionary"));
+        if (strcmp(sel, "dictionary") == 0 ||
+            strcmp(sel, "dictionaryWithDictionary:") == 0 ||
+            strcmp(sel, "dictionaryWithObjectsAndKeys:") == 0 ||
+            strcmp(sel, "dictionaryWithObjects:forKeys:count:") == 0) {
+            uint32_t obj = host_alloc_object(f, "NSDictionary");
+            QsHostObject *ne = qs_foundation_ensure_host(f, obj, "NSDictionary");
+            if (ne != NULL) {
+                ne->kind = QS_HOST_DICT;
+                if (strcmp(sel, "dictionaryWithDictionary:") == 0) {
+                    const QsHostObject *src = qs_foundation_find_host(
+                        f, qs_objc_bridge_arg(call->bridge, call->cpu, call->kind, 0));
+                    if (src != NULL && src->items != NULL &&
+                        items_reserve(ne, src->item_count) == QS_OK) {
+                        memcpy(ne->items, src->items,
+                               (size_t)src->item_count * sizeof *src->items);
+                        ne->item_count = src->item_count;
+                    }
+                } else if (strcmp(sel, "dictionaryWithObjects:forKeys:count:") == 0) {
+                    uint32_t objs = qs_objc_bridge_arg(call->bridge, call->cpu, call->kind, 0);
+                    uint32_t keys = qs_objc_bridge_arg(call->bridge, call->cpu, call->kind, 1);
+                    uint32_t count = qs_objc_bridge_arg(call->bridge, call->cpu, call->kind, 2);
+                    if (count > 0x4000u) { count = 0x4000u; }
+                    if (objs != 0u && keys != 0u && count > 0u &&
+                        items_reserve(ne, count * 2u) == QS_OK) {
+                        for (i = 0u; i < count; i++) {
+                            uint32_t k = 0u, v = 0u;
+                            (void)qs_mem_read32(f->mem, keys + 4u * i, &k);
+                            (void)qs_mem_read32(f->mem, objs + 4u * i, &v);
+                            ne->items[ne->item_count++] = k;
+                            ne->items[ne->item_count++] = v;
+                        }
+                    }
+                }
+            }
+            return ret_u32(call, obj);
         }
         return QS_ERR_NOT_FOUND;
     }
@@ -1507,7 +1686,8 @@ static int handle_data(QsFoundation *f, QsObjcHostCall *call, int is_class) {
         if (strcmp(sel, "data") == 0) {
             return ret_u32(call, make_data(f, NULL, 0u));
         }
-        if (strcmp(sel, "dataWithBytes:length:") == 0) {
+        if (strcmp(sel, "dataWithBytes:length:") == 0 ||
+            strcmp(sel, "dataWithBytesNoCopy:length:") == 0) {
             uint32_t addr = qs_objc_bridge_arg(call->bridge, call->cpu,
                                                call->kind, 0);
             uint32_t n = qs_objc_bridge_arg(call->bridge, call->cpu, call->kind,
@@ -2190,11 +2370,76 @@ static int handle_uuid(QsFoundation *f, QsObjcHostCall *call, int is_class) {
     return QS_ERR_NOT_FOUND;
 }
 
+static int class_index_for_object(QsFoundation *f, uint32_t obj);
+
 static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
                                int is_class) {
     const char *sel = call->selector;
     const char *cls =
         call->cls != NULL ? call->cls->name : "";
+    if (strcmp(sel, "performSelectorOnMainThread:withObject:waitUntilDone:") == 0) {
+        uint32_t target_sel = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                 call->kind, 0);
+        uint32_t target_obj = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                 call->kind, 1);
+        char target[QS_OBJC_MAX_SELECTOR];
+        int idx;
+        uint32_t imp = 0u;
+        target[0] = 0;
+        if (qs_foundation_read_string(f, target_sel, target,
+                                      sizeof target) == QS_OK &&
+            target[0] != 0) {
+            idx = class_index_for_object(f, call->receiver);
+            if (idx >= 0) {
+                imp = qs_objc_lookup_method_from_index(f->reg, idx, target, 0);
+            }
+        }
+        if (getenv("QS_TRACE_SELECTORS") != NULL) {
+            fprintf(stderr,
+                    "QS_PERFORM_SEL recv=0x%08x cls=%s target=[%s] "
+                    "obj=0x%08x imp=0x%08x\n",
+                    (unsigned)call->receiver, cls, target,
+                    (unsigned)target_obj, (unsigned)imp);
+            fflush(stderr);
+        }
+        call->handled = 1;
+        if (imp != 0u) {
+            call->cpu->r[0] = call->receiver;
+            call->cpu->r[1] = target_sel;
+            call->cpu->r[2] = target_obj;
+            call->cpu->r[3] = 0u;
+            call->cpu->r[15] = imp & ~1u;
+            return QS_REDIRECT;
+        }
+        return QS_OK;
+    }
+    if (strcmp(cls, "NSDateFormatter") == 0) {
+        if (strcmp(sel, "setDateFormat:") == 0) {
+            QsHostObject *entry = qs_foundation_ensure_host(f, call->receiver, "NSDateFormatter");
+            char fmt[128];
+            call_arg_str(f, call, 0, fmt, sizeof fmt);
+            if (entry != NULL) {
+                (void)set_object_bytes(entry, (const uint8_t *)fmt, (uint32_t)strlen(fmt));
+            }
+            call->handled = 1;
+            return QS_OK;
+        }
+        if (strcmp(sel, "stringFromDate:") == 0) {
+            return ret_string_buf(call, f, "1970-01-01 00:00:00");
+        }
+    }
+    if (is_class && (strcmp(sel, "sharedManager") == 0 ||
+                     strcmp(sel, "requestWithURL:cachePolicy:timeoutInterval:") == 0)) {
+        call->handled = 1;
+        call->cpu->r[0] = 0u;
+        return QS_OK;
+    }
+    if (is_class && (strcmp(sel, "canSendMail") == 0 ||
+                     strcmp(sel, "canSendText") == 0)) {
+        call->handled = 1;
+        call->cpu->r[0] = 0u;
+        return QS_OK;
+    }
     if (is_class) {
         if (strcmp(sel, "sharedApplication") == 0) {
             return ret_u32(call, shared_object(f, &f->application,
@@ -2315,6 +2560,140 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             strncmp(sel, "set", 3u) == 0) {
             call->handled = 1;
             return QS_OK;
+        }
+        return QS_ERR_NOT_FOUND;
+    }
+    if (strcmp(cls, "CMMotionManager") == 0) {
+        if (strcmp(sel, "isAccelerometerAvailable") == 0 ||
+            strcmp(sel, "isAccelerometerActive") == 0 ||
+            strcmp(sel, "accelerometerAvailable") == 0 ||
+            strcmp(sel, "isGyroAvailable") == 0 ||
+            strcmp(sel, "isGyroActive") == 0 ||
+            strcmp(sel, "gyroAvailable") == 0 ||
+            strcmp(sel, "isMagnetometerAvailable") == 0 ||
+            strcmp(sel, "isMagnetometerActive") == 0 ||
+            strcmp(sel, "isDeviceMotionAvailable") == 0 ||
+            strcmp(sel, "isDeviceMotionActive") == 0) {
+            return ret_u32(call,
+                           strcmp(sel, "isAccelerometerAvailable") == 0 ||
+                                   strcmp(sel, "accelerometerAvailable") == 0
+                               ? 1u
+                               : 0u);
+        }
+        if (strcmp(sel, "accelerometerData") == 0 ||
+            strcmp(sel, "gyroData") == 0 ||
+            strcmp(sel, "magnetometerData") == 0 ||
+            strcmp(sel, "deviceMotion") == 0) {
+            return ret_u32(call, 0u);
+        }
+        if (strcmp(sel, "startAccelerometerUpdates") == 0 ||
+            strcmp(sel, "stopAccelerometerUpdates") == 0 ||
+            strcmp(sel, "startGyroUpdates") == 0 ||
+            strcmp(sel, "stopGyroUpdates") == 0 ||
+            strcmp(sel, "startMagnetometerUpdates") == 0 ||
+            strcmp(sel, "stopMagnetometerUpdates") == 0 ||
+            strcmp(sel, "startDeviceMotionUpdates") == 0 ||
+            strcmp(sel, "stopDeviceMotionUpdates") == 0 ||
+            strcmp(sel, "setAccelerometerUpdateInterval:") == 0 ||
+            strcmp(sel, "setGyroUpdateInterval:") == 0 ||
+            strcmp(sel, "setMagnetometerUpdateInterval:") == 0 ||
+            strcmp(sel, "setDeviceMotionUpdateInterval:") == 0) {
+            call->handled = 1;
+            return QS_OK;
+        }
+        if (strcmp(sel, "startAccelerometerUpdatesToQueue:withHandler:") == 0 ||
+            strcmp(sel, "startGyroUpdatesToQueue:withHandler:") == 0 ||
+            strcmp(sel, "startDeviceMotionUpdatesToQueue:withHandler:") == 0) {
+            call->handled = 1;
+            return QS_OK;
+        }
+        if (strcmp(sel, "accelerometerUpdateInterval") == 0 ||
+            strcmp(sel, "gyroUpdateInterval") == 0 ||
+            strcmp(sel, "deviceMotionUpdateInterval") == 0) {
+            return ret_f64(call, 1.0 / 60.0);
+        }
+        return QS_ERR_NOT_FOUND;
+    }
+    if (strcmp(cls, "MPMusicPlayerController") == 0) {
+        if (is_class && (strcmp(sel, "iPodMusicPlayer") == 0 ||
+                         strcmp(sel, "applicationMusicPlayer") == 0 ||
+                         strcmp(sel, "systemMusicPlayer") == 0)) {
+            return ret_u32(call,
+                           host_alloc_object(f, "MPMusicPlayerController"));
+        }
+        if (strcmp(sel, "beginGeneratingPlaybackNotifications") == 0 ||
+            strcmp(sel, "endGeneratingPlaybackNotifications") == 0 ||
+            strcmp(sel, "play") == 0 || strcmp(sel, "pause") == 0 ||
+            strcmp(sel, "stop") == 0 ||
+            strcmp(sel, "skipToNextItem") == 0 ||
+            strcmp(sel, "skipToPreviousItem") == 0 ||
+            strcmp(sel, "setVolume:") == 0 ||
+            strcmp(sel, "setQueueWithQuery:") == 0 ||
+            strcmp(sel, "setQueueWithItemCollection:") == 0 ||
+            strcmp(sel, "setRepeatMode:") == 0 ||
+            strcmp(sel, "setShuffleMode:") == 0 ||
+            strcmp(sel, "setCurrentPlaybackTime:") == 0) {
+            call->handled = 1;
+            return QS_OK;
+        }
+        if (strcmp(sel, "playbackState") == 0 ||
+            strcmp(sel, "indexOfNowPlayingItem") == 0 ||
+            strcmp(sel, "numberOfItems") == 0 ||
+            strcmp(sel, "nowPlayingItem") == 0 ||
+            strcmp(sel, "currentPlaybackTime") == 0) {
+            return ret_u32(call, 0u);
+        }
+        if (strcmp(sel, "volume") == 0) {
+            return ret_f32(call, 1.0f);
+        }
+        return QS_ERR_NOT_FOUND;
+    }
+    if (strcmp(cls, "UIAccelerometer") == 0) {
+        if (is_class && strcmp(sel, "sharedAccelerometer") == 0) {
+            return ret_u32(call, shared_object(f, &f->accelerometer,
+                                               "UIAccelerometer"));
+        }
+        if (strcmp(sel, "setDelegate:") == 0) {
+            QsHostObject *e = qs_foundation_ensure_host(f, call->receiver,
+                                                        "UIAccelerometer");
+            if (e != NULL) {
+                e->delegate = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                 call->kind, 0);
+            }
+            call->handled = 1;
+            return QS_OK;
+        }
+        if (strcmp(sel, "setUpdateInterval:") == 0) {
+            call->handled = 1;
+            return QS_OK;
+        }
+        if (strcmp(sel, "updateInterval") == 0) {
+            return ret_f32(call, 0.1f);
+        }
+        if (strcmp(sel, "delegate") == 0) {
+            const QsHostObject *e =
+                qs_foundation_find_host(f, call->receiver);
+            return ret_u32(call, e != NULL ? e->delegate : 0u);
+        }
+        return QS_ERR_NOT_FOUND;
+    }
+    if (strcmp(cls, "GCController") == 0) {
+        if (is_class && strcmp(sel, "controllers") == 0) {
+            return ret_u32(call, make_array(f, NULL, 0u));
+        }
+        if (is_class &&
+            (strcmp(sel,
+                    "startWirelessControllerDiscoveryWithCompletionHandler:") ==
+                 0 ||
+             strcmp(sel, "stopWirelessControllerDiscovery") == 0 ||
+             strcmp(sel, "setShouldMonitorBackgroundEvents:") == 0)) {
+            call->handled = 1;
+            return QS_OK;
+        }
+        if (strcmp(sel, "vendorName") == 0 ||
+            strcmp(sel, "productCategory") == 0 ||
+            strcmp(sel, "playerIndex") == 0) {
+            return ret_u32(call, 0u);
         }
         return QS_ERR_NOT_FOUND;
     }
@@ -2599,6 +2978,7 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
         }
         if (strcmp(sel, "setCurrentContext:") == 0) {
             f->current_context = call->cpu->r[2];
+            call->cpu->r[0] = 1u;
             call->handled = 1;
             return QS_OK;
         }
@@ -2634,20 +3014,23 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
                 e->flag = 1;
                 e->selector_ptr = call->cpu->r[3];
                 if (strcmp(cls, "NSTimer") == 0) {
-                    /* explicit args are r2..; target is arg1, selector arg2 */
+                    /* NSTimeInterval (double) occupies r2:r3; target,
+                     * selector, userInfo and repeats follow on the stack. */
                     e->target = qs_objc_bridge_arg(call->bridge, call->cpu,
-                                                   call->kind, 1);
+                                                   call->kind, 2);
                     e->selector_ptr = qs_objc_bridge_arg(
-                        call->bridge, call->cpu, call->kind, 2);
+                        call->bridge, call->cpu, call->kind, 3);
                 } else {
                     e->target = call->cpu->r[2];
                     e->selector_ptr = call->cpu->r[3];
                     e->timer_interval_ms = 16u;
                 }
                 if (strcmp(cls, "NSTimer") == 0) {
-                    float interval = f32_from_bits(call->cpu->r[2]);
-                    if (interval > 0.0f && interval < 3600.0f) {
-                        e->timer_interval_ms = (uint64_t)(interval * 1000.0f);
+                    double interval = f64_double_from_bits(call->cpu->r[2],
+                                                           call->cpu->r[3]);
+                    if (interval > 0.0 && interval < 3600.0) {
+                        e->timer_interval_ms =
+                            (uint64_t)(interval * 1000.0);
                     } else {
                         e->timer_interval_ms = 16u;
                     }
@@ -2656,6 +3039,31 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
                     e->timer_interval_ms = 16u;
                 }
                 e->timer_due_ms = f->now_ms + e->timer_interval_ms;
+                if (getenv("QS_TRACE_TIMERS") != NULL) {
+                    char _s[QS_OBJC_MAX_SELECTOR];
+                    _s[0] = '\0';
+                    (void)qs_foundation_read_string(
+                        f, e->selector_ptr != 0u ? e->selector_ptr
+                                                 : call->cpu->r[3],
+                        _s, sizeof _s);
+                    uint32_t _a0 = qs_objc_bridge_arg(
+                        call->bridge, call->cpu, call->kind, 0);
+                    uint32_t _a1 = qs_objc_bridge_arg(
+                        call->bridge, call->cpu, call->kind, 1);
+                    uint32_t _a2 = qs_objc_bridge_arg(
+                        call->bridge, call->cpu, call->kind, 2);
+                    uint32_t _a3 = qs_objc_bridge_arg(
+                        call->bridge, call->cpu, call->kind, 3);
+                    fprintf(stderr,
+                            "QS_TIMER_CREATE cls=%s sel=%s a0=0x%08x "
+                            "a1=0x%08x a2=0x%08x a3=0x%08x target=0x%08x "
+                            "selector_ptr=0x%08x selstr=[%s] interval=%u\n",
+                            cls, sel, (unsigned)_a0, (unsigned)_a1,
+                            (unsigned)_a2, (unsigned)_a3,
+                            (unsigned)e->target, (unsigned)e->selector_ptr, _s,
+                            (unsigned)e->timer_interval_ms);
+                    fflush(stderr);
+                }
             }
             return ret_u32(call, obj);
         }
@@ -2789,9 +3197,7 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
     {
         const QsHostObject *existing_view =
             is_class ? NULL : qs_foundation_find_host(f, call->receiver);
-        if (strcmp(cls, "UIView") == 0 || strcmp(cls, "UIWindow") == 0 ||
-            strcmp(cls, "UIViewController") == 0 ||
-            strcmp(cls, "UIResponder") == 0 ||
+        if (is_ui_view_class(cls) ||
             (existing_view != NULL && existing_view->kind == QS_HOST_VIEW)) {
             QsHostObject *e = qs_foundation_ensure_host(f, call->receiver,
                                                         cls);
@@ -2986,7 +3392,10 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             ce = qs_foundation_ensure_host(f, child, "UIView");
             if (ce != NULL) {
                 ce->parent = call->receiver;
+                ce->window_obj =
+                    f->key_window != 0u ? f->key_window : call->receiver;
             }
+            mark_layout(f, child);
             call->handled = 1;
             return QS_OK;
         }
@@ -3013,22 +3422,50 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             return QS_OK;
         }
         if (strcmp(sel, "setView:") == 0) {
-            e->view_obj = qs_objc_bridge_arg(call->bridge, call->cpu,
-                                             call->kind, 0);
+            uint32_t view = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                               call->kind, 0);
+            QsHostObject *ve;
+            e->view_obj = view;
+            ve = qs_foundation_ensure_host(f, view, "UIView");
+            if (ve != NULL) {
+                ve->root_vc = call->receiver;
+            }
+            mark_layout(f, view);
             call->handled = 1;
             return QS_OK;
         }
         if (strcmp(sel, "setRootViewController:") == 0) {
-            e->root_vc = qs_objc_bridge_arg(call->bridge, call->cpu,
-                                            call->kind, 0);
-            f->root_vc = e->root_vc;
+            uint32_t root = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                               call->kind, 0);
+            const QsHostObject *re;
+            e->root_vc = root;
+            f->root_vc = root;
+            mark_layout(f, root);
+            re = qs_foundation_find_host(f, root);
+            if (re != NULL && re->view_obj != 0u) {
+                mark_layout(f, re->view_obj);
+            }
             call->handled = 1;
             return QS_OK;
         }
         if (strcmp(sel, "makeKeyAndVisible") == 0 ||
             strcmp(sel, "makeKeyWindow") == 0) {
+            const QsHostObject *re;
             f->key_window = call->receiver;
             e->window_obj = call->receiver;
+            mark_layout(f, call->receiver);
+            re = qs_foundation_find_host(f, f->root_vc);
+            if (re != NULL && re->view_obj != 0u) {
+                mark_layout(f, re->view_obj);
+            }
+            call->handled = 1;
+            return QS_OK;
+        }
+        if (strcmp(sel, "setNeedsLayout") == 0 ||
+            strcmp(sel, "layoutIfNeeded") == 0 ||
+            strcmp(sel, "setNeedsDisplay") == 0 ||
+            strcmp(sel, "setNeedsDisplayInRect:") == 0) {
+            mark_layout(f, call->receiver);
             call->handled = 1;
             return QS_OK;
         }
@@ -3135,7 +3572,17 @@ int qs_foundation_host_hook(void *user, QsObjcHostCall *call) {
     } else {
         st = handle_ui_callbacks(f, call, call->is_class);
     }
-    if (!call->handled) {
+    if (!call->handled && !qs_objc_bridge_selector_is_generic(sel)) {
+        const char *trace = getenv("QS_TRACE_SELECTORS");
+        if (trace != NULL && trace[0] != '\0') {
+            fprintf(stderr,
+                    "QS_MISSING_SELECTOR %s -%s receiver=0x%08x is_class=%d "
+                    "st=%d\n",
+                    cls_name[0] != '\0' ? cls_name : "?",
+                    sel != NULL ? sel : "?", (unsigned)call->receiver,
+                    call->is_class, st);
+            fflush(stderr);
+        }
         f->missing_selectors++;
         snprintf(f->last_missing, sizeof f->last_missing, "%s -%s",
                  cls_name[0] != '\0' ? cls_name : "?",
@@ -3637,6 +4084,86 @@ static int class_index_for_object(QsFoundation *f, uint32_t obj) {
     return -1;
 }
 
+int qs_foundation_pump_run_loop(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,
+                                uint32_t max_fires, uint32_t *fired_out) {
+    uint32_t fired = 0u;
+    if (fired_out != NULL) {
+        *fired_out = 0u;
+    }
+    if (f == NULL || cpu == NULL) {
+        return QS_ERR_ARG;
+    }
+    f->now_ms = now_ms;
+    if (!f->became_active) {
+        uint32_t imp = 0u;
+        int idx;
+        f->became_active = 1;
+        idx = class_index_for_object(f, f->ui_delegate);
+        if (idx >= 0) {
+            imp = qs_objc_lookup_method_from_index(
+                f->reg, idx, "applicationDidBecomeActive:", 0);
+        }
+        if (imp != 0u) {
+            uint32_t sel = guest_alloc_cstr(f,
+                                             "applicationDidBecomeActive:");
+            cpu->r[0] = f->ui_delegate;
+            cpu->r[1] = sel;
+            cpu->r[2] = f->application;
+            cpu->r[3] = 0u;
+            cpu->r[15] = imp & ~1u;
+            if (fired_out != NULL) {
+                *fired_out = 1u;
+            }
+            return QS_REDIRECT;
+        }
+    }
+    while (f->layout_count > 0u &&
+           (max_fires == 0u || fired < max_fires)) {
+        uint32_t view = f->layout_pending[0];
+        uint32_t imp = 0u;
+        int idx;
+        memmove(&f->layout_pending[0], &f->layout_pending[1],
+                (size_t)(f->layout_count - 1u) * sizeof f->layout_pending[0]);
+        f->layout_count--;
+        if (view == 0u) {
+            continue;
+        }
+        idx = class_index_for_object(f, view);
+        if (idx >= 0) {
+            imp = qs_objc_lookup_method_from_index(f->reg, idx,
+                                                   "layoutSubviews", 0);
+        }
+        if (imp == 0u) {
+            continue;
+        }
+        cpu->r[0] = view;
+        cpu->r[1] = guest_alloc_cstr(f, "layoutSubviews");
+        cpu->r[2] = 0u;
+        cpu->r[3] = 0u;
+        cpu->r[15] = imp & ~1u;
+        fired++;
+        if (fired_out != NULL) {
+            *fired_out = fired;
+        }
+        return QS_REDIRECT;
+    }
+    if (max_fires == 0u || fired < max_fires) {
+        uint32_t tfired = 0u;
+        int st = qs_foundation_pump_timers(f, cpu, now_ms, 1u, &tfired);
+        fired += tfired;
+        if (fired_out != NULL) {
+            *fired_out = fired;
+        }
+        if (st != QS_OK) {
+            return st;
+        }
+    }
+    if (fired_out != NULL) {
+        *fired_out = fired;
+    }
+    return QS_OK;
+}
+
 int qs_foundation_deliver_touch(QsFoundation *f, QsCpu *cpu, float x, float y,
                                 uint32_t phase) {
     static const char *selectors[4] = {
@@ -3751,6 +4278,14 @@ int qs_foundation_pump_timers(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,
         if (imp == 0u) {
             continue;
         }
+        if (getenv("QS_TRACE_TIMERS") != NULL && f->timer_fires <= 8u) {
+            fprintf(stderr,
+                    "QS_TIMER_FIRE target=0x%08x timer=0x%08x sel=[%s] "
+                    "imp=0x%08x now=%llu\n",
+                    (unsigned)e->target, (unsigned)e->obj, sel_name,
+                    (unsigned)imp, (unsigned long long)now_ms);
+            fflush(stderr);
+        }
         cpu->r[0] = e->target;
         cpu->r[1] = e->selector_ptr;
         cpu->r[2] = e->obj;
@@ -3765,6 +4300,18 @@ int qs_foundation_pump_timers(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,
         *fired_out = fired;
     }
     return QS_OK;
+}
+
+void qs_foundation_set_guest_call(
+    QsFoundation *f,
+    int (*fn)(void *user, uint32_t entry, const uint32_t *args,
+              uint32_t nargs, uint32_t *result),
+    void *user) {
+    if (f == NULL) {
+        return;
+    }
+    f->guest_call = fn;
+    f->guest_call_user = user;
 }
 
 /* UIApplicationMain: allocate the delegate from r3 class name, then redirect
@@ -3810,6 +4357,25 @@ static int shim_uiapplicationmain(void *user, QsCpu *cpu,
             return QS_OK;
         }
         (void)qs_mem_write32(f->mem, delegate_obj, cls->class_va);
+    }
+    if (f->guest_call != NULL) {
+        uint32_t init_imp =
+            qs_objc_lookup_method_from_index(f->reg, idx, "init", 0);
+        if (init_imp != 0u) {
+            uint32_t args[1];
+            uint32_t result = 0u;
+            int cst;
+            args[0] = delegate_obj;
+            cst = f->guest_call(f->guest_call_user, init_imp, args, 1u,
+                                &result);
+            if (cst != QS_OK) {
+                cpu->r[0] = 0u;
+                return cst;
+            }
+            if (result != 0u) {
+                delegate_obj = result;
+            }
+        }
     }
     f->ui_delegate = delegate_obj;
     f->application = shared_object(f, &f->application, "UIApplication");

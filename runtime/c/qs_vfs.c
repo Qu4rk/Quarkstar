@@ -752,6 +752,10 @@ int qs_vfs_read(QsVfs *v, const char *guest_path, uint8_t **data_out,
     st = qs_vfs_resolve_host(v, guest_path, host, sizeof host, &writable,
                              &is_dir);
     if (st != QS_OK) {
+        if (getenv("QS_TRACE_VFS") != NULL) {
+            fprintf(stderr, "QS_VFS_FAIL read_resolve path=%s st=%d\n",
+                    guest_path, st);
+        }
         return st;
     }
     if (is_dir) {
@@ -759,7 +763,14 @@ int qs_vfs_read(QsVfs *v, const char *guest_path, uint8_t **data_out,
     }
     fp = fopen(host, "rb");
     if (fp == NULL) {
+        if (getenv("QS_TRACE_VFS") != NULL) {
+            fprintf(stderr, "QS_VFS_FAIL read_fopen path=%s host=%s\n",
+                    guest_path, host);
+        }
         return QS_ERR_NOT_FOUND;
+    }
+    if (getenv("QS_TRACE_VFS") != NULL) {
+        fprintf(stderr, "QS_VFS_READ path=%s host=%s\n", guest_path, host);
     }
     if (fseek(fp, 0, SEEK_END) != 0) {
         fclose(fp);
@@ -820,6 +831,9 @@ int qs_vfs_stat(QsVfs *v, const char *guest_path, uint32_t *size,
     st = qs_vfs_resolve_host(v, guest_path, host, sizeof host, &writable,
                              &host_dir);
     if (st != QS_OK) {
+        if (getenv("QS_TRACE_VFS") != NULL) {
+            fprintf(stderr, "QS_VFS_FAIL stat path=%s st=%d\n", guest_path, st);
+        }
         return st;
     }
     (void)vfs_host_stat(host, &host_dir, &host_size);

@@ -29,6 +29,7 @@ typedef struct QsDispatch {
     uint32_t fallback_calls;
     uint32_t missing_calls;
     uint32_t last_missing_va;
+    int sorted; /* entries are nondecreasing by va; enables binary search */
 } QsDispatch;
 
 int qs_dispatch_init(QsDispatch *d);

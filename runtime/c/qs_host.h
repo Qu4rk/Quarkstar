@@ -41,6 +41,11 @@
 
 struct QsHostSdl;
 
+typedef struct QsHostBindCell {
+    char *symbol;
+    uint32_t addr;
+} QsHostBindCell;
+
 typedef struct QsHost {
     QsGuestMemory mem;
     int mem_initialized;
@@ -91,12 +96,19 @@ typedef struct QsHost {
     QsProcessState process;
     int imports_registered;
     uint32_t unresolved_binds;
+    QsHostBindCell *bind_cells;
+    uint32_t bind_cell_count;
+    uint32_t bind_cell_cap;
+    uint32_t fake_vtable_addr;
     uint32_t dispatch_steps;
     uint32_t stub_calls;
     uint32_t redirects;
     uint32_t initializers_ran;
     uint64_t now_ms;
     int returned;
+    int running_initializers;
+    const char *stage;
+    uint32_t initializer_index;
     struct QsHostSdl *sdl; /* optional SDL2 window/input/audio backend */
     char last_error[QS_HOST_ERROR_MAX];
 } QsHost;
@@ -139,7 +151,9 @@ int qs_host_angle_try_dynamic(QsHost *h, uint32_t width, uint32_t height,
 int qs_host_angle_try_dynamic_window(QsHost *h, uint32_t width,
                                      uint32_t height, const char *title,
                                      void *native_window);
-/* Optional queued audio-device backend bound to the host audio render clock. */
+/* Optional queued audio-device backend bound to the host audio render clock.
+ * Native Windows helpers live in qs_wasapi.h (WASAPI shared mode) and
+ * qs_media_win.h (Media Foundation H.264/AAC/MP3). */
 int qs_host_audio_device_open(QsHost *h, const QsAudioDeviceBackend *backend,
                               void *user);
 void qs_host_audio_device_close(QsHost *h);

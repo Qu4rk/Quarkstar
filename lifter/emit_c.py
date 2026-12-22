@@ -22,12 +22,12 @@ def _cond_c(cond: int) -> str:
         0x5: "!cpu->n",
         0x6: "cpu->v",
         0x7: "!cpu->v",
-        0x8: "(cpu->c && !cpu->z)",
-        0x9: "(!cpu->c || cpu->z)",
-        0xA: "(cpu->n == cpu->v)",
-        0xB: "(cpu->n != cpu->v)",
-        0xC: "(!cpu->z && (cpu->n == cpu->v))",
-        0xD: "(cpu->z || (cpu->n != cpu->v))",
+        0x8: "cpu->c && !cpu->z",
+        0x9: "!cpu->c || cpu->z",
+        0xA: "cpu->n == cpu->v",
+        0xB: "cpu->n != cpu->v",
+        0xC: "!cpu->z && cpu->n == cpu->v",
+        0xD: "cpu->z || cpu->n != cpu->v",
         0xE: "1",
     }[cond]
 
@@ -179,8 +179,14 @@ def _emit_instr(i: dict) -> str:
         fn = "qs_ld8s" if op == "ldrsb_reg" else "qs_ld16s"
         return f"{r(i['rd'])} = {fn}({addr});"
     if op == "addw":
+        if i["rn"] == 15:
+            return (f"{r(i['rd'])} = ((((uint32_t){i['addr']}u + 4u) & ~3u) "
+                    f"+ {i['imm12']}u);")
         return f"{r(i['rd'])} = {r(i['rn'])} + {i['imm12']}u;"
     if op == "subw":
+        if i["rn"] == 15:
+            return (f"{r(i['rd'])} = ((((uint32_t){i['addr']}u + 4u) & ~3u) "
+                    f"- {i['imm12']}u);")
         return f"{r(i['rd'])} = {r(i['rn'])} - {i['imm12']}u;"
     if op == "dp_imm":
         mdop = i["mdop"]
@@ -252,7 +258,7 @@ def _emit_instr(i: dict) -> str:
         else:
             expr = (
                 f"({r(rn)} & 0xFFFF0000u) | "
-                f"((uint32_t)((int32_t){r(rm)} >> {imm})) & 0xFFFFu"
+                f"(((uint32_t)((int32_t){r(rm)} >> {imm})) & 0xFFFFu)"
             )
         if rd == 15:
             return f"(void)({expr});"
@@ -2518,30 +2524,51 @@ static void qs_neon_addhn(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm,
     }
 }
 
+static int64_t qs_neon_asr64(int64_t v, uint32_t s) {
+    if (s == 0u) return v;
+    if (s >= 64u) return v < 0 ? -1 : 0;
+    return v >= 0 ? (v >> s) : ~((~v) >> s);
+}
+
 static void qs_neon_qdml(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm,
                          uint32_t bits, uint32_t kind) {
     unsigned char sn[8], sm[8], sd[16];
     uint32_t sb = bits / 8u, db = sb * 2u, dbits = db * 8u, lanes = 64u / bits, lane, k;
     uint64_t dmask = (dbits == 64u) ? ~(uint64_t)0 : (((uint64_t)1 << dbits) - 1u);
-    __int128 dmax = (dbits == 64u) ? (__int128)INT64_MAX : (((__int128)1 << (dbits - 1u)) - 1);
-    __int128 dmin = (dbits == 64u) ? (__int128)INT64_MIN : -((__int128)1 << (dbits - 1u));
+    int64_t dmax = (dbits == 64u) ? INT64_MAX : INT32_MAX;
+    int64_t dmin = (dbits == 64u) ? INT64_MIN : INT32_MIN;
+    uint64_t pos_limit = (dbits == 64u) ? (uint64_t)INT64_MAX : (uint64_t)INT32_MAX;
+    uint64_t neg_limit = (dbits == 64u) ? ((uint64_t)1 << 63) : ((uint64_t)1 << 31);
     for (k = 0; k < 8u; k++) { sn[k] = c->vfp[vn * 8u + k]; sm[k] = c->vfp[vm * 8u + k]; }
     for (k = 0; k < 16u; k++) sd[k] = c->vfp[vd * 8u + k];
     for (lane = 0; lane < lanes; lane++) {
         int64_t a = (int64_t)qs_sext(qs_le_get(sn, lane * sb, sb), sb);
         int64_t b = (int64_t)qs_sext(qs_le_get(sm, lane * sb, sb), sb);
-        __int128 prod = (__int128)2 * a * b;
+        uint64_t ua = a < 0 ? (uint64_t)(-a) : (uint64_t)a;
+        uint64_t ub = b < 0 ? (uint64_t)(-b) : (uint64_t)b;
+        uint64_t mag = ua * ub * 2u;
+        int neg = (a < 0) != (b < 0);
         int sat = 0;
         int64_t res;
-        if (prod > dmax) { prod = dmax; sat = 1; }
-        else if (prod < dmin) { prod = dmin; sat = 1; }
-        res = (int64_t)prod;
+        if (mag > (neg ? neg_limit : pos_limit)) {
+            res = neg ? dmin : dmax;
+            sat = 1;
+        } else {
+            res = neg ? -(int64_t)mag : (int64_t)mag;
+        }
         if (kind != 0u) {
             int64_t dval = (int64_t)qs_sext(qs_le_get(sd, lane * db, db), db);
-            __int128 acc = (kind == 1u) ? ((__int128)dval + res) : ((__int128)dval - res);
-            if (acc > dmax) { acc = dmax; sat = 1; }
-            else if (acc < dmin) { acc = dmin; sat = 1; }
-            res = (int64_t)acc;
+            if (kind == 1u) {
+                if (res > 0 && dval > INT64_MAX - res) { res = INT64_MAX; sat = 1; }
+                else if (res < 0 && dval < INT64_MIN - res) { res = INT64_MIN; sat = 1; }
+                else res = dval + res;
+            } else {
+                if (res < 0 && dval > INT64_MAX + res) { res = INT64_MAX; sat = 1; }
+                else if (res > 0 && dval < INT64_MIN + res) { res = INT64_MIN; sat = 1; }
+                else res = dval - res;
+            }
+            if (res > dmax) { res = dmax; sat = 1; }
+            else if (res < dmin) { res = dmin; sat = 1; }
         }
         if (sat) c->q = 1u;
         qs_vput(c, vd * 8u + lane * db, db, (uint64_t)res & dmask);
@@ -2556,27 +2583,48 @@ static void qs_neon_shrn(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t width,
     uint32_t signed_src = (kind == 2u || kind == 3u || kind == 6u || kind == 7u);
     uint32_t saturating = (kind >= 2u);
     uint32_t unsigned_dst = (kind == 4u || kind == 5u || kind == 6u || kind == 7u);
-    uint64_t dmask = ((uint64_t)1 << (db * 8u)) - 1u;
+    uint64_t dmask = (db * 8u == 64u) ? ~(uint64_t)0 : (((uint64_t)1 << (db * 8u)) - 1u);
     int64_t dsmax = (int64_t)(dmask >> 1);
     int64_t dsmin = -dsmax - 1;
     for (k = 0; k < sb * lanes; k++) src[k] = c->vfp[vm * 8u + k];
     for (lane = 0; lane < lanes; lane++) {
         uint64_t raw = qs_le_get(src, lane * sb, sb);
-        __int128 val = signed_src ? (__int128)(int64_t)qs_sext(raw, sb) : (__int128)raw;
+        uint64_t out = 0;
         uint32_t sat = 0;
-        if (rounded) val = (val + ((__int128)1 << (imm - 1u))) >> imm;
-        else val = val >> imm;
-        if (saturating) {
-            if (unsigned_dst) {
-                if (val > (__int128)dmask) { val = dmask; sat = 1; }
-                else if (val < 0) { val = 0; sat = 1; }
+        if (signed_src) {
+            uint64_t sbits = (uint64_t)(int64_t)qs_sext(raw, sb);
+            int64_t val = qs_neon_asr64((int64_t)sbits, imm);
+            if (rounded && imm > 0u) val += (int64_t)((sbits >> (imm - 1u)) & 1u);
+            if (saturating) {
+                if (unsigned_dst) {
+                    if (val < 0) { out = 0; sat = 1; }
+                    else if ((uint64_t)val > dmask) { out = dmask; sat = 1; }
+                    else out = (uint64_t)val;
+                } else {
+                    if (val > dsmax) { out = (uint64_t)dsmax; sat = 1; }
+                    else if (val < dsmin) { out = (uint64_t)dsmin; sat = 1; }
+                    else out = (uint64_t)val;
+                }
             } else {
-                if (val > (__int128)dsmax) { val = dsmax; sat = 1; }
-                else if (val < (__int128)dsmin) { val = dsmin; sat = 1; }
+                out = (uint64_t)val & dmask;
+            }
+        } else {
+            uint64_t val = raw >> imm;
+            if (rounded && imm > 0u) val += (raw >> (imm - 1u)) & 1u;
+            if (saturating) {
+                if (unsigned_dst) {
+                    if (val > dmask) { out = dmask; sat = 1; }
+                    else out = val;
+                } else {
+                    if (val > (uint64_t)dsmax) { out = (uint64_t)dsmax; sat = 1; }
+                    else out = val;
+                }
+            } else {
+                out = val & dmask;
             }
         }
         if (sat) c->q = 1u;
-        qs_vput(c, vd * 8u + lane * db, db, (uint64_t)val & dmask);
+        qs_vput(c, vd * 8u + lane * db, db, out & dmask);
     }
 }
 

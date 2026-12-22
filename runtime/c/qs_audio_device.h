@@ -1,6 +1,7 @@
 /* Quarkstar host audio-device queue abstraction (C runtime, Phase 6).
  * Original code; no game data. Connects the audio A/V clock and mixer to a
- * pluggable queued PCM backend (SDL2, WASAPI, miniaudio or a test double).
+ * pluggable queued PCM backend (SDL2, Windows WASAPI via qs_wasapi, or a test
+ * double).
  * The backend reports queued bytes; the device fills the queue up to a small
  * watermark in fixed chunks so output devices never block guest execution.
  */

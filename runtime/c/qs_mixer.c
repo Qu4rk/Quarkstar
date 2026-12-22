@@ -462,6 +462,32 @@ int qs_mixer_load_wav(QsMixer *m, const uint8_t *data, uint32_t len,
     return st;
 }
 
+int qs_mixer_load_mp3(QsMixer *m, const uint8_t *data, uint32_t len,
+                      uint32_t *voice_out) {
+    QsPcm pcm;
+    int st;
+    if (m == NULL) {
+        return QS_ERR_ARG;
+    }
+    st = qs_mp3_decode(data, len, &pcm);
+    if (st != QS_OK) {
+        return st;
+    }
+    if (m->sample_rate != 0u && pcm.sample_rate != m->sample_rate) {
+        st = qs_pcm_resample(&pcm, m->sample_rate);
+        if (st != QS_OK) {
+            qs_pcm_destroy(&pcm);
+            return st;
+        }
+    }
+    st = qs_mixer_play_pcm(m, pcm.samples, pcm.frames, 0, 1.0f, voice_out);
+    qs_pcm_destroy(&pcm);
+    if (st == QS_OK) {
+        m->mp3_loads++;
+    }
+    return st;
+}
+
 int qs_mixer_stop_voice(QsMixer *m, uint32_t voice) {
     QsMixerVoice *v;
     if (m == NULL || voice >= QS_MIXER_MAX_VOICES) {

@@ -13,7 +13,26 @@ int qs_dispatch_init(QsDispatch *d) {
         return QS_ERR_ARG;
     }
     memset(d, 0, sizeof *d);
+    d->sorted = 1;
     return QS_OK;
+}
+
+static const QsDispatchEntry *dispatch_find_exact_sorted(
+    const QsDispatch *d, uint32_t target) {
+    uint32_t lo = 0u, hi = d->count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        uint32_t va = d->entries[mid].va;
+        if (va == target) {
+            return &d->entries[mid];
+        }
+        if (va < target) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    return NULL;
 }
 
 void qs_dispatch_destroy(QsDispatch *d) {
@@ -45,6 +64,9 @@ int qs_dispatch_register_range(QsDispatch *d, uint32_t va, uint32_t size,
     if (qs_dispatch_find(d, target) != NULL) {
         return QS_ERR_ARG;
     }
+    if (d->count > 0u && d->entries[d->count - 1u].va > target) {
+        d->sorted = 0;
+    }
     if (d->count == d->cap) {
         uint32_t cap = d->cap == 0u ? 64u : d->cap * 2u;
         if (cap < d->cap) {
@@ -74,6 +96,10 @@ QsFn qs_dispatch_find(const QsDispatch *d, uint32_t va) {
         return NULL;
     }
     target = va & ~1u;
+    if (d->sorted) {
+        const QsDispatchEntry *e = dispatch_find_exact_sorted(d, target);
+        return e != NULL ? e->fn : NULL;
+    }
     for (i = 0; i < d->count; i++) {
         if (d->entries[i].va == target) {
             return d->entries[i].fn;
@@ -90,6 +116,36 @@ int qs_dispatch_find_containing(const QsDispatch *d, uint32_t va,
         return QS_ERR_ARG;
     }
     target = va & ~1u;
+    if (d->sorted) {
+        uint32_t lo = 0u, hi = d->count;
+        const QsDispatchEntry *e = NULL;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2u;
+            if (d->entries[mid].va <= target) {
+                lo = mid + 1u;
+            } else {
+                hi = mid;
+            }
+        }
+        if (lo > 0u) {
+            e = &d->entries[lo - 1u];
+        }
+        if (e != NULL &&
+            (target == e->va ||
+             (e->end_va > e->va && target > e->va && target < e->end_va))) {
+            if (entry_va != NULL) {
+                *entry_va = e->va;
+            }
+            if (end_va != NULL) {
+                *end_va = e->end_va;
+            }
+            if (fn_out != NULL) {
+                *fn_out = e->fn;
+            }
+            return QS_OK;
+        }
+        return QS_ERR_NOT_FOUND;
+    }
     for (i = 0; i < d->count; i++) {
         const QsDispatchEntry *e = &d->entries[i];
         if (target == e->va ||
@@ -116,10 +172,17 @@ int qs_dispatch_call(QsDispatch *d, QsCpu *cpu, uint32_t va) {
         return QS_ERR_ARG;
     }
     target = va & ~1u;
-    for (i = 0; i < d->count; i++) {
-        if (d->entries[i].va == target) {
-            fn = d->entries[i].fn;
-            break;
+    if (d->sorted) {
+        const QsDispatchEntry *e = dispatch_find_exact_sorted(d, target);
+        if (e != NULL) {
+            fn = e->fn;
+        }
+    } else {
+        for (i = 0; i < d->count; i++) {
+            if (d->entries[i].va == target) {
+                fn = d->entries[i].fn;
+                break;
+            }
         }
     }
     if (fn == NULL) {
@@ -230,6 +293,18 @@ static int import_invoke(QsImportBridge *b, QsGuestMemory *mem, QsCpu *cpu,
         return QS_ERR_NOT_FOUND;
     }
     b->calls++;
+    if (getenv("QS_TRACE_GL") != NULL && strncmp(symbol, "_gl", 3) == 0) {
+        int _st;
+        fprintf(stderr, "QS_GL_CALL %s r0=0x%08x r1=0x%08x r2=0x%08x "
+                "r3=0x%08x lr=0x%08x\n",
+                symbol, (unsigned)cpu->r[0], (unsigned)cpu->r[1],
+                (unsigned)cpu->r[2], (unsigned)cpu->r[3],
+                (unsigned)cpu->r[14]);
+        _st = b->entries[idx].fn(b->entries[idx].user, cpu, mem);
+        fprintf(stderr, "QS_GL_RET %s r0=0x%08x st=%d\n", symbol,
+                (unsigned)cpu->r[0], _st);
+        return _st;
+    }
     return b->entries[idx].fn(b->entries[idx].user, cpu, mem);
 }
 
@@ -254,6 +329,14 @@ int qs_stub_call(const QsLoadedImage *img, QsImportBridge *b,
         snprintf(b->missing, sizeof b->missing, "<stub@0x%08x>",
                  (unsigned)stub_va);
         return QS_ERR_NOT_FOUND;
+    }
+    if (qs_import_find(b, symbol) < 0) {
+        uint32_t export_value = 0u;
+        if (qs_find_export_value(img, symbol, &export_value) == QS_OK) {
+            /* Stub points at a function defined by the binary itself. */
+            cpu->r[15] = export_value & ~1u;
+            return QS_REDIRECT;
+        }
     }
     return import_invoke(b, mem, cpu, symbol, site, stub_va);
 }

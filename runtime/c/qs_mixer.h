@@ -3,9 +3,10 @@
  * mono/stereo) to interleaved float stereo, mixes voices with gain, pan,
  * looping, pause, simple 3D distance attenuation, master gain and ducking,
  * quantizes to PCM16, and drives an audio-clock A/V frame counter (reference:
- * runtime/avclock.py). The miniaudio/WASAPI device backend is not vendored on
- * this host; qs_audio_attach_mixer/qs_audio_render connect this mixer to the
- * recorded AudioUnit render callback.
+ * runtime/avclock.py). MP3 decoding uses qs_mp3_decode (Windows Media
+ * Foundation on Windows); qs_wasapi provides the real Windows shared-mode
+ * queue. qs_audio_attach_mixer/qs_audio_render connect this mixer to the
+ * recorded AudioUnit render callback and qs_audio_device pumps it.
  */
 #ifndef QS_MIXER_H
 #define QS_MIXER_H
@@ -29,6 +30,11 @@ typedef struct QsPcm {
  * channels. Output is interleaved stereo float (-1..1).
  * Returns QS_OK, QS_ERR_ARG, QS_MIXER_ERR_FORMAT or QS_ERR_NOMEM. */
 int qs_wav_decode(const uint8_t *data, uint32_t len, QsPcm *out);
+/* Decode an MP3 buffer to interleaved stereo float (-1..1) at 48 kHz using
+ * the host platform decoder (Windows Media Foundation on Windows). Returns
+ * QS_OK, QS_ERR_ARG, QS_MIXER_ERR_FORMAT, QS_ERR_NOMEM or QS_ERR_UNSUPPORTED
+ * when the platform decoder is unavailable. */
+int qs_mp3_decode(const uint8_t *data, uint32_t len, QsPcm *out);
 void qs_pcm_destroy(QsPcm *pcm);
 /* Linearly resample an interleaved stereo QsPcm to `target_rate` in place
  * (no-op when rates match). Returns QS_OK, QS_ERR_ARG or QS_ERR_NOMEM. */
@@ -64,6 +70,7 @@ typedef struct QsMixer {
     uint32_t active_voices;
     uint64_t mixed_frames;
     uint32_t wav_loads;
+    uint32_t mp3_loads;
     uint32_t voice_starts;
     uint32_t voice_stops;
     uint32_t voice_finishes;
@@ -79,6 +86,10 @@ int qs_mixer_play_pcm(QsMixer *m, const float *stereo, uint32_t frames,
                       int loop, float gain, uint32_t *voice_out);
 /* Decode a WAV and start a voice; PCM is resampled to mixer sample_rate. */
 int qs_mixer_load_wav(QsMixer *m, const uint8_t *data, uint32_t len,
+                      uint32_t *voice_out);
+/* Decode an MP3 through the host platform decoder and start a voice; PCM is
+ * resampled to mixer sample_rate. */
+int qs_mixer_load_mp3(QsMixer *m, const uint8_t *data, uint32_t len,
                       uint32_t *voice_out);
 int qs_mixer_stop_voice(QsMixer *m, uint32_t voice);
 int qs_mixer_set_voice_gain(QsMixer *m, uint32_t voice, float gain);

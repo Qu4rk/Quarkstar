@@ -599,9 +599,11 @@ def _step(cpu: QsCpu, mem, i: dict):
         val = _load16(mem, addr)
         r[i["rd"]] = (val | 0xFFFF0000) & 0xFFFFFFFF if val & 0x8000 else val
     elif op == "addw":
-        r[i["rd"]] = (r[i["rn"]] + i["imm12"]) & 0xFFFFFFFF
+        base = (((i["addr"] + 4) & ~3) if i["rn"] == 15 else r[i["rn"]])
+        r[i["rd"]] = (base + i["imm12"]) & 0xFFFFFFFF
     elif op == "subw":
-        r[i["rd"]] = (r[i["rn"]] - i["imm12"]) & 0xFFFFFFFF
+        base = (((i["addr"] + 4) & ~3) if i["rn"] == 15 else r[i["rn"]])
+        r[i["rd"]] = (base - i["imm12"]) & 0xFFFFFFFF
     elif op == "dp_imm":
         mdop = i["mdop"]
         imm = i["imm32"] & 0xFFFFFFFF

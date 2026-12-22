@@ -15,6 +15,7 @@ endif()
 # Strict FP and warnings policy (AGENTS.md §5.2, §5.7).
 add_library(qs_runtime STATIC
     runtime/c/qs_runtime.c
+    runtime/c/qs_runtime_neon.c
     runtime/c/qs_crash.c
     runtime/c/qs_loader.c
     runtime/c/qs_sjlj.c
@@ -30,6 +31,7 @@ add_library(qs_runtime STATIC
     runtime/c/qs_gcd.c
     runtime/c/qs_services.c
     runtime/c/qs_gles.c
+    runtime/c/qs_gles_real.c
     runtime/c/qs_texture_cache.c
     runtime/c/qs_angle.c
     runtime/c/qs_hooks.c
@@ -37,6 +39,7 @@ add_library(qs_runtime STATIC
     runtime/c/qs_softgles.c
     runtime/c/qs_audio.c
     runtime/c/qs_audio_device.c
+    runtime/c/qs_wasapi.c
     runtime/c/qs_texture.c
     runtime/c/qs_shader.c
     runtime/c/qs_save.c
@@ -46,6 +49,7 @@ add_library(qs_runtime STATIC
     runtime/c/qs_video.c
     runtime/c/qs_media.c
     runtime/c/qs_media_backend.c
+    runtime/c/qs_media_win.c
     runtime/c/qs_exec.c
     runtime/c/qs_host.c
     runtime/c/qs_host_sdl.c
@@ -64,6 +68,9 @@ else()
     target_link_libraries(qs_runtime PUBLIC m)
 endif()
 target_link_libraries(qs_runtime PUBLIC Threads::Threads)
+if(WIN32)
+    target_link_libraries(qs_runtime PUBLIC ole32 uuid mmdevapi mfplat mfreadwrite mfuuid)
+endif()
 if(NOT MSVC AND NOT APPLE)
     target_link_libraries(qs_runtime PUBLIC ${CMAKE_DL_LIBS})
 endif()
@@ -211,6 +218,18 @@ else()
 endif()
 add_test(NAME qs_gles_tests COMMAND qs_gles_tests)
 
+add_executable(qs_gles_angle_tests tests/c/test_gles_angle.c)
+target_link_libraries(qs_gles_angle_tests PRIVATE qs_runtime)
+if(MSVC)
+    target_compile_options(qs_gles_angle_tests PRIVATE /W4 /fp:precise)
+    target_compile_definitions(qs_gles_angle_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(qs_gles_angle_tests PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -ffp-contract=off -fno-fast-math
+    )
+endif()
+add_test(NAME qs_gles_angle_tests COMMAND qs_gles_angle_tests)
+
 add_executable(qs_audio_tests tests/c/test_audio.c)
 target_link_libraries(qs_audio_tests PRIVATE qs_runtime)
 if(MSVC)
@@ -258,6 +277,18 @@ else()
     )
 endif()
 add_test(NAME qs_host_sdl_tests COMMAND qs_host_sdl_tests)
+
+add_executable(qs_media_win_tests tests/c/test_media_win.c)
+target_link_libraries(qs_media_win_tests PRIVATE qs_runtime)
+if(MSVC)
+    target_compile_options(qs_media_win_tests PRIVATE /W4 /fp:precise)
+    target_compile_definitions(qs_media_win_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(qs_media_win_tests PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -ffp-contract=off -fno-fast-math
+    )
+endif()
+add_test(NAME qs_media_win_tests COMMAND qs_media_win_tests)
 
 add_executable(qs_video_tests tests/c/test_video.c)
 target_link_libraries(qs_video_tests PRIVATE qs_runtime)

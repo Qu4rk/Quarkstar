@@ -40,6 +40,9 @@ typedef struct EglApi {
     unsigned int (*terminate)(EglDisplay dpy);
     unsigned int (*bind_api)(unsigned int api);
     void *(*get_proc)(const char *name);
+    EglDisplay (*get_platform_display_ext)(unsigned int platform,
+                                           void *native_display,
+                                           const int *attribs);
 } EglApi;
 
 typedef struct DynEgl {
@@ -53,6 +56,12 @@ typedef struct DynEgl {
 #define EGL_OPENGL_ES_API 0x30A0
 #define EGL_SURFACE_TYPE 0x3033
 #define EGL_PBUFFER_BIT 0x0001
+#define EGL_WINDOW_BIT 0x0004
+#define EGL_PLATFORM_ANGLE_ANGLE 0x3202
+#define EGL_PLATFORM_ANGLE_TYPE_ANGLE 0x3203
+#define EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE 0x3207
+#define EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE 0x3209
+#define EGL_PLATFORM_ANGLE_DEVICE_TYPE_HARDWARE_ANGLE 0x320A
 #define EGL_RENDERABLE_TYPE 0x3040
 #define EGL_OPENGL_ES2_BIT 0x0004
 #define EGL_RED_SIZE 0x3024
@@ -141,6 +150,9 @@ static int load_egl_api(DynEgl *d) {
     LOAD_EGL(create_pbuffer_surface, "eglCreatePbufferSurface");
     (void)load_sym(d->lib, "eglCreateWindowSurface",
                    &a->create_window_surface, sizeof a->create_window_surface);
+    (void)load_sym(d->lib, "eglGetPlatformDisplayEXT",
+                   &a->get_platform_display_ext,
+                   sizeof a->get_platform_display_ext);
     LOAD_EGL(create_context, "eglCreateContext");
     LOAD_EGL(make_current, "eglMakeCurrent");
     LOAD_EGL(swap_buffers, "eglSwapBuffers");
@@ -177,8 +189,10 @@ static int dyn_start(QsAngle *a, uint32_t width, uint32_t height,
                      void *native_window) {
     DynEgl *d;
     int major = 0, minor = 0, num_configs = 0;
+    int surface_type = EGL_PBUFFER_BIT |
+                       (native_window != NULL ? EGL_WINDOW_BIT : 0);
     int config_attribs[] = {
-        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+        EGL_SURFACE_TYPE, surface_type,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
         EGL_RED_SIZE, 8,
         EGL_GREEN_SIZE, 8,
@@ -214,13 +228,32 @@ static int dyn_start(QsAngle *a, uint32_t width, uint32_t height,
         dyn_cleanup(d);
         return QS_ERR_NOT_FOUND;
     }
-    d->display = d->api.get_display(NULL);
-    if (d->display == NULL ||
-        !d->api.initialize(d->display, &major, &minor)) {
-        snprintf(a->error, sizeof a->error,
-                 "ANGLE eglInitialize failed (EGL display unavailable)");
-        dyn_cleanup(d);
-        return QS_ERR_UNSUPPORTED;
+    /* Prefer the ANGLE D3D11 hardware platform display; fall back to the
+     * default EGL display when the platform extension is unavailable. */
+    if (d->api.get_platform_display_ext != NULL) {
+        int plat_attribs[] = {
+            EGL_PLATFORM_ANGLE_TYPE_ANGLE,
+            EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
+            EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE,
+            EGL_PLATFORM_ANGLE_DEVICE_TYPE_HARDWARE_ANGLE,
+            EGL_NONE,
+        };
+        d->display = d->api.get_platform_display_ext(
+            EGL_PLATFORM_ANGLE_ANGLE, NULL, plat_attribs);
+        if (d->display != NULL &&
+            !d->api.initialize(d->display, &major, &minor)) {
+            d->display = NULL;
+        }
+    }
+    if (d->display == NULL) {
+        d->display = d->api.get_display(NULL);
+        if (d->display == NULL ||
+            !d->api.initialize(d->display, &major, &minor)) {
+            snprintf(a->error, sizeof a->error,
+                     "ANGLE eglInitialize failed (EGL display unavailable)");
+            dyn_cleanup(d);
+            return QS_ERR_UNSUPPORTED;
+        }
     }
     (void)d->api.bind_api(EGL_OPENGL_ES_API);
     if (!d->api.choose_config(d->display, config_attribs, configs, 1,

@@ -395,6 +395,20 @@ static int str_append_buf(QsCxx *cx, uint32_t obj, const uint8_t *extra,
         return QS_ERR_RANGE;
     }
     newlen = oldlen + elen;
+    if (elen == 0u) {
+        free(old);
+        return QS_OK;
+    }
+    /* Reuse the existing unique buffer when it already has enough room. */
+    if (s.data != 0u && s.ref == 0u && s.cap >= newlen) {
+        st = qs_mem_write(cx->mem, s.data + oldlen, extra, elen);
+        if (st == QS_OK) {
+            (void)qs_mem_write8(cx->mem, s.data + newlen, 0u);
+            st = cxx_wr32(cx, s.data - 12u, newlen);
+        }
+        free(old);
+        return st;
+    }
     st = buf_new(newlen, &nbuf);
     if (st == QS_OK) {
         if (oldlen != 0u) {
@@ -403,9 +417,18 @@ static int str_append_buf(QsCxx *cx, uint32_t obj, const uint8_t *extra,
         if (elen != 0u) {
             memcpy(nbuf + oldlen, extra, elen);
         }
-        newcap = newlen;
-        if (s.cap != 0u && s.cap * 2u > newcap) {
-            newcap = s.cap * 2u;
+        newcap = s.cap;
+        if (newcap < newlen) {
+            if (newcap == 0u) {
+                newcap = 8u;
+            }
+            while (newcap < newlen) {
+                if (newcap > CXX_MAX / 2u) {
+                    newcap = newlen;
+                    break;
+                }
+                newcap *= 2u;
+            }
         }
         if (newcap < 8u) {
             newcap = 8u;
@@ -746,9 +769,28 @@ static int shim_str_append_cstr(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     uint8_t *buf = NULL;
     int st;
     (void)mem;
+    if (getenv("QS_TRACE_IMPORTS") != NULL) {
+        uint32_t w0 = 0u;
+        (void)qs_mem_read32(cx->mem, cpu->r[0], &w0);
+        fprintf(stderr,
+                "QS_CXX_APPEND obj=0x%08x ptr=0x%08x len=%u word0=0x%08x\n",
+                (unsigned)cpu->r[0], (unsigned)cpu->r[1], (unsigned)len,
+                (unsigned)w0);
+        fflush(stderr);
+    }
     st = guest_bytes(cx, cpu->r[1], len, &buf);
     if (st == QS_OK) {
         st = str_append_buf(cx, cpu->r[0], buf, len);
+    }
+    if (st != QS_OK && getenv("QS_TRACE_IMPORTS") != NULL) {
+        uint32_t w = 0u;
+        (void)qs_mem_read32(cx->mem, cpu->r[0], &w);
+        fprintf(stderr,
+                "QS_CXX_APPEND_FAIL obj=0x%08x word=0x%08x len=%u st=%d "
+                "err=%s\n",
+                (unsigned)cpu->r[0], (unsigned)w, (unsigned)len, st,
+                cx->error);
+        fflush(stderr);
     }
     free(buf);
     return st;

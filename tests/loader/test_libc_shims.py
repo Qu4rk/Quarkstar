@@ -169,6 +169,8 @@ class LibcVfsShimTests(unittest.TestCase):
             self.cpu.r[3] = stream
             self.assertEqual(self.shims["_fread"](self.exe, self.cpu, self.mem), 6)
             self.assertEqual(self.mem.read_bytes(buf, 6), b"nested")
+            self.cpu.r[0] = stream
+            self.assertEqual(self.shims["_fclose"](self.exe, self.cpu, self.mem), 0)
 
 
 if __name__ == "__main__":

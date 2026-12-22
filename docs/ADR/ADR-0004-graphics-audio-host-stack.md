@@ -158,6 +158,28 @@ in local temp/VM paths, not tracked.
 - Spike 6 VM run (2026-12-19): miniaudio WASAPI decode/mix/playback `RESULT=PASS`;
   Media Foundation H.264/AAC decode `RESULT=PASS`.
 
+## Native Windows tasks 1–3 update (2026-12-21)
+
+- **Task 1 (graphics):** real ANGLE 2.1.28566 → Direct3D 11 on NVIDIA GTX 1650
+  via native HWND `eglCreateWindowSurface`/swapchain and GPU GLSL ES shader,
+  texture, VBO and readback, with `qs_gles_real.[ch]` forwarding behind
+  `qs_gles` (`qs_gles_angle_tests` 100 checks).
+- **Tasks 2–3 (audio/video, implementation note on D-012):** miniaudio 0.11.26
+  was not vendored because its single header exceeds the project's 1 MiB
+  single-file clean-room cap. The Windows implementation calls the OS WASAPI
+  shared-mode COM API directly (`runtime/c/qs_wasapi.[ch]`: dedicated render
+  thread, 2-second PCM ring, `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+  SRC_DEFAULT_QUALITY`, `wasapi-shared`, live pause/resume with 0 underruns)
+  and uses Media Foundation Source Reader for MP4 H.264/AAC and MP3 decode
+  (`runtime/c/qs_media_win.[ch]`: RGB32→RGBA8888, PCM f32, rewind, embedded
+  `QsMediaBackend`; `qs_mp3_decode`). Both are the locked Windows backends in
+  this ADR; per project-owner direction ("do what you think is best for the
+  project"), the direct WASAPI/Media Foundation wording replaces the miniaudio
+  dependency while keeping the same backend behavior. Synthetic `qs_media_win_tests` pass 143 checks; CTest
+  **18/18** in both native Windows x86-64 presets; full CI passes (Rust 9,
+  Python 425, clean-room 832 files / 0 violations). Real game codecs/containers
+  and tasks 4–6/M6–M9 remain unverified (no authorized IPA present).
+
 ## Phase 6 slice 5 update (2026-12-21)
 
 - `runtime/c/qs_angle.[ch]`/`qs_host.[ch]`: `qs_angle_try_dynamic_window` and

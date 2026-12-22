@@ -68,8 +68,8 @@ static uint32_t finish_r0 = 0;
 static int block_calls = 0;
 
 static void init_fn(QsCpu *cpu) {
-    (void)cpu;
     static_init_calls++;
+    cpu->r[15] = 0u;
 }
 
 static void entry_fn(QsCpu *cpu) {
@@ -109,7 +109,7 @@ static void range_fn(QsCpu *cpu) {
     if (cpu->r[15] == 0x1420u) {
         range_resume_calls++;
         cpu->r[0] = 0x99u;
-        cpu->r[15] = cpu->r[14] & ~1u;
+        cpu->r[15] = 0u;
         return;
     }
     cpu->r[15] = 0u;
