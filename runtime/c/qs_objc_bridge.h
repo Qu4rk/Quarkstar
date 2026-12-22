@@ -79,6 +79,8 @@ int qs_objc_bridge_msg_send(QsObjcBridge *br, QsCpu *cpu, int kind);
 /* Register the Objective-C runtime imports on bridge b. */
 int qs_objc_bridge_register(QsImportBridge *b, QsObjcBridge *br);
 
+/* True when the bridge's generic host fallback handles this selector. */
+int qs_objc_bridge_selector_is_generic(const char *selector);
 void qs_objc_bridge_set_host_hook(QsObjcBridge *br, QsObjcHostHook hook,
                                   void *user);
 void qs_objc_bridge_set_cfstring_range(QsObjcBridge *br, uint32_t va,

@@ -1440,6 +1440,107 @@ static void test_audio_soak(void) {
     qs_audio_destroy(&au);
 }
 
+typedef struct SoakAudioOut {
+    uint32_t queued;
+    uint32_t underruns;
+    uint32_t queue_calls;
+} SoakAudioOut;
+
+static int soak_audio_open(void *user, uint32_t sr, uint32_t ch,
+                           uint32_t frames) {
+    SoakAudioOut *s = (SoakAudioOut *)user;
+    (void)sr;
+    (void)ch;
+    (void)frames;
+    s->queued = 0u;
+    s->underruns = 0u;
+    return 0;
+}
+
+static void soak_audio_close(void *user) {
+    (void)user;
+}
+
+static int soak_audio_pause(void *user, int paused) {
+    (void)user;
+    (void)paused;
+    return 0;
+}
+
+static uint32_t soak_audio_queued(void *user) {
+    return ((SoakAudioOut *)user)->queued;
+}
+
+static int soak_audio_queue(void *user, const void *data, uint32_t bytes) {
+    SoakAudioOut *s = (SoakAudioOut *)user;
+    (void)data;
+    s->queued += bytes;
+    s->queue_calls++;
+    return 0;
+}
+
+/* 10-minute (28,800,000-frame) device-queue soak: a synthetic sink drains one
+ * 1024-frame chunk per simulated period while qs_audio_device_pump refills to
+ * the watermark; no queue failure or underrun is allowed. */
+static void test_audio_device_soak(void) {
+    QsAudio au;
+    QsMixer mx;
+    QsAudioDevice dev;
+    SoakAudioOut so;
+    QsAudioDeviceBackend be;
+    float loop_pcm[128];
+    uint32_t i, voice = 0u, chunks = 0u;
+    uint64_t drained = 0u;
+    const uint32_t chunk_frames = 1024u;
+    const uint32_t chunk_bytes = chunk_frames * 4u;
+
+    for (i = 0u; i < 128u; i++) {
+        loop_pcm[i] = 0.25f;
+    }
+    memset(&so, 0, sizeof so);
+    be.name = "soak-sink";
+    be.open = soak_audio_open;
+    be.close = soak_audio_close;
+    be.set_paused = soak_audio_pause;
+    be.queued_bytes = soak_audio_queued;
+    be.queue = soak_audio_queue;
+    qs_audio_init(&au, NULL, NULL);
+    qs_mixer_init(&mx, QS_MIXER_SAMPLE_RATE);
+    qs_audio_attach_mixer(&au, &mx);
+    qs_audio_set_av_timing(&au, 48000u, 30u, 1u);
+    au.started = 1;
+    CHECK(qs_mixer_play_pcm(&mx, loop_pcm, 64u, 1, 1.0f, &voice) == QS_OK);
+    qs_audio_device_init(&dev, 48000u, chunk_frames);
+    CHECK(qs_audio_device_open(&dev, &be, &so) == QS_OK);
+    CHECK(qs_audio_device_pump(&dev, &au, 4u, &chunks) == QS_OK);
+    CHECK(chunks == 2u && so.queued == chunk_bytes * 2u);
+    while (drained < 28800000u) {
+        if (so.queued == 0u) {
+            so.underruns++;
+        }
+        if (so.queued >= chunk_bytes) {
+            so.queued -= chunk_bytes;
+            drained += chunk_frames;
+        }
+        chunks = 0u;
+        if (qs_audio_device_pump(&dev, &au, 4u, &chunks) != QS_OK) {
+            break;
+        }
+    }
+    CHECK(drained == 28800000u);
+    CHECK(so.underruns == 0u);
+    CHECK(dev.queue_failures == 0u);
+    CHECK(dev.chunks_queued >= 28125u);
+    CHECK(dev.frames_queued == 28802048u);
+    CHECK(qs_audio_clock_frames(&au) == dev.frames_queued);
+    CHECK(au.video_frames_due >= 18000u);
+    CHECK(so.queued == chunk_bytes * 2u);
+    qs_audio_device_close(&dev);
+    qs_audio_device_destroy(&dev);
+    qs_mixer_destroy(&mx);
+    qs_audio_destroy(&au);
+}
+
 /* ------------------------------------------------------------------ */
 /* Save manager <-> guest VFS bridge                                   */
 /* ------------------------------------------------------------------ */
@@ -1858,6 +1959,7 @@ int main(void) {
     test_media_backend();
     test_audio_device();
     test_audio_soak();
+    test_audio_device_soak();
     test_save_vfs();
     test_save_restart();
     test_gles_audio_hooks();

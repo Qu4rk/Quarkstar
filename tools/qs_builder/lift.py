@@ -11,7 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from lifter import emit_c, thumb
+from lifter import arm, emit_c, thumb
 
 LIFTER_VERSION = "qs-lift-p3-1"
 DEFAULT_SHARD_SIZE = 200
@@ -37,12 +37,30 @@ def plan_shards(functions: list[dict], shard_size: int = DEFAULT_SHARD_SIZE) -> 
 def decode_function(fn: dict) -> list[dict]:
     # Decode with the function's guest VA so PC-relative operands and branch
     # targets are absolute guest addresses.
-    return thumb.decode(bytes.fromhex(fn["code_hex"]), base_addr=fn["va"])
+    code = bytes.fromhex(fn["code_hex"])
+    va = fn["va"]
+    if fn.get("isa") == "arm":
+        return arm.decode(code, base_addr=va)
+    ranges = fn.get("data_ranges") or []
+    if not ranges:
+        return thumb.decode(code, base_addr=va)
+    instrs: list[dict] = []
+    pos = 0
+    for rel, length in sorted(ranges):
+        if rel > pos:
+            instrs.extend(thumb.decode(code[pos:rel], base_addr=va + pos))
+        # Thumb instructions are halfword aligned; odd-sized tables are padded.
+        end = min(len(code), rel + ((length + 1) & ~1))
+        pos = max(pos, end)
+    if pos < len(code):
+        instrs.extend(thumb.decode(code[pos:], base_addr=va + pos))
+    return instrs
 
 
 def shard_source(name: str, functions: list[dict]) -> str:
     lines = [
         "/* Generated locally by Quarkstar qs-lift. Do not commit. */",
+        "#include <string.h>",
         '#include "qs_runtime.h"',
         "",
     ]
@@ -77,18 +95,85 @@ def driver_source(
         "#include <string.h>",
         '#include "qs_runtime.h"',
         '#include "qs_crash.h"',
+        '#include "qs_exec.h"',
+        '#include "qs_host.h"',
         "",
     ]
     for fn in functions:
         out.append(f"void {fn_symbol(fn['va'])}(QsCpu *cpu);")
     out.append("")
-    out.append("typedef struct { uint32_t va; QsFn fn; } QsEntry;")
+    out.append("typedef struct { uint32_t va; uint32_t size; QsFn fn; } QsEntry;")
     out.append("static const QsEntry qs_entries[] = {")
     for fn in functions:
-        out.append(f"    {{0x{fn['va']:08x}u, {fn_symbol(fn['va'])}}},")
+        out.append(f"    {{0x{fn['va']:08x}u, {int(fn.get('size', 0))}u, {fn_symbol(fn['va'])}}},")
     if not functions:
-        out.append("    {0u, NULL},")
+        out.append("    {0u, 0u, NULL},")
     out.append("};")
+    out.append("")
+    out.append(
+        r'''int qs_register_functions(QsDispatch *d) {
+    unsigned i;
+    int st;
+    if (d == NULL) return QS_ERR_ARG;
+    for (i = 0; i < sizeof qs_entries / sizeof qs_entries[0]; i++) {
+        if (qs_entries[i].fn == NULL || qs_entries[i].va == 0u) continue;
+        st = qs_dispatch_register_range(d, qs_entries[i].va, qs_entries[i].size, qs_entries[i].fn);
+        if (st != QS_OK) return st;
+    }
+    return QS_OK;
+}
+
+static int qs_run_host(const char *path, const char *bundle_root, const char *data_root, uint32_t max_dispatches, uint32_t frames) {
+    FILE *fp;
+    long len;
+    uint8_t *data;
+    QsHost h;
+    uint32_t ran = 0u, steps = 0u;
+    uint32_t frame_calls = 0u, frame_presents = 0u, frame_callbacks = 0u;
+    uint64_t now_ms = 0u;
+    int st;
+    fp = fopen(path, "rb");
+    if (fp == NULL) {
+        fprintf(stderr, "cannot open %s\n", path);
+        return 2;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0 || (len = ftell(fp)) <= 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        fprintf(stderr, "cannot size %s\n", path);
+        return 2;
+    }
+    data = (uint8_t *)malloc((size_t)len);
+    if (data == NULL || fread(data, 1, (size_t)len, fp) != (size_t)len) {
+        free(data);
+        fclose(fp);
+        fprintf(stderr, "cannot read %s\n", path);
+        return 2;
+    }
+    fclose(fp);
+    st = qs_host_init(&h, data, (uint32_t)len, bundle_root, data_root, "gangstar4");
+    if (st == QS_OK) {
+        st = qs_register_functions(&h.dispatch);
+        if (st == QS_OK) st = qs_host_run_initializers(&h, 0u, &ran);
+        if (st == QS_OK) st = qs_host_run(&h, max_dispatches, &steps);
+    }
+    while (st == QS_OK && frame_calls < frames) {
+        QsHostFrameStats fs;
+        now_ms += 16u;
+        st = qs_host_frame(&h, now_ms, &fs);
+        if (st != QS_OK) break;
+        frame_calls++;
+        frame_presents += fs.presents;
+        frame_callbacks += fs.timers_ran;
+    }
+    printf("host status=%d returned=%d initializers=%u steps=%u dispatch_steps=%u stub_calls=%u redirects=%u unresolved_binds=%u import_missing_calls=%u import_missing=%s dispatch_missing_calls=%u last_missing_va=0x%08x foundation_missing=%u foundation_missing_name=%s gles_draws=%u gles_shaders=%u gles_programs=%u gles_links=%u present_calls=%u frames=%u frame_presents=%u frame_callbacks=%u host_objects=%u ui_delegate=0x%08x key_window=0x%08x root_vc=0x%08x became_active=%d layout_count=%u last_pc=0x%08x stage=%s init=%u last_error=%s\n",
+           st, st == QS_OK ? h.returned : 0, ran, steps, h.dispatch_steps, h.stub_calls, h.redirects, h.unresolved_binds, h.imports.missing_calls, h.imports.missing, h.dispatch.missing_calls, h.dispatch.last_missing_va, h.foundation.missing_selectors, h.foundation.last_missing, h.gles.draw_calls, h.gles.shader_creates, h.gles.program_creates, h.gles.program_links, h.foundation.present_calls, frame_calls, frame_presents, frame_callbacks, h.foundation.object_count, h.foundation.ui_delegate, h.foundation.key_window, h.foundation.root_vc, h.foundation.became_active, h.foundation.layout_count, (unsigned)h.cpu.r[15], h.stage != NULL ? h.stage : "?", (unsigned)h.initializer_index, h.last_error);
+    if (st == QS_OK && h.last_error[0] != '\0') st = QS_ERR_FORMAT;
+    qs_host_destroy(&h);
+    free(data);
+    return st == QS_OK ? 0 : 1;
+}
+'''
+    )
     out.append("")
     out.append(
         """static QsFn qs_lookup(uint32_t va) {
@@ -119,6 +204,8 @@ static void qs_print_state(uint32_t va, const QsCpu *cpu) {
     out.append("    QsFn fn;")
     out.append("    (void)cpu;")
     out.append("    (void)fn;")
+    out.append("    (void)qs_lookup;")
+    out.append("    (void)qs_print_state;")
     for idx, vec in enumerate(vectors):
         va = vec["va"]
         out.append(f"    /* vector {idx}: VA 0x{va:08x} shard {shard_of.get(va, '?')} */")
@@ -164,6 +251,11 @@ static void qs_print_state(uint32_t va, const QsCpu *cpu) {
         printf("%s\\n", out);
         return 0;
     }
+    if (argc >= 5 && strcmp(argv[1], "--host") == 0) {
+        uint32_t budget = argc >= 6 ? (uint32_t)strtoul(argv[5], NULL, 10) : 100000000u;
+        uint32_t frames = argc >= 7 ? (uint32_t)strtoul(argv[6], NULL, 10) : 0u;
+        return qs_run_host(argv[2], argv[3], argv[4], budget, frames);
+    }
     qs_run_all();
     return 0;
 }"""
@@ -171,7 +263,8 @@ static void qs_print_state(uint32_t va, const QsCpu *cpu) {
     return "\n".join(out) + "\n"
 
 
-def shard_cache_key(fingerprint: str, source: str, cflags: list[str]) -> str:
+def shard_cache_key(fingerprint: str, source: str, cflags: list[str],
+                    interface: str = "") -> str:
     h = hashlib.sha256()
     h.update(b"qs-shard/1\0")
     h.update(fingerprint.encode("ascii"))
@@ -179,6 +272,8 @@ def shard_cache_key(fingerprint: str, source: str, cflags: list[str]) -> str:
     h.update(LIFTER_VERSION.encode("ascii"))
     h.update(b"\0")
     h.update(" ".join(cflags).encode("utf-8"))
+    h.update(b"\0")
+    h.update(interface.encode("ascii"))
     h.update(b"\0")
     h.update(source.encode("utf-8"))
     return h.hexdigest()[:16]

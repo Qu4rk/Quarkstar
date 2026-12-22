@@ -23,6 +23,7 @@ from .events import EventStream
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_SOURCES = [
     REPO_ROOT / "runtime" / "c" / "qs_runtime.c",
+    REPO_ROOT / "runtime" / "c" / "qs_runtime_neon.c",
     REPO_ROOT / "runtime" / "c" / "qs_crash.c",
     REPO_ROOT / "runtime" / "c" / "qs_loader.c",
     REPO_ROOT / "runtime" / "c" / "qs_sjlj.c",
@@ -38,6 +39,7 @@ RUNTIME_SOURCES = [
     REPO_ROOT / "runtime" / "c" / "qs_gcd.c",
     REPO_ROOT / "runtime" / "c" / "qs_services.c",
     REPO_ROOT / "runtime" / "c" / "qs_gles.c",
+    REPO_ROOT / "runtime" / "c" / "qs_gles_real.c",
     REPO_ROOT / "runtime" / "c" / "qs_texture_cache.c",
     REPO_ROOT / "runtime" / "c" / "qs_angle.c",
     REPO_ROOT / "runtime" / "c" / "qs_hooks.c",
@@ -45,6 +47,7 @@ RUNTIME_SOURCES = [
     REPO_ROOT / "runtime" / "c" / "qs_softgles.c",
     REPO_ROOT / "runtime" / "c" / "qs_audio.c",
     REPO_ROOT / "runtime" / "c" / "qs_audio_device.c",
+    REPO_ROOT / "runtime" / "c" / "qs_wasapi.c",
     REPO_ROOT / "runtime" / "c" / "qs_texture.c",
     REPO_ROOT / "runtime" / "c" / "qs_shader.c",
     REPO_ROOT / "runtime" / "c" / "qs_save.c",
@@ -54,6 +57,7 @@ RUNTIME_SOURCES = [
     REPO_ROOT / "runtime" / "c" / "qs_video.c",
     REPO_ROOT / "runtime" / "c" / "qs_media.c",
     REPO_ROOT / "runtime" / "c" / "qs_media_backend.c",
+    REPO_ROOT / "runtime" / "c" / "qs_media_win.c",
     REPO_ROOT / "runtime" / "c" / "qs_exec.c",
     REPO_ROOT / "runtime" / "c" / "qs_host.c",
     REPO_ROOT / "runtime" / "c" / "qs_host_sdl.c",
@@ -74,6 +78,7 @@ RUNTIME_HEADERS = [
     REPO_ROOT / "runtime" / "c" / "qs_gcd.h",
     REPO_ROOT / "runtime" / "c" / "qs_services.h",
     REPO_ROOT / "runtime" / "c" / "qs_gles.h",
+    REPO_ROOT / "runtime" / "c" / "qs_gles_real.h",
     REPO_ROOT / "runtime" / "c" / "qs_texture_cache.h",
     REPO_ROOT / "runtime" / "c" / "qs_angle.h",
     REPO_ROOT / "runtime" / "c" / "qs_hooks.h",
@@ -81,6 +86,7 @@ RUNTIME_HEADERS = [
     REPO_ROOT / "runtime" / "c" / "qs_softgles.h",
     REPO_ROOT / "runtime" / "c" / "qs_audio.h",
     REPO_ROOT / "runtime" / "c" / "qs_audio_device.h",
+    REPO_ROOT / "runtime" / "c" / "qs_wasapi.h",
     REPO_ROOT / "runtime" / "c" / "qs_texture.h",
     REPO_ROOT / "runtime" / "c" / "qs_shader.h",
     REPO_ROOT / "runtime" / "c" / "qs_save.h",
@@ -90,6 +96,7 @@ RUNTIME_HEADERS = [
     REPO_ROOT / "runtime" / "c" / "qs_video.h",
     REPO_ROOT / "runtime" / "c" / "qs_media.h",
     REPO_ROOT / "runtime" / "c" / "qs_media_backend.h",
+    REPO_ROOT / "runtime" / "c" / "qs_media_win.h",
     REPO_ROOT / "runtime" / "c" / "qs_exec.h",
     REPO_ROOT / "runtime" / "c" / "qs_host.h",
     REPO_ROOT / "runtime" / "c" / "qs_host_sdl.h",
@@ -118,6 +125,20 @@ RUNTIME_CFLAGS = [
 ]
 INCLUDE_FLAG = "-I" + str(REPO_ROOT / "runtime" / "c")
 EXE_NAME = "QuarkstarFixture.exe" if os.name == "nt" else "QuarkstarFixture"
+LARGE_SHARD_SOURCE_BYTES = 1024 * 1024
+
+
+def compile_flags_for_source(source: str) -> list[str]:
+    """Use -O2 for ordinary shards and -O0 for very large generated shards.
+
+    Huge lifted functions make the optimizer superlinear; -O0 keeps the
+    strict-FP lowering and the cache key deterministic while compiling in
+    seconds instead of many minutes.
+    """
+    flags = list(CFLAGS)
+    if len(source.encode("utf-8")) >= LARGE_SHARD_SOURCE_BYTES:
+        flags[flags.index("-O2")] = "-O0"
+    return flags
 
 
 def find_compiler(explicit: str | None = None) -> str | None:
@@ -278,6 +299,7 @@ class BuildJob:
         reused = (
             manifest_path.is_file()
             and self.state.get("executable_sha256") == self.info["executable_sha256"]
+            and self.state.get("analyzer_version") == ipa.ANALYZER_VERSION
         )
         if reused:
             self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -303,6 +325,7 @@ class BuildJob:
             self.state = {
                 "fingerprint": self.info["fingerprint"],
                 "executable_sha256": self.info["executable_sha256"],
+                "analyzer_version": ipa.ANALYZER_VERSION,
                 "shards": {},
                 "complete": False,
             }
@@ -323,6 +346,7 @@ class BuildJob:
         shards = lift.plan_shards(functions, self.shard_size)
         shard_of = {fn["va"]: name for name, fns in shards for fn in fns}
         code_dir = self.instance_dir / "code"
+        interface = self._shard_interface_key()
         completed = 0
         total = len(functions)
         self.shard_entries = []
@@ -331,8 +355,10 @@ class BuildJob:
             src_path = code_dir / f"{name}.c"
             if not src_path.is_file() or src_path.read_text(encoding="utf-8") != src:
                 src_path.write_text(src, encoding="utf-8")
-            key = lift.shard_cache_key(self.info["fingerprint"], src, CFLAGS)
-            self.shard_entries.append((name, src_path, key))
+            flags = compile_flags_for_source(src)
+            key = lift.shard_cache_key(self.info["fingerprint"], src, flags,
+                                       interface)
+            self.shard_entries.append((name, src_path, key, flags))
             for fn in fns:
                 self._check_cancel()
                 completed += 1
@@ -348,8 +374,11 @@ class BuildJob:
         driver_path = code_dir / "qs_dispatch.c"
         if not driver_path.is_file() or driver_path.read_text(encoding="utf-8") != driver:
             driver_path.write_text(driver, encoding="utf-8")
-        driver_key = lift.shard_cache_key(self.info["fingerprint"], driver, CFLAGS)
-        self.shard_entries.append(("qs_dispatch", driver_path, driver_key))
+        driver_flags = compile_flags_for_source(driver)
+        driver_key = lift.shard_cache_key(self.info["fingerprint"], driver,
+                                          driver_flags,
+                                          self._interface_key())
+        self.shard_entries.append(("qs_dispatch", driver_path, driver_key, driver_flags))
         va_map = lift.va_map_source(functions, shard_of)
         (self.instance_dir / "code" / "va_map.tsv").write_text(va_map, encoding="utf-8")
         self.va_map_path = self.instance_dir / "code" / "va_map.tsv"
@@ -360,12 +389,35 @@ class BuildJob:
             functions=total,
         )
 
+    def _shard_interface_key(self) -> str:
+        h = hashlib.sha256()
+        h.update(lift.LIFTER_VERSION.encode("ascii") + b"\0")
+        # Lifted shards only include qs_runtime.h (and standard headers).
+        h.update((REPO_ROOT / "runtime" / "c" / "qs_runtime.h").read_bytes())
+        return h.hexdigest()[:16]
+
+    def _interface_key(self) -> str:
+        h = hashlib.sha256()
+        h.update(lift.LIFTER_VERSION.encode("ascii") + b"\0")
+        for path in RUNTIME_HEADERS:
+            h.update(path.read_bytes())
+        return h.hexdigest()[:16]
+
     def _runtime_key(self) -> str:
         h = hashlib.sha256()
         h.update(lift.LIFTER_VERSION.encode("ascii") + b"\0")
         h.update(" ".join(RUNTIME_CFLAGS).encode("utf-8") + b"\0")
         for path in RUNTIME_SOURCES + RUNTIME_HEADERS:
             h.update(path.read_bytes())
+        return h.hexdigest()[:16]
+
+    def _runtime_obj_key(self, src: Path) -> str:
+        h = hashlib.sha256()
+        h.update(" ".join(RUNTIME_CFLAGS).encode("utf-8") + b"\0")
+        h.update((self.compiler or "").encode("utf-8") + b"\0")
+        for header in RUNTIME_HEADERS:
+            h.update(header.read_bytes())
+        h.update(src.read_bytes())
         return h.hexdigest()[:16]
 
     def _compile_runtime(self) -> list[str]:
@@ -377,24 +429,40 @@ class BuildJob:
         if self.compiler is None:
             raise BuildError("E_COMPILER_FAILURE", diagnostics="no C compiler found")
         objs = []
+        compiled_any = False
+        obj_keys = self.state.setdefault("runtime_objs", {})
         for src in RUNTIME_SOURCES:
             obj = obj_dir / (src.stem + ".o")
+            okey = self._runtime_obj_key(src)
+            if obj_keys.get(src.stem) == okey and obj.is_file():
+                objs.append(str(obj))
+                continue
             self._check_cancel()
             self._run_cmd(
                 [self.compiler, *RUNTIME_CFLAGS, INCLUDE_FLAG, "-c", str(src), "-o", str(obj)],
                 "E_COMPILER_FAILURE",
             )
             objs.append(str(obj))
+            obj_keys[src.stem] = okey
+            compiled_any = True
+            self._save_state()
         ar = shutil.which("ar")
-        if ar is None:
-            return objs
-        if lib_path.exists():
-            lib_path.unlink()
-        self._run_cmd([ar, "rcs", str(lib_path), *objs], "E_COMPILER_FAILURE")
+        if ar is None and self.compiler is not None:
+            cc_dir = Path(self.compiler).resolve().parent
+            for candidate in ("llvm-ar.exe", "llvm-ar", "ar.exe", "ar"):
+                if (cc_dir / candidate).is_file():
+                    ar = str(cc_dir / candidate)
+                    break
+        if ar is not None and (not lib_path.is_file() or compiled_any):
+            if lib_path.exists():
+                lib_path.unlink()
+            self._run_cmd([ar, "rcs", str(lib_path), *objs], "E_COMPILER_FAILURE")
         self.state["runtime_key"] = key
-        return [str(lib_path)]
+        self._save_state()
+        return [str(lib_path)] if ar is not None and lib_path.is_file() else objs
 
-    def _compile_one(self, name: str, src_path: Path, key: str) -> tuple[str, bool]:
+    def _compile_one(self, name: str, src_path: Path, key: str,
+                     flags: list[str]) -> tuple[str, bool]:
         obj = self.instance_dir / "obj" / f"{name}.o"
         prev = self.state.get("shards", {}).get(name, {})
         if prev.get("key") == key and obj.is_file():
@@ -404,14 +472,13 @@ class BuildJob:
             raise BuildError("E_COMPILER_FAILURE", diagnostics="no C compiler found")
         try:
             self._run_cmd(
-                [self.compiler, *CFLAGS, INCLUDE_FLAG, "-c", str(src_path), "-o", str(obj)],
+                [self.compiler, *flags, INCLUDE_FLAG, "-c", str(src_path), "-o", str(obj)],
                 "E_COMPILER_FAILURE",
             )
         except BuildError as exc:
             raise BuildError(
                 "E_COMPILER_FAILURE", diagnostics=f"shard={name}\n{exc.diagnostics}"
             ) from exc
-        self.state.setdefault("shards", {})[name] = {"key": key, "object": str(obj.relative_to(self.instance_dir))}
         return str(obj), False
 
     def _compile(self) -> None:
@@ -423,11 +490,13 @@ class BuildJob:
         compiled = 0
         reused = 0
         objects: dict[str, str] = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as pool:
-            futures = {
-                pool.submit(self._compile_one, name, path, key): name
-                for name, path, key in jobs
-            }
+        keys = {name: key for name, _, key, _ in jobs}
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers)
+        futures = {
+            pool.submit(self._compile_one, name, path, key, flags): name
+            for name, path, key, flags in jobs
+        }
+        try:
             for fut in concurrent.futures.as_completed(futures):
                 self._check_cancel()
                 name = futures[fut]
@@ -438,6 +507,10 @@ class BuildJob:
                     reused += 1
                 else:
                     compiled += 1
+                    self.state.setdefault("shards", {})[name] = {
+                        "key": keys[name],
+                        "object": str(Path(obj).relative_to(self.instance_dir)),
+                    }
                 self.events.emit(
                     "compile",
                     "stage.progress",
@@ -447,8 +520,16 @@ class BuildJob:
                     cache_hit=cache_hit,
                     workers=self.max_workers,
                 )
+                self._save_state()
+        except BaseException:
+            for fut in futures:
+                fut.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
         self._save_state()
-        self.compile_objects = [objects[name] for name, _, _ in jobs]
+        self.compile_objects = [objects[name] for name, _, _, _ in jobs]
         self.runtime_inputs = runtime_inputs
         self.events.emit(
             "compile",
@@ -470,6 +551,22 @@ class BuildJob:
             link_cmd.append("-pthread")
         if sys.platform.startswith("linux"):
             link_cmd.append("-lm")
+        if sys.platform.startswith("win"):
+            link_cmd.extend(
+                ["-lole32", "-luuid", "-lmmdevapi", "-lmfplat", "-lmfreadwrite", "-lmfuuid"]
+            )
+            # Windows command lines are capped at 32 KiB; a real IPA produces
+            # hundreds of objects. Use a response file with forward-slash paths
+            # so clang does not treat backslashes as response-file escapes.
+            rsp = self.instance_dir / "obj" / "link.rsp"
+            lines = []
+            for arg in link_cmd[1:]:
+                text = arg.replace("\\", "/")
+                if any(ch.isspace() for ch in text):
+                    text = '"' + text.replace('"', '\\"') + '"'
+                lines.append(text)
+            rsp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            link_cmd = [self.compiler, "@" + rsp.as_posix()]
         self._run_cmd(link_cmd, "E_LINK_FAILURE")
         self.state["exe"] = str(exe.relative_to(self.instance_dir))
         self.state["complete"] = True

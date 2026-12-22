@@ -195,23 +195,46 @@ x86-64 binaries ran under Windows x64 emulation; native x86-64 Windows 11
 hardware and clean-VM acceptance remain Phase 9 release gates (see `AGENTS.md`
 §14 U-20 and §5.13). Two Windows-only VFS issues were fixed: unused
 `vfs_strcasecmp` under `_WIN32`, and host directory listing now uses
-`_findfirst`/`_findnext`. The Phase 6 modules (CTest **16/16**, 924 imports /
-227 checks) have **not** been built on Windows yet.
+`_findfirst`/`_findnext`. At the time of that VM run, the Phase 6 modules
+(CTest **16/16**, 924 imports / 227 checks) had **not** yet been built on
+Windows; see the native x86-64 update below.
+
+**Native Windows x86-64 validation (2026-12-21, HEAD `ee33b20`):** on the
+Windows 10/11 x64 laptop with MSVC 19.43.34808, Ninja 1.12.1, CMake 4.4.4,
+Python 3.10.11, Rust 1.100.1 and pinned clang 23.1.8, the baseline built native
+PE `0x8664` and passed CTest **16/16** in both `dev-win-x64` and
+`release-win-x64`, Rust 9 tests, Python **425 tests OK**, clean-room **824
+files / 0 violations** (four Windows portability fixes in
+`qs_libc.c`/`qs_libc_extra.c`/`qs_runtime.c` and a Python temp-dir cleanup).
+Ordered native task 1 is validated locally: real ANGLE **2.1.28566** D3D11
+platform display + HWND `eglCreateWindowSurface` + swapchain + synthetic GLSL
+ES shader/texture readback on NVIDIA GeForce GTX 1650 (`GL_RENDERER=ANGLE
+(NVIDIA ... Direct3D11 vs_5_0 ps_5_0, D3D11-32.0.16.2147)`, not WARP), with
+real GLES forwarding behind `qs_gles`/`qs_gles_real`; CTest is now **17/17**
+with tracked `qs_gles_angle_tests` (100 checks). Omitted on this laptop:
+`qs_host_sdl_tests` skips (`SDL2 not available`). Task-1 changes are
+uncommitted pending user approval.
 
 ## Windows x86 laptop handoff (primary continuation)
 
-Host (macOS) work is complete and verified (`scripts/run_ci.py` exit 0, CTest
-16/16, Rust fmt/clippy/9 tests, Python 425 tests OK, clean-room 652 files / 0
-violations). Every remaining exit gate needs native Windows hardware, real game
-data, or M6–M8. Move primary development to the **Windows 10/11 x64 laptop**.
+Host (macOS) work is complete and verified; on the **Windows 10/11 x64
+laptop**, native tasks 1–3 are also implemented and verified locally
+(`scripts/run_ci.py` exit 0, CTest 18/18 in both presets, Rust fmt/clippy/9
+tests, Python 425 tests OK, clean-room 832 files / 0 violations). Every
+remaining exit gate needs an authorized local real game IPA or M6–M8.
 
-**Exact git state:** branch `main`, local HEAD **`62651fd`** (`origin/main`
-matches), remote `https://github.com/Qu4rk/Quarkstar.git` (account **Qu4rk**).
-The Phase 5 slices 1–15 + Windows VFS fix + Phase 6 slices 1–5 tree was
-committed as `fbd0cd8` plus six Linux-portability follow-ups through `62651fd`,
-**pushed, and GitHub Actions run `50771759885` is green**; the working tree is
-clean. (The earlier green run `50629990850` was the Phase 4 tree `cdf5c49`;
-the Windows Arm64 VM CTest 10/10 was the pre-Phase-6 tree under x64 emulation.)
+**Exact git state:** branch `main`, upstream pushed HEAD **`62651fd`**
+(`origin/main` matches), remote `https://github.com/Qu4rk/Quarkstar.git`
+(account **Qu4rk**). The Phase 5 slices 1–15 + Windows VFS fix + Phase 6
+slices 1–5 tree was committed as `fbd0cd8` plus six Linux-portability
+follow-ups through `62651fd`, pushed, and GitHub Actions run `50771759885` is
+green. At HEAD `ee33b20` the native Windows x86-64 laptop has uncommitted
+tasks 1–3 changes: real ANGLE→D3D11 forwarding (`qs_gles_real`, `qs_gles_angle_tests` 100 checks),
+direct WASAPI shared playback (`qs_wasapi`), Media Foundation H.264/AAC MP4 +
+MP3 decode (`qs_media_win`, `qs_media_win_tests` 143 checks), and a 10-minute
+device-queue soak (`qs_phase6_tests` 700 checks). Both presets pass CTest
+**18/18**; full CI passes (Rust 9, Python 425, clean-room 832 files / 0
+violations). No commit has been made for tasks 1–3 yet.
 Do not add a LICENSE file; do not commit game IP/game-derived artifacts.
 
 **Prerequisites:** Git, Python 3, stable Rust (`cargo`/`rustc`), CMake + Ninja,
@@ -229,19 +252,27 @@ cmake --preset dev-win-x64 && cmake --build --preset dev-win-x64 && ctest --pres
 cmake --preset release-win-x64 && cmake --build --preset release-win-x64 && ctest --preset release-win-x64 --output-on-failure
 ```
 
-Expect CTest **16/16** in both presets with all Phase 6 modules; fix any Windows
-portability failure in the affected module and update `AGENTS.md` §11/§14.
+Expect CTest **18/18** in both presets (`qs_media_win_tests` 143 checks and
+`qs_gles_angle_tests` 100 checks in the current uncommitted task 1–3 tree;
+16/16 at HEAD `ee33b20`); fix any Windows portability failure in the affected
+module and update `AGENTS.md` §11/§14.
 
-**Ordered native tasks after the baseline is green:** (1) real ANGLE→D3D11 EGL
-device + native HWND `eglCreateWindowSurface` + swapchain and shader execution
-behind `qs_gles`/`qs_angle` (HW GPU, not WARP; the old Qt5 ANGLE returned
-`EGL_BAD_SURFACE` on HWND — revalidate); (2) real WASAPI/miniaudio device + MP3
-decode behind `qs_audio`/`qs_mixer`/`qs_audio_device` (SDL dummy driver today);
-(3) Media Foundation H.264/AAC decode behind `qs_media`/`qs_media_backend`
-(Y4M is only the portable path); (4) local-only IPA validation (`cryptid == 0`,
-fingerprint) + a lifted real-binary executable boot through `qs_host_run` to
-first frame; (5) evidence-backed save-format and A1–A12 hook VA activation
-(`qs_hooks` requires explicit evidence — no preloaded VAs); (6) M6–M9 bring-up.
+**Ordered native tasks:** (1) real ANGLE→D3D11 EGL device + native HWND
+`eglCreateWindowSurface` + swapchain and shader execution behind
+`qs_gles`/`qs_angle` — **done locally** (ANGLE 2.1.28566, NVIDIA GTX 1650,
+synthetic GLSL ES shader/texture readback, `qs_gles_angle_tests` 100 checks);
+(2) real WASAPI device + MP3 decode behind `qs_audio`/`qs_mixer`/
+`qs_audio_device` — **done locally** (direct WASAPI shared mode,
+`qs_wasapi.[ch]`, live pause/resume 0 underruns; MF MP3 decode; miniaudio not
+vendored because its single header exceeds the 1 MiB cap — D-012 wording
+deviation); (3) Media Foundation H.264/AAC decode behind `qs_media`/
+`qs_media_backend` — **done locally** (`qs_media_win.[ch]` RGB32→RGBA8888,
+PCM f32, MP3, A-V clock; `qs_media_win_tests` 143 checks); (4) local-only IPA
+validation (`cryptid == 0`, fingerprint) + a lifted real-binary executable boot
+through `qs_host_run` to first frame — **blocked: no authorized IPA under
+ignored `local_inputs/`**; (5) evidence-backed save-format and A1–A12 hook VA
+activation (`qs_hooks` requires explicit evidence — no preloaded VAs) —
+**blocked on real data**; (6) M6–M9 bring-up — **blocked on real data**.
 
 **Rule Zero / local paths:** the IPA, `Payload/`, `.g4` archives, extracted
 assets, lifted C, Ghidra/REA DBs, golden frames, logs and snapshots stay local
@@ -282,6 +313,42 @@ Generated shards, objects, manifests, and local binaries belong under ignored
 `build/` or `local_run/`. Never commit them; the clean-room scanner checks the
 worktree, git index, and full history.
 
+
+## Native Windows tasks 1–3 (2026-12-21)
+
+- Task 1: pinned ANGLE 2.1.28566 under ignored `local_run/toolchain/angle/`,
+  D3D11 platform display preference, `EGL_WINDOW_BIT|EGL_PBUFFER_BIT` config,
+  real HWND `eglCreateWindowSurface` + swapchain, GPU GLSL ES shader/texture
+  readback (`255,0,0,255` / `0,127,0,255` / `0,0,64,255` / `255,127,64,255` ±1)
+  on NVIDIA GeForce GTX 1650, and `qs_gles_real.[ch]` forwarding behind
+  `qs_gles`; tracked `qs_gles_angle_tests` 100 checks. No DLLs committed.
+- Tasks 2–3: `runtime/c/qs_wasapi.[ch]` (WASAPI shared-mode render device,
+  dedicated render thread owning COM objects, 2-second PCM ring,
+  `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`, `wasapi-shared`,
+  `qs_host_audio_open_wasapi`/close; underruns counted only after playback
+  starts) and `runtime/c/qs_media_win.[ch]` (Media Foundation Source Reader:
+  MP4 H.264/AAC → RGB32→RGBA8888 + PCM f32, rewind, embedded `QsMediaBackend`,
+  `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING=TRUE` for RGB32 output; MP3 decode
+  via `qs_mp3_decode`; temp file deleted). `qs_mixer` adds `mp3_loads`,
+  `qs_mixer_load_mp3`. Builder runtime list/link libs updated (`ole32 uuid
+  mmdevapi mfplat mfreadwrite mfuuid`).
+- Tests: new `tests/c/test_media_win.c` / `qs_media_win_tests` — 143 checks,
+  0 failures (synthetic MP3 decode+mixer; runtime-generated MF Sink Writer
+  H.264/AAC MP4 decoded to RGB32→RGBA colors, rewind, PCM f32, MediaPlayer
+  audio-clock A-V drift 15 fps/15 frames; live WASAPI open/pump/pause/resume/
+  close with 0 underruns/queue failures). OS MF MP3 encoder unavailable
+  (`0xC00D36B4`), so the test uses valid silent MPEG1 Layer III frames
+  (`FF FB 90 64`, 417-byte frames); the synthetic MP4 is deleted after the
+  test. `qs_phase6_tests` adds a 10-minute 28,800,000-frame device queue soak
+  (700 checks, 0 failures).
+- Verification: `dev-win-x64` CTest **18/18** (6.21 s), `release-win-x64` CTest
+  **18/18** (6.63 s), strict pinned clang 23.1.8 `-Wall -Wextra -Wpedantic
+  -Werror` syntax pass on new C files, full `python scripts/run_ci.py` exit 0
+  (CMake/CTest **18/18**, Rust fmt/clippy/**9 tests**, Python **425 tests OK**
+  in 206.012 s, clean-room **832 files / 0 violations**). `qs_host_sdl_tests`
+  skips because no SDL2 DLL is installed. Tasks 4–6 (real IPA boot, save/hook
+  VAs, M6–M9) are blocked: no `local_inputs/` IPA exists and VAs/formats must
+  not be guessed.
 
 ## Phase 6 slice 3 (2026-12-21)
 

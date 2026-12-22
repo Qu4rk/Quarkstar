@@ -119,6 +119,7 @@ typedef struct QsFoundation {
     uint32_t file_manager;
     uint32_t notification_center;
     uint32_t user_defaults;
+    uint32_t accelerometer;
     uint32_t current_context;
     uint32_t image_text_va;
     uint32_t dyld_name_va;
@@ -134,6 +135,9 @@ typedef struct QsFoundation {
     uint32_t last_touch_target;
     uint32_t last_touch_phase;
     uint32_t timer_fires;
+    int became_active;
+    uint32_t layout_pending[64];
+    uint32_t layout_count;
     uint32_t runloop_runs;
     uint32_t runloop_timers_added;
     uint32_t runloop_timers_removed;
@@ -142,6 +146,9 @@ typedef struct QsFoundation {
     QsRunLoopSource sources[QS_FOUNDATION_MAX_SOURCES];
     int runloop_stopped;
     uint64_t now_ms;
+    int (*guest_call)(void *user, uint32_t entry, const uint32_t *args,
+                      uint32_t nargs, uint32_t *result);
+    void *guest_call_user;
     char last_missing[QS_OBJC_MAX_NAME + QS_OBJC_MAX_SELECTOR + 4];
     char last_log[256];
 } QsFoundation;
@@ -150,6 +157,14 @@ int qs_foundation_init(QsFoundation *f, QsObjcBridge *br, QsObjcRegistry *reg,
                        QsGuestMemory *mem, QsHeap *heap, QsVfs *vfs,
                        const QsLoadedImage *image);
 void qs_foundation_destroy(QsFoundation *f);
+/* Optional synchronous guest-call hook (used by the host to run -init from
+ * UIApplicationMain while preserving the interrupted CPU state). */
+void qs_foundation_set_guest_call(QsFoundation *f, int (*fn)(void *user,
+                                                             uint32_t entry,
+                                                             const uint32_t *args,
+                                                             uint32_t nargs,
+                                                             uint32_t *result),
+                                  void *user);
 
 /* Register the Foundation/CoreFoundation (47) and UIKit geometry (14) import
  * names on bridge b. */
@@ -191,6 +206,11 @@ int qs_foundation_deliver_touch(QsFoundation *f, QsCpu *cpu, float x, float y,
  * QS_REDIRECT with cpu registers set when a guest target handles a timer. */
 int qs_foundation_pump_timers(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,
                               uint32_t max_fires, uint32_t *fired_out);
+/* Deliver one due UIKit run-loop callback: applicationDidBecomeActive: once,
+ * pending layoutSubviews, or a due NSTimer/CADisplayLink target. Sets guest
+ * registers and returns QS_REDIRECT so the host can run the callback. */
+int qs_foundation_pump_run_loop(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,
+                                uint32_t max_fires, uint32_t *fired_out);
 
 /* Run-loop source tracking helpers (port/observer/CF source add/remove/fire). */
 int qs_foundation_add_runloop_source(QsFoundation *f, int kind,

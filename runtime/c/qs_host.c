@@ -15,6 +15,64 @@ static void host_error(QsHost *h, const char *msg, uint32_t value) {
              (unsigned)value);
 }
 
+static uint32_t host_ring_pc[64];
+static uint32_t host_ring_lr[64];
+static uint32_t host_ring_n;
+
+static void host_fault(void *user, uint32_t addr, int is_write) {
+    QsHost *h = (QsHost *)user;
+    uint32_t i;
+    if (h == NULL) {
+        return;
+    }
+    fprintf(stderr, "QS_HOST_RING");
+    for (i = 0u; i < host_ring_n && i < 64u; i++) {
+        uint32_t k = (host_ring_n - 1u - i) & 63u;
+        fprintf(stderr, " %08x", (unsigned)host_ring_pc[k]);
+    }
+    fprintf(stderr, "\n");
+    fprintf(stderr,
+            "QS_HOST_FAULT stage=%s init=%u addr=0x%08x write=%d "
+            "pc=0x%08x lr=0x%08x sp=0x%08x dispatch_steps=%u calls=%u\n",
+            h->stage != NULL ? h->stage : "?", (unsigned)h->initializer_index,
+            (unsigned)addr, is_write, (unsigned)h->cpu.r[15],
+            (unsigned)h->cpu.r[14], (unsigned)h->cpu.r[13],
+            (unsigned)h->dispatch_steps, (unsigned)h->dispatch.calls);
+    fprintf(stderr,
+            "QS_HOST_REGS r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x "
+            "r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x r8=0x%08x r9=0x%08x "
+            "r10=0x%08x r11=0x%08x r12=0x%08x\n",
+            (unsigned)h->cpu.r[0], (unsigned)h->cpu.r[1],
+            (unsigned)h->cpu.r[2], (unsigned)h->cpu.r[3],
+            (unsigned)h->cpu.r[4], (unsigned)h->cpu.r[5],
+            (unsigned)h->cpu.r[6], (unsigned)h->cpu.r[7],
+            (unsigned)h->cpu.r[8], (unsigned)h->cpu.r[9],
+            (unsigned)h->cpu.r[10], (unsigned)h->cpu.r[11],
+            (unsigned)h->cpu.r[12]);
+    {
+        uint32_t fp = h->cpu.r[7];
+        uint32_t depth;
+        fprintf(stderr, "QS_HOST_CALLSTACK r7=0x%08x lr=0x%08x sp=0x%08x\n",
+                (unsigned)h->cpu.r[7], (unsigned)h->cpu.r[14],
+                (unsigned)h->cpu.r[13]);
+        for (depth = 0u; depth < 24u && fp >= 0x60000000u && fp < 0x70000000u;
+             depth++) {
+            uint32_t prev = 0u, ret = 0u;
+            if (qs_mem_read32(&h->mem, fp, &prev) != QS_OK ||
+                qs_mem_read32(&h->mem, fp + 4u, &ret) != QS_OK) {
+                break;
+            }
+            fprintf(stderr, "QS_HOST_FRAME %u fp=0x%08x ret=0x%08x\n",
+                    (unsigned)depth, (unsigned)fp, (unsigned)ret);
+            if (prev <= fp || prev >= 0x70000000u) {
+                break;
+            }
+            fp = prev;
+        }
+    }
+    fflush(stderr);
+}
+
 
 /* Bind cells for imported data symbols: constant CFString pointers, the ctype
  * table, geometry constants, static empty string reps and VTT arrays. Mirrors
@@ -85,12 +143,15 @@ static int host_is_data_symbol(const char *symbol) {
     return 0;
 }
 
-static int host_bind_data_symbol(QsHost *h, const char *symbol,
+static int host_bind_cached_cell(QsHost *h, const char *symbol,
                                  uint32_t *value_out) {
     size_t i;
-    uint32_t cell;
-    if (!host_is_data_symbol(symbol)) {
-        return QS_ERR_NOT_FOUND;
+    uint32_t cell = 0u, j;
+    for (i = 0u; i < h->bind_cell_count; i++) {
+        if (strcmp(h->bind_cells[i].symbol, symbol) == 0) {
+            *value_out = h->bind_cells[i].addr;
+            return QS_OK;
+        }
     }
     if (strcmp(symbol, "__DefaultRuneLocale") == 0) {
         static const uint32_t A = 0x100, C = 0x200, D = 0x400, G = 0x800,
@@ -132,8 +193,7 @@ static int host_bind_data_symbol(QsHost *h, const char *symbol,
             }
             (void)qs_mem_write32(&h->mem, cell + 0x34u + 4u * c, mask);
         }
-        *value_out = cell;
-        return QS_OK;
+        goto cache_cell;
     }
     if (strcmp(symbol, "_CGAffineTransformIdentity") == 0) {
         static const uint32_t identity[6] = {0x3F800000u, 0u, 0u,
@@ -146,8 +206,7 @@ static int host_bind_data_symbol(QsHost *h, const char *symbol,
             (void)qs_mem_write32(&h->mem, cell + 4u * (uint32_t)i,
                                  identity[i]);
         }
-        *value_out = cell;
-        return QS_OK;
+        goto cache_cell;
     }
     if (strcmp(symbol, "_mach_task_self_") == 0) {
         cell = host_heap_cell(h, 4u, 8u);
@@ -155,8 +214,7 @@ static int host_bind_data_symbol(QsHost *h, const char *symbol,
             return QS_ERR_RANGE;
         }
         (void)qs_mem_write32(&h->mem, cell, 2u);
-        *value_out = cell;
-        return QS_OK;
+        goto cache_cell;
     }
     if (strcmp(symbol, "_UIBackgroundTaskInvalid") == 0) {
         cell = host_heap_cell(h, 4u, 8u);
@@ -164,8 +222,7 @@ static int host_bind_data_symbol(QsHost *h, const char *symbol,
             return QS_ERR_RANGE;
         }
         (void)qs_mem_write32(&h->mem, cell, 0xFFFFFFFFu);
-        *value_out = cell;
-        return QS_OK;
+        goto cache_cell;
     }
     if (strcmp(symbol, "_UIWindowLevelNormal") == 0 ||
         strcmp(symbol, "_CGRectZero") == 0 ||
@@ -175,8 +232,7 @@ static int host_bind_data_symbol(QsHost *h, const char *symbol,
         if (cell == 0u) {
             return QS_ERR_RANGE;
         }
-        *value_out = cell;
-        return QS_OK;
+        goto cache_cell;
     }
     cell = host_heap_cell(h, 512u, 16u);
     if (cell == 0u) {
@@ -189,6 +245,17 @@ static int host_bind_data_symbol(QsHost *h, const char *symbol,
         (void)qs_mem_write32(&h->mem, cell, 0u);
     } else if (strstr(symbol, "_S_empty_rep_storage") != NULL) {
         (void)qs_mem_write32(&h->mem, cell + 8u, 0xFFFFFFFFu);
+    } else if (strncmp(symbol, "__ZTT", 5u) == 0) {
+        if (h->fake_vtable_addr == 0u) {
+            uint32_t fv = host_heap_cell(h, 32u, 8u);
+            if (fv == 0u) {
+                return QS_ERR_RANGE;
+            }
+            h->fake_vtable_addr = fv + 12u;
+        }
+        for (j = 0u; j < 512u; j += 4u) {
+            (void)qs_mem_write32(&h->mem, cell + j, h->fake_vtable_addr);
+        }
     } else {
         for (i = 0u; i < sizeof host_constant_symbols /
                             sizeof host_constant_symbols[0]; i++) {
@@ -217,8 +284,83 @@ static int host_bind_data_symbol(QsHost *h, const char *symbol,
             }
         }
     }
+cache_cell:
+    if (h->bind_cell_count == h->bind_cell_cap) {
+        uint32_t cap = h->bind_cell_cap == 0u ? 64u : h->bind_cell_cap * 2u;
+        QsHostBindCell *p;
+        if (cap < h->bind_cell_cap) {
+            return QS_ERR_TOO_MANY;
+        }
+        p = (QsHostBindCell *)realloc(h->bind_cells,
+                                      (size_t)cap * sizeof *p);
+        if (p == NULL) {
+            return QS_ERR_NOMEM;
+        }
+        h->bind_cells = p;
+        h->bind_cell_cap = cap;
+    }
+    {
+        size_t n = strlen(symbol) + 1u;
+        char *name = (char *)malloc(n);
+        if (name == NULL) {
+            return QS_ERR_NOMEM;
+        }
+        memcpy(name, symbol, n);
+        h->bind_cells[h->bind_cell_count].symbol = name;
+        h->bind_cells[h->bind_cell_count].addr = cell;
+        h->bind_cell_count++;
+    }
     *value_out = cell;
     return QS_OK;
+}
+
+static int host_bind_data_symbol(QsHost *h, const char *symbol,
+                                 uint32_t *value_out) {
+    if (!host_is_data_symbol(symbol)) {
+        return QS_ERR_NOT_FOUND;
+    }
+    return host_bind_cached_cell(h, symbol, value_out);
+}
+static int host_guest_call(void *user, uint32_t entry, const uint32_t *args,
+                           uint32_t nargs, uint32_t *result) {
+    QsHost *h = (QsHost *)user;
+    QsCpu saved;
+    int saved_returned, saved_running;
+    const char *saved_stage;
+    uint32_t steps = 0u, i;
+    int st;
+    if (h == NULL || result == NULL) {
+        return QS_ERR_ARG;
+    }
+    saved = h->cpu;
+    saved_returned = h->returned;
+    saved_running = h->running_initializers;
+    saved_stage = h->stage;
+    for (i = 0u; i < 16u; i++) {
+        h->cpu.r[i] = 0u;
+    }
+    h->cpu.r[13] = saved.r[13];
+    h->cpu.r[14] = 0u;
+    for (i = 0u; i < nargs && i < 4u; i++) {
+        h->cpu.r[i] = args[i];
+    }
+    h->cpu.r[15] = entry & ~1u;
+    h->returned = 0;
+    h->running_initializers = 1;
+    h->stage = "callback";
+    st = qs_host_run(h, 2000000u, &steps);
+    if (st == QS_OK && !h->returned) {
+        st = QS_ERR_TIMEOUT;
+        host_error(h, "guest callback did not return at", entry & ~1u);
+    }
+    if (st == QS_OK) {
+        *result = h->cpu.r[0];
+    }
+    h->cpu = saved;
+    h->returned = saved_returned;
+    h->running_initializers = saved_running;
+    h->stage = saved_stage;
+    return st;
 }
 
 static int host_libc_invoke(void *user, QsCpu *cpu, uint32_t entry,
@@ -253,12 +395,12 @@ static int host_resolve_bind(void *user, const QsLoadedImage *img,
     if (h == NULL || img == NULL || symbol == NULL || value_out == NULL) {
         return QS_ERR_ARG;
     }
-    if (qs_find_stub_address(img, symbol, &value) == QS_OK) {
-        *value_out = value;
-        return QS_OK;
-    }
-    if (qs_find_export_value(img, symbol, &value) == QS_OK) {
-        *value_out = value;
+    if (bind != NULL && bind->kind == QS_BIND_KIND_LAZY) {
+        if (qs_find_stub_address(img, symbol, &value) == QS_OK) {
+            *value_out = value;
+        } else {
+            *value_out = 0u;
+        }
         return QS_OK;
     }
     if (strncmp(symbol, "_OBJC_CLASS_$_", 14u) == 0 ||
@@ -269,12 +411,30 @@ static int host_resolve_bind(void *user, const QsLoadedImage *img,
             return QS_OK;
         }
     }
-    if (host_bind_data_symbol(h, symbol, &value) == QS_OK) {
+    if (qs_find_export_value(img, symbol, &value) == QS_OK) {
         *value_out = value;
         return QS_OK;
     }
-    /* Unknown imports stay zero until a shim or host binding claims them; the
-     * bind is counted rather than failing the whole load. */
+    if (qs_find_stub_address(img, symbol, &value) == QS_OK) {
+        *value_out = value;
+        return QS_OK;
+    }
+    if (host_bind_data_symbol(h, symbol, &value) == QS_OK) {
+        if (getenv("QS_TRACE_IMPORTS") != NULL &&
+            strstr(symbol, "empty_rep_storage") != NULL) {
+            fprintf(stderr, "QS_BIND_EMPTY addr=0x%08x sym=%s value=0x%08x\n",
+                    bind != NULL ? (unsigned)bind->address : 0u, symbol,
+                    (unsigned)value);
+        }
+        *value_out = value;
+        return QS_OK;
+    }
+    /* Every remaining data or unknown symbol gets a cached writable guest
+     * cell, matching the Python reference _symbol_cell behavior. */
+    if (host_bind_cached_cell(h, symbol, &value) == QS_OK) {
+        *value_out = value;
+        return QS_OK;
+    }
     h->unresolved_binds++;
     *value_out = 0u;
     (void)bind;
@@ -340,6 +500,8 @@ int qs_host_init(QsHost *h, const uint8_t *data, uint32_t size,
         return QS_ERR_ARG;
     }
     memset(h, 0, sizeof *h);
+    h->stage = "init";
+    qs_guest_set_fault_hook(host_fault, h);
 
     st = qs_mem_init(&h->mem);
     if (st != QS_OK) {
@@ -392,6 +554,12 @@ int qs_host_init(QsHost *h, const uint8_t *data, uint32_t size,
         goto fail;
     }
     h->vfs_initialized = 1;
+    if (bundle_root != NULL && bundle_root[0] != '\0') {
+        st = qs_vfs_set_cwd(&h->vfs, QS_VFS_BUNDLE_PREFIX);
+        if (st != QS_OK) {
+            goto fail;
+        }
+    }
 
     st = qs_foundation_init(&h->foundation, &h->objc_bridge, &h->objc,
                             &h->mem, &h->heap, &h->vfs, &h->image);
@@ -399,6 +567,7 @@ int qs_host_init(QsHost *h, const uint8_t *data, uint32_t size,
         goto fail;
     }
     h->foundation_initialized = 1;
+    qs_foundation_set_guest_call(&h->foundation, host_guest_call, h);
 
     qs_cxx_init(&h->cxx, &h->mem, &h->heap);
     qs_cxx_set_sjlj(&h->cxx, &h->sjlj);
@@ -475,6 +644,7 @@ int qs_host_init(QsHost *h, const uint8_t *data, uint32_t size,
     }
     qs_guest_bind_memory(&h->mem);
     qs_host_reset_entry(h);
+    h->stage = "ready";
     return QS_OK;
 
 fail:
@@ -506,6 +676,7 @@ void qs_host_destroy(QsHost *h) {
         return;
     }
     qs_guest_unbind_memory();
+    qs_guest_set_fault_hook(NULL, NULL);
     if (h->sdl != NULL) {
         qs_host_sdl_destroy(h);
     }
@@ -527,11 +698,21 @@ void qs_host_destroy(QsHost *h) {
     if (h->audio_initialized) {
         qs_audio_destroy(&h->audio);
     }
+    if (h->gles_initialized) {
+        qs_gles_real_detach(&h->gles);
+    }
     if (h->angle_initialized) {
         qs_angle_destroy(&h->angle);
     }
     if (h->gles_initialized) {
         qs_gles_destroy(&h->gles);
+    }
+    if (h->bind_cells != NULL) {
+        uint32_t bi;
+        for (bi = 0u; bi < h->bind_cell_count; bi++) {
+            free(h->bind_cells[bi].symbol);
+        }
+        free(h->bind_cells);
     }
     if (h->foundation_initialized) {
         qs_foundation_destroy(&h->foundation);
@@ -572,7 +753,9 @@ void qs_host_destroy(QsHost *h) {
 int qs_host_run_initializers(QsHost *h, uint32_t max_entries,
                              uint32_t *ran_out) {
     QsCpu saved;
-    uint32_t ran = 0u;
+    uint32_t total = 0u, count = 0u, limit, i, ran = 0u;
+    uint32_t *entries = NULL;
+    int saved_returned;
     int st;
     if (ran_out != NULL) {
         *ran_out = 0u;
@@ -580,16 +763,67 @@ int qs_host_run_initializers(QsHost *h, uint32_t max_entries,
     if (h == NULL) {
         return QS_ERR_ARG;
     }
+    st = qs_initializer_entries(&h->mem, &h->image, NULL, 0u, &total);
+    if (st == QS_OK) {
+        return QS_OK;
+    }
+    if (st != QS_ERR_TOO_MANY) {
+        host_error(h, "initializer scan failed", (uint32_t)st);
+        return st;
+    }
+    if (max_entries != 0u && total > max_entries) {
+        return QS_ERR_TOO_MANY;
+    }
+    entries = (uint32_t *)malloc((size_t)total * sizeof *entries);
+    if (entries == NULL) {
+        return QS_ERR_NOMEM;
+    }
+    st = qs_initializer_entries(&h->mem, &h->image, entries, total, &count);
+    if (st != QS_OK) {
+        free(entries);
+        host_error(h, "initializer load failed", (uint32_t)st);
+        return st;
+    }
+    limit = count;
+    if (max_entries != 0u && limit > max_entries) {
+        limit = max_entries;
+    }
     saved = h->cpu;
-    st = qs_run_initializers(&h->cpu, &h->mem, &h->image, &h->dispatch,
-                             max_entries, &ran);
+    saved_returned = h->returned;
+    h->running_initializers = 1;
+    h->stage = "initializers";
+    for (i = 0u; i < limit; i++) {
+        uint32_t steps = 0u;
+        h->initializer_index = i + 1u;
+        h->cpu.r[13] = saved.r[13];
+        h->cpu.r[14] = 0u;
+        h->cpu.r[0] = 0u;
+        h->cpu.r[1] = 0u;
+        h->cpu.r[2] = 0u;
+        h->cpu.r[3] = 0u;
+        h->cpu.r[15] = entries[i] & ~1u;
+        h->returned = 0;
+        st = qs_host_run(h, 2000000u, &steps);
+        if (st == QS_OK && !h->returned) {
+            st = QS_ERR_TIMEOUT;
+            host_error(h, "initializer did not return at", entries[i] & ~1u);
+        } else if (st != QS_OK && h->last_error[0] == '\0') {
+            host_error(h, "initializer failed at", entries[i] & ~1u);
+        }
+        if (st != QS_OK) {
+            break;
+        }
+        ran = i + 1u;
+    }
+    h->running_initializers = 0;
+    h->initializer_index = 0u;
     h->cpu = saved;
+    h->returned = saved_returned;
     h->initializers_ran += ran;
+    h->stage = "ready";
+    free(entries);
     if (ran_out != NULL) {
         *ran_out = ran;
-    }
-    if (st != QS_OK) {
-        host_error(h, "initializer failed", (uint32_t)st);
     }
     return st;
 }
@@ -605,6 +839,13 @@ static int host_is_stub(const QsHost *h, uint32_t pc) {
 }
 
 int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
+    const char *trace = getenv("QS_TRACE_DISPATCH");
+    const char *trace_from = getenv("QS_TRACE_FROM");
+    const char *trace_to = getenv("QS_TRACE_TO");
+    unsigned long trace_min =
+        trace_from != NULL ? strtoul(trace_from, NULL, 0) : 0ul;
+    unsigned long trace_max =
+        trace_to != NULL ? strtoul(trace_to, NULL, 0) : 0ul;
     uint32_t steps = 0u;
     if (steps_out != NULL) {
         *steps_out = 0u;
@@ -613,15 +854,41 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
         return QS_ERR_ARG;
     }
     h->last_error[0] = '\0';
-    while (max_dispatches == 0u || steps < max_dispatches) {
+    if (!h->running_initializers) {
+        h->stage = "run";
+    }
+    {
+        while (max_dispatches == 0u || steps < max_dispatches) {
         uint32_t pc = h->cpu.r[15] & ~1u;
         int st;
+        host_ring_pc[host_ring_n & 63u] = pc;
+        host_ring_lr[host_ring_n & 63u] = h->cpu.r[14];
+        host_ring_n++;
+        if (trace != NULL && trace[0] != '\0' &&
+            (unsigned long)steps >= trace_min &&
+            (trace_max == 0ul || (unsigned long)steps <= trace_max)) {
+            fprintf(stderr, "QS_DISPATCH stage=%s step=%u init=%u pc=0x%08x lr=0x%08x\n",
+                    h->stage != NULL ? h->stage : "?", (unsigned)steps,
+                    (unsigned)h->initializer_index, (unsigned)pc,
+                    (unsigned)h->cpu.r[14]);
+            fflush(stderr);
+        }
         if (pc == 0u) {
             h->returned = 1;
             break;
         }
         if (host_is_stub(h, pc)) {
             uint32_t lr;
+            {
+                const char *_sym = qs_find_stub_symbol(&h->image, pc);
+                if (getenv("QS_SAMPLE") != NULL && _sym != NULL) {
+                    static const char *_sn[32]; static uint32_t _sc[32]; static int _nn;
+                    int _k; for (_k = 0; _k < _nn; _k++) if (strcmp(_sn[_k], _sym) == 0) break;
+                    if (_k == _nn && _nn < 32) { _sn[_nn] = _sym; _sc[_nn] = 0u; _nn++; }
+                    if (_k < 32) { _sc[_k]++; if ((_sc[_k] % 20000u) == 0u) {
+                        fprintf(stderr, "QS_IMPORT_COUNT %s=%u step=%u\n", _sym, (unsigned)_sc[_k], (unsigned)h->dispatch_steps); fflush(stderr); } }
+                }
+            }
             st = qs_stub_call(&h->image, &h->imports, &h->mem, &h->cpu, pc,
                               pc);
             h->stub_calls++;
@@ -631,7 +898,20 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
                 continue;
             }
             if (st != QS_OK) {
+                const char *sym = qs_find_stub_symbol(&h->image, pc);
                 host_error(h, "import call failed at pc", pc);
+                if (getenv("QS_TRACE_IMPORTS") != NULL) {
+                    fprintf(stderr,
+                            "QS_HOST_IMPORT_FAIL pc=0x%08x sym=%s st=%d "
+                            "r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x "
+                            "sp=0x%08x lr=0x%08x cxx_error=%s\n",
+                            (unsigned)pc, sym != NULL ? sym : "?", st,
+                            (unsigned)h->cpu.r[0], (unsigned)h->cpu.r[1],
+                            (unsigned)h->cpu.r[2], (unsigned)h->cpu.r[3],
+                            (unsigned)h->cpu.r[13], (unsigned)h->cpu.r[14],
+                            h->cxx.error);
+                    fflush(stderr);
+                }
                 if (steps_out != NULL) {
                     *steps_out = steps;
                 }
@@ -665,10 +945,15 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
         }
         steps++;
         h->dispatch_steps++;
-        if ((h->cpu.r[15] & ~1u) == pc) {
-            /* No progress: the function returned without setting a next PC. */
-            h->returned = 1;
-            break;
+        if ((h->dispatch_steps % 250000u) == 0u && getenv("QS_SAMPLE") != NULL) {
+            fprintf(stderr, "QS_SAMPLE n=%u pc=0x%08x next=0x%08x lr=0x%08x sp=0x%08x\n",
+                    (unsigned)h->dispatch_steps, (unsigned)pc,
+                    (unsigned)h->cpu.r[15], (unsigned)h->cpu.r[14],
+                    (unsigned)h->cpu.r[13]);
+            fflush(stderr);
+        }
+        /* Returning to the same PC is valid when an in-function recursive
+         * call unwinds through several stack frames (for example std::sort). */
         }
     }
     if (steps_out != NULL) {
@@ -734,25 +1019,48 @@ int qs_host_angle_start(QsHost *h, const QsAngleBackend *backend,
     if (h == NULL || !h->angle_initialized) {
         return QS_ERR_ARG;
     }
+    if (h->gles_initialized) {
+        qs_gles_real_detach(&h->gles);
+    }
     return qs_angle_start(&h->angle, backend, name);
 }
 
 int qs_host_angle_try_dynamic(QsHost *h, uint32_t width, uint32_t height,
                               const char *title) {
+    int st;
     if (h == NULL || !h->angle_initialized) {
         return QS_ERR_ARG;
     }
-    return qs_angle_try_dynamic(&h->angle, width, height, title);
+    if (h->gles_initialized) {
+        qs_gles_real_detach(&h->gles);
+    }
+    st = qs_angle_try_dynamic(&h->angle, width, height, title);
+    if (st == QS_OK && h->gles_initialized &&
+        qs_gles_real_attach(&h->gles, &h->angle) != QS_OK) {
+        qs_angle_shutdown(&h->angle);
+        return QS_ERR_NOT_FOUND;
+    }
+    return st;
 }
 
 int qs_host_angle_try_dynamic_window(QsHost *h, uint32_t width,
                                      uint32_t height, const char *title,
                                      void *native_window) {
+    int st;
     if (h == NULL || !h->angle_initialized) {
         return QS_ERR_ARG;
     }
-    return qs_angle_try_dynamic_window(&h->angle, width, height, title,
-                                       native_window);
+    if (h->gles_initialized) {
+        qs_gles_real_detach(&h->gles);
+    }
+    st = qs_angle_try_dynamic_window(&h->angle, width, height, title,
+                                     native_window);
+    if (st == QS_OK && h->gles_initialized &&
+        qs_gles_real_attach(&h->gles, &h->angle) != QS_OK) {
+        qs_angle_shutdown(&h->angle);
+        return QS_ERR_NOT_FOUND;
+    }
+    return st;
 }
 
 int qs_host_audio_device_open(QsHost *h, const QsAudioDeviceBackend *backend,
@@ -771,23 +1079,67 @@ void qs_host_audio_device_close(QsHost *h) {
     qs_audio_device_close(&h->audio_device);
 }
 
+static int host_run_callback(QsHost *h) {
+    QsCpu saved = h->cpu;
+    const char *saved_stage = h->stage;
+    int saved_returned = h->returned;
+    int saved_running = h->running_initializers;
+    uint32_t steps = 0u;
+    int st;
+    h->cpu.r[14] = 0u;
+    st = qs_host_run(h, 100000000u, &steps);
+    h->cpu = saved;
+    h->stage = saved_stage;
+    h->returned = saved_returned;
+    h->running_initializers = saved_running;
+    return st;
+}
+
 int qs_host_frame(QsHost *h, uint64_t now_ms, QsHostFrameStats *stats_out) {
     QsHostFrameStats s;
     uint32_t ran = 0u;
+    uint32_t life_ran = 0u;
     int st;
     memset(&s, 0, sizeof s);
     s.present_backend = -1;
     if (h == NULL) {
         return QS_ERR_ARG;
     }
+    h->stage = "frame";
+    if (h->libc_initialized) {
+        uint64_t prev_ms = h->now_ms;
+        uint64_t delta_ms = now_ms > prev_ms ? now_ms - prev_ms : 16u;
+        const char *frame_us = getenv("QS_FRAME_US");
+        uint64_t step_us = frame_us != NULL
+                               ? (uint64_t)strtoull(frame_us, NULL, 0)
+                               : delta_ms * 1000u;
+        qs_libc_advance_us(&h->libc, step_us);
+    }
     st = qs_host_pump(h, now_ms, &ran);
-    if (st != QS_OK && st != QS_REDIRECT) {
+    if (st == QS_REDIRECT) {
+        st = host_run_callback(h);
+        ran++;
+    }
+    if (st != QS_OK) {
         if (stats_out != NULL) {
             *stats_out = s;
         }
         return st;
     }
-    s.timers_ran = ran;
+    if (h->foundation_initialized) {
+        st = qs_foundation_pump_run_loop(&h->foundation, &h->cpu, now_ms,
+                                         1u, &life_ran);
+        if (st == QS_REDIRECT) {
+            st = host_run_callback(h);
+        }
+        if (st != QS_OK) {
+            if (stats_out != NULL) {
+                *stats_out = s;
+            }
+            return st;
+        }
+    }
+    s.timers_ran = ran + life_ran;
     if (h->audio_device_initialized && h->audio_device.opened &&
         h->audio_initialized) {
         uint32_t chunks = 0u;

@@ -136,6 +136,7 @@ static void setup(QsGuestMemory *mem, QsHeap *heap, QsObjcRegistry *reg,
      * application:didFinishLaunchingWithOptions: -> 0x30001. */
     wstr(mem, 0x26100u, "GameDelegate");
     wstr(mem, 0x26120u, "application:didFinishLaunchingWithOptions:");
+    wstr(mem, 0x26180u, "applicationDidBecomeActive:");
     w32(mem, 0x26000u, 0x26040u); /* isa */
     w32(mem, 0x26004u, 0u);       /* super */
     w32(mem, 0x26010u, 0x26020u); /* ro */
@@ -149,15 +150,18 @@ static void setup(QsGuestMemory *mem, QsHeap *heap, QsObjcRegistry *reg,
     w32(mem, 0x26070u, 0x26100u);
     w32(mem, 0x26074u, 0u);
     w32(mem, 0x26080u, 12u);
-    w32(mem, 0x26084u, 1u);
+    w32(mem, 0x26084u, 2u);
     w32(mem, 0x26088u, 0x26120u);
     w32(mem, 0x26090u, 0x30001u);
+    w32(mem, 0x26094u, 0x26180u);
+    w32(mem, 0x2609Cu, 0x30011u);
     w32(mem, 0x26200u, 0x26000u);
     /* Synthetic TouchView class with touchesBegan:withEvent: -> 0x40001 and
      * timerFired: -> 0x40003. */
     wstr(mem, 0x26400u, "TouchView");
     wstr(mem, 0x26420u, "touchesBegan:withEvent:");
     wstr(mem, 0x26460u, "timerFired:");
+    wstr(mem, 0x26480u, "layoutSubviews");
     w32(mem, 0x26300u, 0x26340u); /* isa */
     w32(mem, 0x26304u, 0u);       /* super */
     w32(mem, 0x26310u, 0x26320u); /* ro */
@@ -171,11 +175,13 @@ static void setup(QsGuestMemory *mem, QsHeap *heap, QsObjcRegistry *reg,
     w32(mem, 0x26370u, 0x26400u);
     w32(mem, 0x26374u, 0u);
     w32(mem, 0x26380u, 12u);
-    w32(mem, 0x26384u, 2u);
+    w32(mem, 0x26384u, 3u);
     w32(mem, 0x26388u, 0x26420u);
     w32(mem, 0x26390u, 0x40001u);
     w32(mem, 0x26394u, 0x26460u);
     w32(mem, 0x2639Cu, 0x40003u);
+    w32(mem, 0x263A0u, 0x26480u);
+    w32(mem, 0x263A8u, 0x40005u);
     w32(mem, 0x26204u, 0x26300u);
     img->section_count = 2u;
     strcpy(img->sections[1].sectname, "__objc_classlist");
@@ -228,7 +234,10 @@ int main(void) {
             "getBytes:length:", "fileURLWithPath:", "path", "alloc", "init",
             "bounds", "setHidden:", "layer", "sharedApplication",
             "setDelegate:", "currentDevice", "name", "orientation", "initWithArray:",
-            "containsKey:"
+            "containsKey:",
+            "lengthOfBytesUsingEncoding:", "dictionaryWithObjects:forKeys:count:",
+            "stringByReplacingOccurrencesOfString:withString:",
+            "dataWithBytesNoCopy:length:"
         };
         size_t i;
         for (i = 0; i < sizeof names / sizeof names[0]; i++) {
@@ -339,6 +348,50 @@ int main(void) {
     memset(buf, 0, sizeof buf);
     CHECK(qs_mem_read(&mem, 0x23100u, buf, 5u) == QS_OK);
     CHECK(strcmp(buf, "hello") == 0);
+    {
+        uint32_t subj = qs_foundation_make_nsstring(&f, "a-b-c");
+        uint32_t tgt = qs_foundation_make_nsstring(&f, "-");
+        uint32_t rep = qs_foundation_make_nsstring(&f, "+");
+        CHECK(send1(&ob, &cpu, home, sels[32], 4u) == QS_OK);
+        CHECK(cpu.r[0] == 11u);
+        CHECK(send2(&ob, &cpu, subj, sels[34], tgt, rep) == QS_OK);
+        CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+        CHECK(strcmp(buf, "a+b+c") == 0);
+    }
+    {
+        uint32_t cls_nd = cls_va(&reg, "NSDictionary");
+        uint32_t k1 = qs_foundation_make_nsstring(&f, "k1");
+        uint32_t k2 = qs_foundation_make_nsstring(&f, "k2");
+        uint32_t v1 = qs_foundation_make_nsstring(&f, "v1");
+        uint32_t v2 = qs_foundation_make_nsstring(&f, "v2");
+        w32(&mem, 0x24200u, k1);
+        w32(&mem, 0x24204u, k2);
+        w32(&mem, 0x24210u, v1);
+        w32(&mem, 0x24214u, v2);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = cls_nd;
+        cpu.r[1] = sels[33];
+        cpu.r[2] = 0x24210u;
+        cpu.r[3] = 0x24200u;
+        cpu.r[13] = 0x24000u;
+        w32(&mem, 0x24000u, 2u);
+        CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
+        dict = cpu.r[0];
+        CHECK(dict != 0u);
+        CHECK(send1(&ob, &cpu, dict, sels[9], 0u) == QS_OK);
+        CHECK(cpu.r[0] == 2u);
+        CHECK(send1(&ob, &cpu, dict, sels[14], k2) == QS_OK);
+        CHECK(cpu.r[0] == v2);
+    }
+    {
+        wstr(&mem, 0x23020u, "world");
+        CHECK(send2(&ob, &cpu, cls_va(&reg, "NSData"), sels[35],
+                    0x23020u, 5u) == QS_OK);
+        data = cpu.r[0];
+        CHECK(data != 0u);
+        CHECK(send0(&ob, &cpu, data, sels[0], QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 5u);
+    }
     /* NSURL class factory. */
     {
         uint32_t path = qs_foundation_make_nsstring(&f, "/tmp/file.txt");
@@ -461,6 +514,30 @@ int main(void) {
         selname[43] = '\0';
         CHECK(strcmp(selname, "application:didFinishLaunchingWithOptions:") ==
               0);
+    }
+
+    /* Run-loop lifecycle: applicationDidBecomeActive: once, then layout. */
+    {
+        uint32_t fired = 0u;
+        uint32_t view;
+        uint32_t sel_layout = add_sel(&mem, 70, "setNeedsLayout");
+        qs_cpu_reset(&cpu);
+        CHECK(qs_foundation_pump_run_loop(&f, &cpu, 16u, 1u, &fired) ==
+              QS_REDIRECT);
+        CHECK(fired == 1u && f.became_active);
+        CHECK(cpu.r[15] == 0x30010u && cpu.r[0] == f.ui_delegate &&
+              cpu.r[2] == f.application);
+        qs_cpu_reset(&cpu);
+        CHECK(qs_foundation_pump_run_loop(&f, &cpu, 32u, 0u, &fired) ==
+              QS_OK && fired == 0u);
+        view = qs_foundation_make_view(&f, "TouchView", 0u, 0.0f, 0.0f,
+                                       100.0f, 100.0f);
+        CHECK(view != 0u);
+        CHECK(send0(&ob, &cpu, view, sel_layout, QS_OBJC_MSG_SEND) == QS_OK);
+        qs_cpu_reset(&cpu);
+        CHECK(qs_foundation_pump_run_loop(&f, &cpu, 48u, 1u, &fired) ==
+              QS_REDIRECT);
+        CHECK(fired == 1u && cpu.r[15] == 0x40004u && cpu.r[0] == view);
     }
 
     /* UIKit / geometry imports. */
@@ -689,17 +766,41 @@ int main(void) {
               QS_OK && cpu.r[0] == 1u);
         CHECK(f.first_responder == 0u);
 
+        /* performSelectorOnMainThread redirects to the guest method. */
+        {
+            uint32_t psel = add_sel(&mem, 71,
+                "performSelectorOnMainThread:withObject:waitUntilDone:");
+            uint32_t tsel = add_sel(&mem, 72, "timerFired:");
+            qs_cpu_reset(&cpu);
+            cpu.r[0] = child;
+            cpu.r[1] = psel;
+            cpu.r[2] = tsel;
+            cpu.r[3] = 0x12345678u;
+            cpu.r[13] = 0x24000u;
+            w32(&mem, 0x24000u, 0u);
+            CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) ==
+                  QS_REDIRECT);
+            CHECK(cpu.r[15] == 0x40002u && cpu.r[0] == child &&
+                  cpu.r[1] == tsel && cpu.r[2] == 0x12345678u);
+        }
         /* Timer: NSTimer factory stores target/selector/interval and the
          * host pump redirects to the guest target at/after the due time. */
         sel_timer_cls = add_sel(&mem, 51, timer_sel);
         qs_cpu_reset(&cpu);
-        cpu.r[0] = cls_va(&reg, "NSTimer");
-        cpu.r[1] = sel_timer_cls;
-        cpu.r[2] = f32b(0.05f);
-        cpu.r[3] = child;
-        cpu.r[13] = 0x24000u;
-        w32(&mem, 0x24000u, add_sel(&mem, 52, "timerFired:"));
-        w32(&mem, 0x24004u, 0u);
+        {
+            double interval = 0.05;
+            uint64_t bits;
+            memcpy(&bits, &interval, sizeof bits);
+            cpu.r[0] = cls_va(&reg, "NSTimer");
+            cpu.r[1] = sel_timer_cls;
+            cpu.r[2] = (uint32_t)bits;
+            cpu.r[3] = (uint32_t)(bits >> 32);
+            cpu.r[13] = 0x24000u;
+            w32(&mem, 0x24000u, child);
+            w32(&mem, 0x24004u, add_sel(&mem, 52, "timerFired:"));
+            w32(&mem, 0x24008u, 0u);
+            w32(&mem, 0x2400Cu, 0u);
+        }
         CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
         timer = cpu.r[0];
         CHECK(timer != 0u);

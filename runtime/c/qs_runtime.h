@@ -97,6 +97,41 @@ void qs_vcvt_scalar(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t kind);
 uint32_t qs_vfp_get_lane(QsCpu *c, uint32_t vd, uint32_t idx, uint32_t bytes);
 void qs_vfp_set_lane(QsCpu *c, uint32_t vd, uint32_t idx, uint32_t bytes, uint32_t val);
 void qs_vdup_core(QsCpu *c, uint32_t vd, uint32_t val, uint32_t bits, uint32_t q);
+uint64_t qs_vget(QsCpu *c, uint32_t off, uint32_t width);
+void qs_vput(QsCpu *c, uint32_t off, uint32_t width, uint64_t v);
 uint32_t qs_arena_cksum(void);
+
+/* NEON/VFP helper extensions shared with lifter/emit_c.py. */
+void qs_neon_cvt_fix(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t kind, uint32_t fbits, uint32_t q);
+uint32_t qs_ror32(uint32_t v, uint32_t n);
+void qs_neon_vmvn(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t q);
+void qs_neon_vrev(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t eb, uint32_t revb, uint32_t q);
+void qs_neon_recpe(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t kind, uint32_t q);
+void qs_neon_vdup(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t bits, uint32_t index, uint32_t q);
+void qs_neon_vmovn(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t bits);
+void qs_neon_cmp0(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t kind, uint32_t q);
+void qs_neon_cmp0_i(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t bits, uint32_t kind, uint32_t q);
+void qs_neon_perm(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t kind, uint32_t bits, uint32_t q);
+void qs_neon_vext(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t off, uint32_t q);
+void qs_neon_diff(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t bits, uint32_t is_unsigned, uint32_t kind);
+void qs_neon_long_mul(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t bits, uint32_t is_unsigned, uint32_t kind);
+void qs_neon_vshrn(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t width, uint32_t imm);
+void qs_neon_scalar_fma(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t lane_idx, uint32_t kind, uint32_t q);
+void qs_neon_scalar_mul_i(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t bits, uint32_t lane_idx, uint32_t kind, uint32_t q);
+void qs_neon_vshl_reg(QsCpu *c, uint32_t vd, uint32_t shift_vn, uint32_t data_vm, uint32_t bits, uint32_t is_unsigned, uint32_t q);
+void qs_neon_cmp_i(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t bits, uint32_t kind, uint32_t is_unsigned, uint32_t q);
+void qs_neon_cmp_f32(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t kind, uint32_t q);
+void qs_neon_recps(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t kind, uint32_t q);
+void qs_neon_pair_i(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t bits, uint32_t kind, uint32_t is_unsigned);
+void qs_neon_pair_f32(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t kind);
+void qs_neon_mla_i(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t bits, uint32_t kind, uint32_t q);
+void qs_neon_replicate(QsCpu *c, uint32_t addr, uint32_t vd, uint32_t eb, uint32_t count);
+void qs_neon_struct(QsCpu *c, uint32_t addr, uint32_t vd, uint32_t streams, uint32_t spacing, uint32_t pairs, uint32_t eb, uint32_t load);
+void qs_neon_addhn(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t bits, uint32_t is_sub, uint32_t round);
+void qs_neon_qdml(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t bits, uint32_t kind);
+void qs_neon_shrn(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t width, uint32_t imm, uint32_t kind);
+void qs_neon_qmovn(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t bits, uint32_t kind);
+void qs_neon_tbl(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t length, uint32_t is_tbx);
+void qs_neon_long_mul_scalar(QsCpu *c, uint32_t vd, uint32_t vn, uint32_t vm, uint32_t lane_idx, uint32_t bits, uint32_t is_unsigned, uint32_t kind);
 
 #endif

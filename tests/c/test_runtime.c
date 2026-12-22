@@ -184,6 +184,23 @@ int main(int argc, char **argv) {
     qs_neon_qnegabs_i(&c, 2u, 0u, 1u, 0u, 0u);
     CHECK(c.vfp[16] == 0x7fu && c.q == 1u);
 
+    CHECK(qs_ror32(0x12345678u, 8u) == 0x78123456u);
+    qs_cpu_reset(&c);
+    c.vfp[8 * 8 + 0] = 0x11u; c.vfp[8 * 8 + 1] = 0x22u;
+    c.vfp[8 * 8 + 2] = 0x33u; c.vfp[8 * 8 + 3] = 0x44u;
+    c.vfp[8 * 8 + 4] = 0x55u; c.vfp[8 * 8 + 5] = 0x66u;
+    c.vfp[8 * 8 + 6] = 0x77u; c.vfp[8 * 8 + 7] = 0x88u;
+    qs_neon_vrev(&c, 2u, 8u, 1u, 32u, 0u);
+    CHECK(c.vfp[16 + 0] == 0x44u && c.vfp[16 + 3] == 0x11u);
+    CHECK(c.vfp[16 + 4] == 0x88u && c.vfp[16 + 7] == 0x55u);
+    qs_neon_vmvn(&c, 4u, 8u, 0u);
+    CHECK(c.vfp[32 + 0] == 0xeeu && c.vfp[32 + 7] == 0x77u);
+    qs_cpu_reset(&c);
+    c.vfp[8 * 8 + 4] = 0x34u; c.vfp[8 * 8 + 5] = 0x12u;
+    qs_neon_vdup(&c, 3u, 8u, 16u, 2u, 0u);
+    CHECK(c.vfp[24 + 0] == 0x34u && c.vfp[24 + 1] == 0x12u);
+    CHECK(c.vfp[24 + 6] == 0x34u && c.vfp[24 + 7] == 0x12u);
+
     qs_ws(&c, 0, 3.75f);
     CHECK(qs_s(&c, 0) == 3.75f);
     qs_wd(&c, 1, -2.5);

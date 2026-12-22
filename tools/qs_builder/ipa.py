@@ -29,6 +29,7 @@ CPU_TYPE_ARM = 12
 CPU_SUBTYPE_ARMV7 = 9
 
 DEFAULT_MIN_FREE_BYTES = 64 * 1024 * 1024
+ANALYZER_VERSION = "qs-analyze-p3-2"
 
 
 def compute_fingerprint(executable: bytes, code: bytes) -> str:
@@ -187,6 +188,28 @@ def decode_function_starts(raw: bytes, dataoff: int, datasize: int, base_va: int
     return out
 
 
+def _data_in_code_entries(macho, parsed: dict) -> list[tuple[int, int]]:
+    """Return (VA, length) inline data ranges from LC_DATA_IN_CODE, if any."""
+    info = parsed.get("data_in_code")
+    if not info or not info.get("datasize"):
+        return []
+    off = info["dataoff"]
+    end = min(len(macho.data), off + info["datasize"])
+    if off < 0 or off >= end:
+        return []
+    text_seg = next((s for s in macho.segments if s["name"] == "__TEXT"), None)
+    if text_seg is None:
+        return []
+    entries: list[tuple[int, int]] = []
+    for pos in range(off, end - 7, 8):
+        rel, length, _kind = struct.unpack_from("<IHH", macho.data, pos)
+        if length <= 0:
+            continue
+        va = text_seg["vmaddr"] + rel - text_seg["fileoff"]
+        entries.append((va, length))
+    return entries
+
+
 def analyze_executable(exec_path: Path) -> dict:
     """Extract the function manifest (VA, size, code bytes) from a Mach-O."""
     try:
@@ -203,14 +226,28 @@ def analyze_executable(exec_path: Path) -> dict:
     text = macho.data[text_off : text_off + text_size]
 
     fs = parsed.get("function_starts")
-    starts: list[int] = []
+    raw_starts: list[int] = []
     if fs:
-        starts = decode_function_starts(
+        raw_starts = decode_function_starts(
             macho.data,
             fs["dataoff"],
             fs["datasize"],
             base_va=_text_seg_va(macho),
         )
+    # LC_FUNCTION_STARTS sets bit 0 on Thumb entries. Synthetic fixtures may
+    # encode all entries without that bit; only interpret even entries as ARM
+    # when the table actually uses the Thumb marker.
+    has_thumb_bit = any(start & 1 for start in raw_starts)
+    starts: list[int] = []
+    isas: list[str] = []
+    for raw in raw_starts:
+        if has_thumb_bit:
+            starts.append(raw & ~1)
+            isas.append("thumb" if raw & 1 else "arm")
+        else:
+            starts.append(raw)
+            isas.append("thumb")
+    data_ranges = sorted(_data_in_code_entries(macho, parsed))
     functions = []
     for i, va in enumerate(starts):
         end_va = starts[i + 1] if i + 1 < len(starts) else text_va + text_size
@@ -221,9 +258,21 @@ def analyze_executable(exec_path: Path) -> dict:
                 "E_LIFT_FAILURE",
                 diagnostics=f"function VA 0x{va:x} outside __text",
             )
-        functions.append(
-            {"va": va, "size": size, "code_hex": bytes(text[rel : rel + size]).hex()}
-        )
+        fn = {
+            "va": va,
+            "size": size,
+            "code_hex": bytes(text[rel : rel + size]).hex(),
+            "isa": isas[i],
+        }
+        if isas[i] == "thumb":
+            ranges = [
+                [rva - va, min(length, end_va - rva)]
+                for rva, length in data_ranges
+                if va <= rva < end_va
+            ]
+            if ranges:
+                fn["data_ranges"] = ranges
+        functions.append(fn)
     return {
         "text_va": text_va,
         "text_size": text_size,

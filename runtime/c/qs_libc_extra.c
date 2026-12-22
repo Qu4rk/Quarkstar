@@ -10,7 +10,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#define lcx_strncasecmp _strnicmp
+#else
 #include <strings.h>
+#define lcx_strncasecmp strncasecmp
+#endif
 #include <time.h>
 
 /* ---- small guest helpers ------------------------------------------------ */
@@ -493,7 +498,7 @@ static int shim_strncasecmp(void *u, QsCpu *cpu, QsGuestMemory *mem) {
         cpu->r[0] = 0u;
         return QS_OK;
     }
-    cpu->r[0] = (uint32_t)(int32_t)strncasecmp(a, b, cpu->r[2]);
+    cpu->r[0] = (uint32_t)(int32_t)lcx_strncasecmp(a, b, cpu->r[2]);
     return QS_OK;
 }
 static int shim_strtok_r(void *u, QsCpu *cpu, QsGuestMemory *mem) {
@@ -2317,6 +2322,12 @@ static int shim_setlocale(void *u, QsCpu *cpu, QsGuestMemory *mem) {
 }
 static int shim_pthread_create(void *u, QsCpu *cpu, QsGuestMemory *mem) {
     (void)u;
+    if (getenv("QS_TRACE_PTHREAD") != NULL) {
+        fprintf(stderr, "QS_PTHREAD_CREATE thread_out=0x%08x attr=0x%08x start=0x%08x arg=0x%08x lr=0x%08x\n",
+                (unsigned)cpu->r[0], (unsigned)cpu->r[1], (unsigned)cpu->r[2],
+                (unsigned)cpu->r[3], (unsigned)cpu->r[14]);
+        fflush(stderr);
+    }
     if (cpu->r[0] != 0u) {
         (void)qs_mem_write32(mem, cpu->r[0], 0x1002u);
     }
@@ -2345,11 +2356,12 @@ static int shim_pthread_getname_np(void *u, QsCpu *cpu, QsGuestMemory *mem) {
 static int shim_pthread_getschedparam(void *u, QsCpu *cpu,
                                       QsGuestMemory *mem) {
     (void)u;
+    /* int pthread_getschedparam(pthread_t, int *policy, struct sched_param *) */
+    if (cpu->r[1] != 0u) {
+        (void)qs_mem_write32(mem, cpu->r[1], 0u);
+    }
     if (cpu->r[2] != 0u) {
         (void)qs_mem_write32(mem, cpu->r[2], 0u);
-    }
-    if (cpu->r[3] != 0u) {
-        (void)qs_mem_write32(mem, cpu->r[3], 0u);
     }
     cpu->r[0] = 0u;
     return QS_OK;

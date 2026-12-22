@@ -4,6 +4,7 @@
 #include "qs_runtime.h"
 #include "qs_loader.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -402,7 +403,7 @@ void qs_vfp_mem(QsCpu *c, uint32_t addr, uint32_t vd, uint32_t elem, uint32_t co
         }
 }
 
-static uint64_t qs_vget(QsCpu *c, uint32_t off, uint32_t width) {
+uint64_t qs_vget(QsCpu *c, uint32_t off, uint32_t width) {
     uint64_t v = 0;
     uint32_t i;
     if (off > sizeof c->vfp - width) qs_mem_fault(off);
@@ -410,7 +411,7 @@ static uint64_t qs_vget(QsCpu *c, uint32_t off, uint32_t width) {
     return v;
 }
 
-static void qs_vput(QsCpu *c, uint32_t off, uint32_t width, uint64_t v) {
+void qs_vput(QsCpu *c, uint32_t off, uint32_t width, uint64_t v) {
     uint32_t i;
     if (off > sizeof c->vfp - width) qs_mem_fault(off);
     for (i = 0; i < width; i++) c->vfp[off + i] = (uint8_t)((v >> (8u * i)) & 0xffu);
@@ -1040,14 +1041,22 @@ float qs_vsqrtf(float a) {
     if (a != a) return a;
     if (a == 0.0f) return a;
     if (a < 0.0f) return qs_vf_frombits(0x7fc00000u);
+#if defined(_MSC_VER)
+    return sqrtf(a);
+#else
     return __builtin_sqrtf(a);
+#endif
 }
 
 double qs_vsqrtd(double a) {
     if (a != a) return a;
     if (a == 0.0) return a;
     if (a < 0.0) return qs_vd_frombits(0x7ff8000000000000ULL);
+#if defined(_MSC_VER)
+    return sqrt(a);
+#else
     return __builtin_sqrt(a);
+#endif
 }
 
 void qs_vneg_f32(QsCpu *c, uint32_t vd, uint32_t vm) {

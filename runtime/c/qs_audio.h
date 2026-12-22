@@ -3,8 +3,9 @@
  * runtime's runtime/audio.py: component discovery, unit instances, session
  * initialize/active/property calls, unit properties (including the render
  * callback at property 23), initialize/uninitialize and output start/stop.
- * Audio starts as a headless recorder; the host mixer/device backend connects
- * through the recorded render callback in a later Phase 6 slice.
+ * Audio starts as a headless recorder; qs_audio_attach_mixer/qs_audio_render
+ * connect the host mixer and audio-driven clock, and qs_audio_device pumps
+ * queued PCM to a backend (QsHost SDL queue or Windows WASAPI shared mode).
  */
 #ifndef QS_AUDIO_H
 #define QS_AUDIO_H

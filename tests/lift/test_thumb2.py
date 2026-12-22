@@ -309,6 +309,22 @@ class Thumb2EncodingTests(unittest.TestCase):
         d = thumb.decode(data)
         self.assertEqual((d[0]["op"], d[0]["target"]), ("blx_imm", 8))
 
+    def test_it_condition_emission_avoids_extraneous_parentheses(self) -> None:
+        for cond in ("hi", "ge"):
+            instrs = thumb.decode(
+                thumb.encode([("it", "t", cond), ("add_w_reg", 1, 2, 3), ("bx", 14)])
+            )
+            body = emit_c.emit_fn(instrs[:2])
+            self.assertNotIn("if ((", body)
+        ge = thumb.decode(thumb.encode([("it", "t", "ge"), ("add_w_reg", 1, 2, 3), ("bx", 14)]))
+        self.assertIn("if (cpu->n == cpu->v)", emit_c.emit_fn(ge[:2]))
+
+    def test_pkhtb_shift_operand_is_parenthesized(self) -> None:
+        body = emit_c.emit_fn([
+            {"addr": 0x1000, "op": "pkhtb", "rd": 1, "rn": 2, "rm": 3, "imm": 16}
+        ])
+        self.assertIn("(((uint32_t)((int32_t)cpu->r[3] >> 16)) & 0xFFFFu)", body)
+
 
 @unittest.skipUnless(CLANG is not None, "clang not available")
 class Thumb2DifferentialTests(unittest.TestCase):
@@ -441,6 +457,17 @@ class Thumb2DifferentialTests(unittest.TestCase):
             [("addw", 1, 2, 0xFFF), ("subw", 3, 1, 0x123), ("bx", 14)],
             regs={2: 0x1000},
             flags=(1, 1, 0, 1),
+        )
+
+    def test_addw_subw_pc_relative(self) -> None:
+        self.check(
+            [
+                ("nop",),
+                ("addw", 0, 15, 0x123),
+                ("subw", 2, 15, 0x45),
+                ("bx", 14),
+            ],
+            regs={15: 0xDEADBEEF},
         )
 
     def test_modified_immediate_logical_and_flags(self) -> None:

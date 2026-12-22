@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "qs_exec.h"
+#include "qs_gles_real.h"
 #include "qs_glsl.h"
 #include "qs_heap.h"
 #include "qs_loader.h"
@@ -19,6 +20,7 @@
 #include "qs_texture_cache.h"
 
 struct QsSoftGles;
+struct QsAngle;
 
 #define QS_GLES_MAX_SHADERS 64u
 #define QS_GLES_MAX_PROGRAMS 64u
@@ -47,6 +49,7 @@ typedef struct QsGlAttribState {
 typedef struct QsGlShader {
     int used;
     uint32_t name;
+    uint32_t real_name;
     uint32_t type;
     uint8_t *source;
     uint32_t source_len;
@@ -60,6 +63,7 @@ typedef struct QsGlShader {
 typedef struct QsGlProgram {
     int used;
     uint32_t name;
+    uint32_t real_name;
     int linked;
     int link_ok;
     uint32_t attached[QS_SHADER_MAX_ATTACHED];
@@ -73,6 +77,7 @@ typedef struct QsGlProgram {
 typedef struct QsGlBuffer {
     int used;
     uint32_t name;
+    uint32_t real_name;
     uint32_t size;
     uint32_t cap;
     uint8_t *data;
@@ -81,6 +86,7 @@ typedef struct QsGlBuffer {
 typedef struct QsGlTexture {
     int used;
     uint32_t name;
+    uint32_t real_name;
     uint32_t width;
     uint32_t height;
     uint32_t internal_format;
@@ -96,6 +102,7 @@ typedef struct QsGlTexture {
 typedef struct QsGlRenderbuffer {
     int used;
     uint32_t name;
+    uint32_t real_name;
     uint32_t width;
     uint32_t height;
     uint32_t format;
@@ -107,6 +114,7 @@ typedef struct QsGlRenderbuffer {
 typedef struct QsGlFramebuffer {
     int used;
     uint32_t name;
+    uint32_t real_name;
     uint32_t color_texture;
     uint32_t color_rb;
     uint32_t depth_rb;
@@ -201,6 +209,10 @@ typedef struct QsGles {
     uint32_t cull_face;
     uint32_t front_face;
     uint32_t present_calls;
+    /* Real GPU backend (ANGLE/D3D11 via qs_angle_get_proc or injected API). */
+    int real_active;
+    QsGlesRealApi real;
+    struct QsAngle *angle;
 } QsGles;
 
 void qs_gles_init(QsGles *g, QsGuestMemory *mem, QsHeap *heap);

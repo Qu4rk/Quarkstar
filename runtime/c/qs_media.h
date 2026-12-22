@@ -1,10 +1,10 @@
 /* Quarkstar media playback state machine (C runtime, Phase 6).
  * Original code; no game data. Models the MediaPlayer video state machine and
- * drives it from the audio-clock helpers. Media Foundation decode is the
- * Phase 2 Spike 6 validated Windows backend; on this host no decoder is bound,
- * so playback is an explicit, counted, logged skip (frames_skipped) unless a
- * host video sink is attached. U-08 remains a Phase 6/7 codec-reachability
- * question.
+ * drives it from the audio-clock helpers. The Windows Media Foundation
+ * H.264/AAC backend (qs_media_win) binds through qs_media_open_backend or
+ * qs_mf_media_open_player; portable Y4M remains the built-in path. Without a
+ * bound decoder or video sink, playback stays an explicit counted skip
+ * (frames_skipped).
  */
 #ifndef QS_MEDIA_H
 #define QS_MEDIA_H

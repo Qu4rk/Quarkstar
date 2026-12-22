@@ -2,6 +2,7 @@
 #include "qs_objc_bridge.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int bridge_read_u32(const QsObjcBridge *br, uint32_t addr) {
@@ -151,6 +152,61 @@ static int bridge_kind_of(const QsObjcRegistry *reg, int idx,
     return QS_OK;
 }
 
+int qs_objc_bridge_selector_is_generic(const char *selector) {
+    if (selector == NULL) {
+        return 0;
+    }
+    if (strcmp(selector, "alloc") == 0 || strcmp(selector, "new") == 0 ||
+        strcmp(selector, "allocWithZone:") == 0 ||
+        strcmp(selector, "class") == 0 ||
+        strcmp(selector, "superclass") == 0 ||
+        strcmp(selector, "respondsToSelector:") == 0 ||
+        strcmp(selector, "respondsToSelector:withObject:") == 0 ||
+        strcmp(selector, "isKindOfClass:") == 0 ||
+        strcmp(selector, "isMemberOfClass:") == 0 ||
+        strcmp(selector, "retain") == 0 ||
+        strcmp(selector, "autorelease") == 0 ||
+        strcmp(selector, "retainAutorelease") == 0 ||
+        strcmp(selector, "retainAutoreleaseReturnValue") == 0 ||
+        strcmp(selector, "autoreleaseReturnValue") == 0 ||
+        strcmp(selector, "retainAutoreleasedReturnValue") == 0 ||
+        strcmp(selector, "self") == 0 ||
+        strcmp(selector, "release") == 0 ||
+        strcmp(selector, "dealloc") == 0 ||
+        strcmp(selector, "drain") == 0 ||
+        strcmp(selector, "finalize") == 0 ||
+        strcmp(selector, "hash") == 0 ||
+        strcmp(selector, "isEqual:") == 0 ||
+        strcmp(selector, "isEqualToString:") == 0 ||
+        strcmp(selector, "copy") == 0 ||
+        strcmp(selector, "mutableCopy") == 0 ||
+        strcmp(selector, "description") == 0 ||
+        strcmp(selector, "debugDescription") == 0 ||
+        strcmp(selector, "timeIntervalSince1970") == 0 ||
+        strcmp(selector, "count") == 0 || strcmp(selector, "length") == 0 ||
+        strcmp(selector, "integerValue") == 0 ||
+        strcmp(selector, "intValue") == 0 ||
+        strcmp(selector, "unsignedIntValue") == 0 ||
+        strcmp(selector, "BOOLValue") == 0 ||
+        strcmp(selector, "objectAtIndex:") == 0 ||
+        strcmp(selector, "objectForKey:") == 0 ||
+        strcmp(selector, "addObject:") == 0 ||
+        strcmp(selector, "removeObject:") == 0 ||
+        strcmp(selector, "removeAllObjects") == 0 ||
+        strcmp(selector, "addSubview:") == 0 ||
+        strcmp(selector, "removeFromSuperview") == 0 ||
+        strcmp(selector, "setNeedsDisplay") == 0 ||
+        strcmp(selector, "setHidden:") == 0 ||
+        strcmp(selector, "setFrame:") == 0 ||
+        strcmp(selector, "addTarget:action:forControlEvents:") == 0) {
+        return 1;
+    }
+    if (strncmp(selector, "init", 4u) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
 static int bridge_host_fallback(QsObjcBridge *br, QsCpu *cpu, int kind,
                                 uint32_t receiver, int cls_idx, int is_class,
                                 const char *selector) {
@@ -280,6 +336,7 @@ int qs_objc_bridge_msg_send(QsObjcBridge *br, QsCpu *cpu, int kind) {
     int is_class = 0;
     int cls_idx = -1;
     int lookup_idx = -1;
+    int st;
     char selector[QS_OBJC_MAX_SELECTOR];
 
     if (br == NULL || cpu == NULL || br->reg == NULL || br->mem == NULL) {
@@ -328,6 +385,11 @@ int qs_objc_bridge_msg_send(QsObjcBridge *br, QsCpu *cpu, int kind) {
             kind == QS_OBJC_MSG_SEND_STRET ? cpu->r[2] : cpu->r[1];
         receiver = kind == QS_OBJC_MSG_SEND_STRET ? cpu->r[1] : cpu->r[0];
         if (receiver == 0u) {
+            if (getenv("QS_TRACE_OBJC_NIL") != NULL) {
+                bridge_read_cstr(br, selector_ptr, selector, sizeof selector);
+                fprintf(stderr, "QS_OBJC_NIL -%s lr=0x%08x%s", selector, (unsigned)cpu->r[14], "\n");
+                fflush(stderr);
+            }
             cpu->r[0] = 0u;
             return QS_OK;
         }
@@ -345,6 +407,15 @@ int qs_objc_bridge_msg_send(QsObjcBridge *br, QsCpu *cpu, int kind) {
     bridge_read_cstr(br, selector_ptr, selector, sizeof selector);
     imp = qs_objc_lookup_method_from_index(br->reg, lookup_idx, selector,
                                            is_class);
+    if (getenv("QS_TRACE_OBJC") != NULL) {
+        const QsObjcClass *tc = cls_idx >= 0
+                                    ? qs_objc_class_at(br->reg, (uint32_t)cls_idx)
+                                    : NULL;
+        fprintf(stderr, "QS_OBJC %s %s -%s recv=0x%08x imp=0x%08x lr=0x%08x\n",
+                is_class ? "+" : "-", tc != NULL ? tc->name : "?", selector,
+                (unsigned)receiver, (unsigned)imp, (unsigned)cpu->r[14]);
+        fflush(stderr);
+    }
     if (imp != 0u) {
         br->guest_dispatches++;
         cpu->r[15] = imp & ~1u;
@@ -352,7 +423,6 @@ int qs_objc_bridge_msg_send(QsObjcBridge *br, QsCpu *cpu, int kind) {
     }
     if (br->host_hook != NULL) {
         QsObjcHostCall call;
-        int st;
         call.bridge = br;
         call.cpu = cpu;
         call.kind = kind;
@@ -366,11 +436,23 @@ int qs_objc_bridge_msg_send(QsObjcBridge *br, QsCpu *cpu, int kind) {
         call.handled = 0;
         st = br->host_hook(br->host_hook_user, &call);
         if (call.handled) {
+            if (getenv("QS_TRACE_OBJC") != NULL) {
+                fprintf(stderr, "QS_OBJC_HOST %s -%s -> r0=0x%08x st=%d\n",
+                        call.cls != NULL ? call.cls->name : "?", selector,
+                        (unsigned)cpu->r[0], st);
+                fflush(stderr);
+            }
             return st;
         }
     }
-    return bridge_host_fallback(br, cpu, kind, receiver, cls_idx, is_class,
+    st = bridge_host_fallback(br, cpu, kind, receiver, cls_idx, is_class,
                                 selector);
+    if (getenv("QS_TRACE_OBJC") != NULL) {
+        fprintf(stderr, "QS_OBJC_FALLBACK -%s -> r0=0x%08x st=%d\n", selector,
+                (unsigned)cpu->r[0], st);
+        fflush(stderr);
+    }
+    return st;
 }
 
 /* ---- import shims ------------------------------------------------------ */

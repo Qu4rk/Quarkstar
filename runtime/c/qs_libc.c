@@ -9,7 +9,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#define lc_strcasecmp _stricmp
+#else
 #include <strings.h>
+#define lc_strcasecmp strcasecmp
+#endif
 
 #define QS_LIBC_HANDLE_MAGIC 0x51464C45u /* "QFLE" */
 
@@ -226,7 +231,7 @@ static int lc_file_load_vfs(QsLibc *lc, QsLibcFile *f, const char *path) {
     uint8_t *data = NULL;
     uint32_t size = 0u;
     if (qs_vfs_read(lc->vfs, path, &data, &size) == QS_OK) {
-        if (size > 0x10000000u) {
+        if (size > 0x7FFFFFFFu) {
             free(data);
             return QS_ERR_RANGE;
         }
@@ -643,7 +648,7 @@ static int shim_strcasecmp(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         cpu->r[0] = 0xFFFFFFFFu;
         return QS_OK;
     }
-    cpu->r[0] = (uint32_t)(int32_t)strcasecmp(a, b);
+    cpu->r[0] = (uint32_t)(int32_t)lc_strcasecmp(a, b);
     return QS_OK;
 }
 
