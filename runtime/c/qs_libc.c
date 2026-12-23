@@ -3,6 +3,7 @@
  * and RNG. No host syscalls touch the player's files outside the VFS roots.
  */
 #include "qs_libc.h"
+#include "qs_threads.h"
 
 #include <errno.h>
 #include <math.h>
@@ -479,9 +480,29 @@ static int lc_cmp(QsLibc *lc, uint32_t a, uint32_t b, uint32_t n, int bounded) {
 
 static int shim_strcmp(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsLibc *lc = (QsLibc *)user;
+    uint32_t a = cpu->r[0], b = cpu->r[1];
     (void)mem;
     lc->import_calls++;
-    cpu->r[0] = (uint32_t)(int32_t)lc_cmp(lc, cpu->r[0], cpu->r[1], 0x100000u, 0);
+    if (getenv("QS_TRACE_STRCMP") != NULL) {
+        static unsigned long ncmp;
+        if (ncmp < 8u || (ncmp % 500000u) == 0u) {
+            char sa[96], sb[96];
+            uint32_t i;
+            for (i = 0u; i < 95u; i++) {
+                uint32_t ca = 0u, cb = 0u;
+                if (qs_mem_read8(lc->mem, (a + i) & 0xFFFFFFFFu, &ca) != QS_OK || ca == 0u || ca < 32u || ca > 126u) ca = 0u;
+                if (qs_mem_read8(lc->mem, (b + i) & 0xFFFFFFFFu, &cb) != QS_OK || cb == 0u || cb < 32u || cb > 126u) cb = 0u;
+                sa[i] = (char)ca; sb[i] = (char)cb;
+                if (ca == 0u && cb == 0u) { i++; break; }
+            }
+            if (i > 95u) i = 95u;
+            sa[i] = 0; sb[i] = 0;
+            fprintf(stderr, "QS_STRCMP n=%lu a=%s b=%s\n", ncmp, sa, sb);
+            fflush(stderr);
+        }
+        ncmp++;
+    }
+    cpu->r[0] = (uint32_t)(int32_t)lc_cmp(lc, a, b, 0x100000u, 0);
     return QS_OK;
 }
 
@@ -943,6 +964,10 @@ static int shim_usleep(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     uint32_t us = cpu->r[0];
     (void)mem;
     lc->import_calls++;
+    if (qs_threads_usleep(cpu, us)) {
+        cpu->r[0] = 0u;
+        return QS_YIELD;
+    }
     lc->elapsed_us += us;
     cpu->r[0] = 0u;
     return QS_OK;
@@ -1550,6 +1575,7 @@ static int shim_pthread_key_create(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     }
     key = lc->next_key++;
     lc->tls[key] = 0u;
+    (void)qs_threads_tls_set(key, 0u);
     (void)qs_mem_write32(lc->mem, cpu->r[0], key);
     cpu->r[0] = 0u;
     return QS_OK;
@@ -1559,9 +1585,14 @@ static int shim_pthread_getspecific(void *user, QsCpu *cpu,
                                     QsGuestMemory *mem) {
     QsLibc *lc = (QsLibc *)user;
     uint32_t key = cpu->r[0];
+    uint32_t val = 0u;
     (void)mem;
     lc->import_calls++;
-    cpu->r[0] = key < QS_LIBC_MAX_KEYS ? lc->tls[key] : 0u;
+    if (key < QS_LIBC_MAX_KEYS && qs_threads_tls_get(key, &val)) {
+        cpu->r[0] = val;
+    } else {
+        cpu->r[0] = key < QS_LIBC_MAX_KEYS ? lc->tls[key] : 0u;
+    }
     return QS_OK;
 }
 
@@ -1576,6 +1607,7 @@ static int shim_pthread_setspecific(void *user, QsCpu *cpu,
         return QS_OK;
     }
     lc->tls[key] = val;
+    (void)qs_threads_tls_set(key, val);
     cpu->r[0] = 0u;
     return QS_OK;
 }
@@ -1583,6 +1615,129 @@ static int shim_pthread_setspecific(void *user, QsCpu *cpu,
 static int shim_zero_ok(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsLibc *lc = (QsLibc *)user;
     (void)cpu;
+    (void)mem;
+    lc->import_calls++;
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_cond_wait(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    uint32_t result = 0u;
+    (void)mem;
+    lc->import_calls++;
+    if (qs_sync_cond_wait(cpu->r[0], cpu->r[1], 0, 0u, &result) == 1) {
+        return QS_BLOCKED;
+    }
+    cpu->r[0] = result;
+    return QS_OK;
+}
+
+static int shim_mutex_init(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    (void)mem;
+    lc->import_calls++;
+    (void)qs_sync_mutex_init(cpu->r[0], cpu->r[1]);
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_mutex_destroy(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    (void)mem;
+    lc->import_calls++;
+    (void)qs_sync_mutex_destroy(cpu->r[0]);
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_mutex_lock(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    uint32_t result = 0u;
+    (void)mem;
+    lc->import_calls++;
+    if (qs_sync_mutex_lock(cpu->r[0], 0, &result) == 1) {
+        return QS_BLOCKED;
+    }
+    if (result != 0u && getenv("QS_TRACE_SYNC") != NULL) {
+        fprintf(stderr, "QS_MUTEX_LOCK_FAIL tid=%d addr=0x%08x ret=%u lr=0x%08x\n",
+                qs_threads_current(), (unsigned)cpu->r[0],
+                (unsigned)result, (unsigned)cpu->r[14]);
+        fflush(stderr);
+    }
+    cpu->r[0] = result;
+    return QS_OK;
+}
+
+static int shim_mutex_trylock(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    uint32_t result = 0u;
+    (void)mem;
+    lc->import_calls++;
+    (void)qs_sync_mutex_lock(cpu->r[0], 1, &result);
+    cpu->r[0] = result;
+    return QS_OK;
+}
+
+static int shim_mutex_unlock(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    uint32_t result = 0u;
+    (void)mem;
+    lc->import_calls++;
+    (void)qs_sync_mutex_unlock(cpu->r[0], &result);
+    cpu->r[0] = result;
+    return QS_OK;
+}
+
+static int shim_mutexattr_init(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    (void)mem;
+    lc->import_calls++;
+    (void)qs_sync_mutexattr_init(cpu->r[0]);
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_mutexattr_settype(void *user, QsCpu *cpu,
+                                  QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    (void)mem;
+    lc->import_calls++;
+    (void)qs_sync_mutexattr_settype(cpu->r[0], (int)(int32_t)cpu->r[1]);
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_mutexattr_destroy(void *user, QsCpu *cpu,
+                                  QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    (void)mem;
+    lc->import_calls++;
+    (void)qs_sync_mutexattr_destroy(cpu->r[0]);
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_cond_signal(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    (void)mem;
+    lc->import_calls++;
+    (void)qs_sync_cond_signal(cpu->r[0], 0);
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_cond_broadcast(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
+    (void)mem;
+    lc->import_calls++;
+    (void)qs_sync_cond_signal(cpu->r[0], 1);
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
+static int shim_cond_init(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)user;
     (void)mem;
     lc->import_calls++;
     cpu->r[0] = 0u;
@@ -1601,7 +1756,7 @@ static int shim_self(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsLibc *lc = (QsLibc *)user;
     (void)mem;
     lc->import_calls++;
-    cpu->r[0] = 0x5001u;
+    cpu->r[0] = qs_threads_self_id();
     return QS_OK;
 }
 
@@ -1746,19 +1901,19 @@ int qs_libc_register_imports(QsImportBridge *b, QsLibc *lc) {
         {"_pthread_setspecific", shim_pthread_setspecific},
         {"_pthread_self", shim_self},
         {"_pthread_main_np", shim_one},
-        {"_pthread_mutex_init", shim_zero_ok},
-        {"_pthread_mutex_destroy", shim_zero_ok},
-        {"_pthread_mutex_lock", shim_zero_ok},
-        {"_pthread_mutex_unlock", shim_zero_ok},
-        {"_pthread_mutex_trylock", shim_zero_ok},
-        {"_pthread_mutexattr_init", shim_zero_ok},
-        {"_pthread_mutexattr_settype", shim_zero_ok},
-        {"_pthread_mutexattr_destroy", shim_zero_ok},
-        {"_pthread_cond_init", shim_zero_ok},
+        {"_pthread_mutex_init", shim_mutex_init},
+        {"_pthread_mutex_destroy", shim_mutex_destroy},
+        {"_pthread_mutex_lock", shim_mutex_lock},
+        {"_pthread_mutex_unlock", shim_mutex_unlock},
+        {"_pthread_mutex_trylock", shim_mutex_trylock},
+        {"_pthread_mutexattr_init", shim_mutexattr_init},
+        {"_pthread_mutexattr_settype", shim_mutexattr_settype},
+        {"_pthread_mutexattr_destroy", shim_mutexattr_destroy},
+        {"_pthread_cond_init", shim_cond_init},
         {"_pthread_cond_destroy", shim_zero_ok},
-        {"_pthread_cond_signal", shim_zero_ok},
-        {"_pthread_cond_broadcast", shim_zero_ok},
-        {"_pthread_cond_wait", shim_zero_ok},
+        {"_pthread_cond_signal", shim_cond_signal},
+        {"_pthread_cond_broadcast", shim_cond_broadcast},
+        {"_pthread_cond_wait", shim_cond_wait},
         {"_pthread_rwlock_init", shim_zero_ok},
         {"_pthread_rwlock_destroy", shim_zero_ok},
         {"_pthread_rwlock_rdlock", shim_zero_ok},

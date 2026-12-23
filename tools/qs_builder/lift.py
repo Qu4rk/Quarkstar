@@ -93,6 +93,7 @@ def driver_source(
         "#include <stdio.h>",
         "#include <stdlib.h>",
         "#include <string.h>",
+        "#include <time.h>",
         '#include "qs_runtime.h"',
         '#include "qs_crash.h"',
         '#include "qs_exec.h"',
@@ -123,16 +124,55 @@ def driver_source(
     return QS_OK;
 }
 
+static void qs_write_screenshot(QsHost *h, const char *path) {
+    uint32_t sw = 0u, sh = 0u, y, x;
+    const uint8_t *pix = NULL;
+    FILE *out;
+    if (h == NULL || path == NULL || path[0] == '\0' || !h->gles_initialized) return;
+    if (h->gles.bound_framebuffer != 0u) {
+        const QsGlFramebuffer *fb = qs_gles_find_framebuffer(&h->gles, h->gles.bound_framebuffer);
+        if (fb != NULL && fb->color != NULL && fb->width > 0u && fb->height > 0u) {
+            uint32_t bi, bnz = 0u;
+            for (bi = 0u; bi < fb->width * fb->height; bi++) {
+                const uint8_t *bp = fb->color + (size_t)bi * 4u;
+                if (bp[0] || bp[1] || bp[2]) { bnz++; }
+            }
+            if (bnz > 0u) {
+                sw = fb->width;
+                sh = fb->height;
+                pix = fb->color;
+            }
+        }
+    }
+    if (pix == NULL) {
+        pix = qs_gles_default_pixels(&h->gles, &sw, &sh);
+    }
+    if (pix == NULL || sw == 0u || sh == 0u) return;
+    out = fopen(path, "wb");
+    if (out == NULL) return;
+    fprintf(out, "P6\n%u %u\n255\n", (unsigned)sw, (unsigned)sh);
+    /* GL framebuffer rows are bottom-up; PPM rows are top-down. */
+    for (y = sh; y > 0u; y--) {
+        for (x = 0u; x < sw; x++) {
+            const uint8_t *px = pix + ((size_t)(y - 1u) * sw + x) * 4u;
+            fwrite(px, 1, 3, out);
+        }
+    }
+    fclose(out);
+}
+
 static int qs_run_host(const char *path, const char *bundle_root, const char *data_root, uint32_t max_dispatches, uint32_t frames) {
     FILE *fp;
     long len;
     uint8_t *data;
-    QsHost h;
+    QsHost *hp = (QsHost *)calloc(1u, sizeof *hp);
+    QsHost *h;
     uint32_t ran = 0u, steps = 0u;
     uint32_t frame_calls = 0u, frame_presents = 0u, frame_callbacks = 0u;
     uint64_t now_ms = 0u;
     const char *touch_env = getenv("QS_HOST_TOUCH");
     const char *shot_path = getenv("QS_HOST_SCREENSHOT");
+    const char *shot_each = getenv("QS_HOST_SCREENSHOT_EACH");
     const char *frame_ms_env = getenv("QS_HOST_FRAME_MS");
     unsigned long frame_ms = 16ul;
     int st;
@@ -158,20 +198,37 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
         frame_ms = strtoul(frame_ms_env, NULL, 0);
         if (frame_ms == 0ul) frame_ms = 16ul;
     }
-    st = qs_host_init(&h, data, (uint32_t)len, bundle_root, data_root, "gangstar4");
-    if (st == QS_OK && getenv("QS_HOST_SOFT_GLES") != NULL && h.gles_initialized) {
-        st = qs_gles_soft_init(&h.gles, 480u, 320u);
+    if (hp == NULL) {
+        free(data);
+        return 2;
+    }
+    h = hp;
+    st = qs_host_init(h, data, (uint32_t)len, bundle_root, data_root, "gangstar4");
+    if (st == QS_OK && getenv("QS_HOST_SOFT_GLES") != NULL && h->gles_initialized) {
+        st = qs_gles_soft_init(&h->gles, 480u, 320u);
     }
     if (st == QS_OK) {
-        st = qs_register_functions(&h.dispatch);
-        if (st == QS_OK) st = qs_host_run_initializers(&h, 0u, &ran);
-        if (st == QS_OK) st = qs_host_run(&h, max_dispatches, &steps);
+        st = qs_register_functions(&h->dispatch);
+        if (st == QS_OK) st = qs_host_run_initializers(h, 0u, &ran);
+        if (st == QS_OK) st = qs_host_run(h, max_dispatches, &steps);
     }
     while (st == QS_OK && frame_calls < frames) {
         QsHostFrameStats fs;
+        clock_t t0 = clock();
         now_ms += (uint64_t)frame_ms;
-        st = qs_host_frame(&h, now_ms, &fs);
+        if (getenv("QS_HOST_FRAME_LOG") != NULL) {
+            fprintf(stderr, "QS_FRAME_BEGIN %u\n", (unsigned)(frame_calls + 1u));
+            fflush(stderr);
+        }
+        st = qs_host_frame(h, now_ms, &fs);
         if (st != QS_OK) break;
+        if (getenv("QS_HOST_FRAME_LOG") != NULL) {
+            fprintf(stderr, "QS_FRAME_END %u st=%d presents=%u timers=%u draws=%u cpu_ms=%ld\n",
+                    (unsigned)(frame_calls + 1u), st, (unsigned)fs.presents,
+                    (unsigned)fs.timers_ran, (unsigned)h->gles.draw_calls,
+                    (long)((clock() - t0) * 1000 / CLOCKS_PER_SEC));
+            fflush(stderr);
+        }
         frame_calls++;
         frame_presents += fs.presents;
         frame_callbacks += fs.timers_ran;
@@ -183,8 +240,8 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
                 int used = 0;
                 if (sscanf(p, "%u,%lf,%lf%n", &tf, &tx, &ty, &used) == 3 && used > 0) {
                     if (tf == frame_calls) {
-                        st = qs_host_deliver_touch(&h, (float)tx, (float)ty, 0u);
-                        if (st == QS_OK) st = qs_host_deliver_touch(&h, (float)tx, (float)ty, 2u);
+                        st = qs_host_deliver_touch(h, (float)tx, (float)ty, 0u);
+                        if (st == QS_OK) st = qs_host_deliver_touch(h, (float)tx, (float)ty, 2u);
                         if (st != QS_OK) break;
                     }
                     p += used;
@@ -195,49 +252,52 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
             }
             if (st != QS_OK) break;
         }
+        if (st == QS_OK && shot_each != NULL && shot_each[0] != '\0') {
+            char pathbuf[1024];
+            snprintf(pathbuf, sizeof pathbuf, "%s_f%u.ppm", shot_each, (unsigned)frame_calls);
+            qs_write_screenshot(h, pathbuf);
+        }
     }
-    if (st == QS_OK && shot_path != NULL && shot_path[0] != '\0' && h.gles_initialized) {
-        uint32_t sw = 0u, sh = 0u;
-        const uint8_t *pix = NULL;
-        if (h.gles.bound_framebuffer != 0u) {
-            const QsGlFramebuffer *fb = qs_gles_find_framebuffer(&h.gles, h.gles.bound_framebuffer);
-            if (fb != NULL && fb->color != NULL && fb->width > 0u && fb->height > 0u) {
-                sw = fb->width;
-                sh = fb->height;
-                pix = fb->color;
-            }
-        }
-        if (pix == NULL) {
-            pix = qs_gles_default_pixels(&h.gles, &sw, &sh);
-        }
-        if (pix != NULL && sw > 0u && sh > 0u) {
-            FILE *out = fopen(shot_path, "wb");
-            if (out != NULL) {
-                uint32_t y, x;
-                fprintf(out, "P6\n%u %u\n255\n", (unsigned)sw, (unsigned)sh);
-                for (y = 0u; y < sh; y++) {
-                    for (x = 0u; x < sw; x++) {
-                        const uint8_t *px = pix + ((size_t)y * sw + x) * 4u;
-                        fwrite(px, 1, 3, out);
-                    }
+    if (st == QS_OK && shot_path != NULL && shot_path[0] != '\0') {
+        qs_write_screenshot(h, shot_path);
+    }
+    {
+        const char *dm = getenv("QS_HOST_DUMP_MEM");
+        if (dm != NULL && dm[0] != '\0' && h->mem.pages != NULL) {
+            const char *dw = getenv("QS_HOST_DUMP_MEM_WORDS");
+            unsigned long words = dw != NULL && dw[0] != '\0' ? strtoul(dw, NULL, 0) : 64ul;
+            const char *dp = dm;
+            while (*dp != '\0' && words > 0ul) {
+                char *end = NULL;
+                unsigned long addr = strtoul(dp, &end, 0);
+                unsigned long wi;
+                if (end == dp) break;
+                fprintf(stderr, "QS_MEM base=0x%08lx\n", addr);
+                for (wi = 0ul; wi < words; wi++) {
+                    uint32_t w = 0u;
+                    float f;
+                    if (qs_mem_read32(&h->mem, (uint32_t)(addr + wi * 4ul), &w) != QS_OK) break;
+                    memcpy(&f, &w, 4);
+                    fprintf(stderr, "QS_MEM +%03lx: 0x%08x %.6g\n", wi * 4ul, (unsigned)w, (double)f);
                 }
-                fclose(out);
+                dp = end;
+                while (*dp == ';' || *dp == ',' || *dp == ' ') dp++;
             }
         }
     }
     if (getenv("QS_HOST_DUMP_STATE") != NULL) {
         uint32_t di;
         uint32_t tcount = 0u, bcount = 0u, fcount = 0u;
-        const QsHostObject *rv = qs_foundation_find_host(&h.foundation, h.foundation.root_vc);
-        const QsHostObject *kw = qs_foundation_find_host(&h.foundation, h.foundation.key_window);
+        const QsHostObject *rv = qs_foundation_find_host(&h->foundation, h->foundation.root_vc);
+        const QsHostObject *kw = qs_foundation_find_host(&h->foundation, h->foundation.key_window);
         fprintf(stderr, "QS_STATE foundation_objects=%u key_window=0x%08x root_vc=0x%08x layout_count=%u\n",
-                h.foundation.object_count, h.foundation.key_window, h.foundation.root_vc, h.foundation.layout_count);
+                h->foundation.object_count, h->foundation.key_window, h->foundation.root_vc, h->foundation.layout_count);
         fprintf(stderr, "QS_HIER root_vc=0x%08x cls=%s view_obj=0x%08x parent=0x%08x window_obj=0x%08x items=%u; key_window=0x%08x items=%u\n",
-                h.foundation.root_vc, rv != NULL ? rv->cls : "?", rv != NULL ? rv->view_obj : 0u,
+                h->foundation.root_vc, rv != NULL ? rv->cls : "?", rv != NULL ? rv->view_obj : 0u,
                 rv != NULL ? rv->parent : 0u, rv != NULL ? rv->window_obj : 0u,
-                rv != NULL ? rv->item_count : 0u, h.foundation.key_window, kw != NULL ? kw->item_count : 0u);
-        for (di = 0u; di < h.foundation.object_count; di++) {
-            const QsHostObject *o = &h.foundation.objects[di];
+                rv != NULL ? rv->item_count : 0u, h->foundation.key_window, kw != NULL ? kw->item_count : 0u);
+        for (di = 0u; di < h->foundation.object_count; di++) {
+            const QsHostObject *o = &h->foundation.objects[di];
             if (o->kind == QS_HOST_VIEW) {
                 fprintf(stderr, "QS_VIEW i=%u obj=0x%08x cls=%s parent=0x%08x items=%u frame=%.1f,%.1f,%.1f,%.1f hidden=%d ui=%d win=0x%08x\n",
                         di, o->obj, o->cls, o->parent, o->item_count,
@@ -245,40 +305,61 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
                         o->hidden, o->user_interaction, o->window_obj);
             }
         }
-        for (di = 0u; di < QS_GLES_MAX_TEXTURES; di++) if (h.gles.textures[di].used) tcount++;
-        for (di = 0u; di < QS_GLES_MAX_BUFFERS; di++) if (h.gles.buffers[di].used) bcount++;
-        for (di = 0u; di < QS_GLES_MAX_FRAMEBUFFERS; di++) if (h.gles.framebuffers[di].used) fcount++;
+        for (di = 0u; di < QS_GLES_MAX_TEXTURES; di++) if (h->gles.textures[di].used) tcount++;
+        for (di = 0u; di < QS_GLES_MAX_BUFFERS; di++) if (h->gles.buffers[di].used) bcount++;
+        for (di = 0u; di < QS_GLES_MAX_FRAMEBUFFERS; di++) if (h->gles.framebuffers[di].used) fcount++;
         fprintf(stderr, "QS_GL real=%d soft=%d angle=%d draws=%u arrays=%u elements=%u clears=%u compiles=%u compile_fail=%u links=%u link_fail=%u tex_image=%u tex_sub=%u comp_tex=%u comp_sub=%u tex_decode=%u/%u/%u cache=%u/%u/%u textures=%u buffers=%u framebuffers=%u current_program=%u bound_tex=%u bound_fb=%u bound_elem=%u viewport=%d,%d,%d,%d clear=%.2f,%.2f,%.2f,%.2f enabled=%u\n",
-                h.gles.real_active, h.gles.soft != NULL ? 1 : 0, h.angle.active,
-                h.gles.draw_calls, h.gles.draw_arrays_calls, h.gles.draw_elements_calls, h.gles.clear_calls,
-                h.gles.shader_compiles, h.gles.shader_compile_failures, h.gles.program_links, h.gles.program_link_failures,
-                h.gles.tex_image_calls, h.gles.tex_sub_image_calls, h.gles.compressed_tex_calls, h.gles.compressed_tex_sub_calls,
-                h.gles.tex_decode_attempts, h.gles.tex_decode_ok, h.gles.tex_decode_failures,
-                h.gles.texture_cache_hits, h.gles.texture_cache_misses, h.gles.texture_cache_stores,
-                tcount, bcount, fcount, h.gles.current_program, h.gles.bound_texture, h.gles.bound_framebuffer, h.gles.bound_element_buffer,
-                h.gles.viewport[0], h.gles.viewport[1], h.gles.viewport[2], h.gles.viewport[3],
-                (double)h.gles.clear_color[0], (double)h.gles.clear_color[1], (double)h.gles.clear_color[2], (double)h.gles.clear_color[3],
-                h.gles.enabled_count);
+                h->gles.real_active, h->gles.soft != NULL ? 1 : 0, h->angle.active,
+                h->gles.draw_calls, h->gles.draw_arrays_calls, h->gles.draw_elements_calls, h->gles.clear_calls,
+                h->gles.shader_compiles, h->gles.shader_compile_failures, h->gles.program_links, h->gles.program_link_failures,
+                h->gles.tex_image_calls, h->gles.tex_sub_image_calls, h->gles.compressed_tex_calls, h->gles.compressed_tex_sub_calls,
+                h->gles.tex_decode_attempts, h->gles.tex_decode_ok, h->gles.tex_decode_failures,
+                h->gles.texture_cache_hits, h->gles.texture_cache_misses, h->gles.texture_cache_stores,
+                tcount, bcount, fcount, h->gles.current_program, h->gles.bound_texture, h->gles.bound_framebuffer, h->gles.bound_element_buffer,
+                h->gles.viewport[0], h->gles.viewport[1], h->gles.viewport[2], h->gles.viewport[3],
+                (double)h->gles.clear_color[0], (double)h->gles.clear_color[1], (double)h->gles.clear_color[2], (double)h->gles.clear_color[3],
+                h->gles.enabled_count);
         for (di = 0u; di < QS_GLES_MAX_TEXTURES; di++) {
-            if (h.gles.textures[di].used) {
-                const QsGlTexture *t = &h.gles.textures[di];
-                fprintf(stderr, "QS_TEX name=%u w=%u h=%u fmt=0x%x type=0x%x bytes=%u comp=%d rgba_len=%u decfmt=0x%x\n",
-                        t->name, t->width, t->height, t->internal_format, t->type, t->bytes, t->compressed, t->rgba_len, t->decoded_format);
+            if (h->gles.textures[di].used) {
+                const QsGlTexture *t = &h->gles.textures[di];
+                uint32_t tnz = 0u, ti2;
+                if (t->rgba != NULL && t->rgba_len >= 4u) {
+                    for (ti2 = 0u; ti2 < t->rgba_len; ti2 += 4u) {
+                        if (t->rgba[ti2] || t->rgba[ti2 + 1u] || t->rgba[ti2 + 2u]) tnz++;
+                    }
+                }
+                fprintf(stderr, "QS_TEX name=%u w=%u h=%u fmt=0x%x type=0x%x bytes=%u comp=%d rgba_len=%u decfmt=0x%x nz=%u\n",
+                        t->name, t->width, t->height, t->internal_format, t->type, t->bytes, t->compressed, t->rgba_len, t->decoded_format, tnz);
             }
         }
         for (di = 0u; di < QS_GLES_MAX_PROGRAMS; di++) {
-            if (h.gles.programs[di].used) {
-                const QsGlProgram *pr = &h.gles.programs[di];
+            if (h->gles.programs[di].used) {
+                const QsGlProgram *pr = &h->gles.programs[di];
                 fprintf(stderr, "QS_PROG name=%u link=%d glsl=%d attribs=%u uniforms=%u log=%s\n",
                         pr->name, pr->link_ok, pr->glsl != NULL ? 1 : 0,
                         pr->glsl != NULL ? qs_glsl_attrib_count(pr->glsl) : 0u,
                         pr->glsl != NULL ? qs_glsl_uniform_count(pr->glsl) : 0u,
                         pr->log[0] != '\0' ? pr->log : "-");
+                if (getenv("QS_DUMP_PROG") != NULL &&
+                    (strcmp(getenv("QS_DUMP_PROG"), "all") == 0 ||
+                     pr->name == (uint32_t)strtoul(getenv("QS_DUMP_PROG"), NULL, 0))) {
+                    uint32_t ai, sj;
+                    for (ai = 0u; ai < pr->attached_count; ai++) {
+                        for (sj = 0u; sj < QS_GLES_MAX_SHADERS; sj++) {
+                            if (h->gles.shaders[sj].used && h->gles.shaders[sj].name == pr->attached[ai]) {
+                                fprintf(stderr, "QS_SRC type=0x%x len=%u\n%.*s\nQSSRC_END\n",
+                                        h->gles.shaders[sj].type, h->gles.shaders[sj].source_len,
+                                        (int)h->gles.shaders[sj].source_len,
+                                        h->gles.shaders[sj].source != NULL ? (const char *)h->gles.shaders[sj].source : "");
+                            }
+                        }
+                    }
+                }
             }
         }
         for (di = 0u; di < QS_GLES_MAX_FRAMEBUFFERS; di++) {
-            if (h.gles.framebuffers[di].used) {
-                const QsGlFramebuffer *fb = &h.gles.framebuffers[di];
+            if (h->gles.framebuffers[di].used) {
+                const QsGlFramebuffer *fb = &h->gles.framebuffers[di];
                 uint32_t fnz = 0u, fi;
                 if (fb->color != NULL && fb->width > 0u && fb->height > 0u) {
                     for (fi = 0u; fi < fb->width * fb->height; fi++) {
@@ -290,15 +371,16 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
                         fb->name, fb->width, fb->height, fb->color_texture, fb->color_rb, fb->depth_rb, fb->alloc_w, fb->alloc_h, fnz);
             }
         }
-        fprintf(stderr, "QS_VFS memory_files=%u\n", h.vfs.file_count);
-        for (di = 0u; di < h.vfs.file_count && di < 64u; di++) {
-            fprintf(stderr, "QS_VFS_FILE path=%s size=%u dir=%d\n", h.vfs.files[di].path, h.vfs.files[di].size, h.vfs.files[di].is_dir);
+        fprintf(stderr, "QS_VFS memory_files=%u\n", h->vfs.file_count);
+        for (di = 0u; di < h->vfs.file_count && di < 64u; di++) {
+            fprintf(stderr, "QS_VFS_FILE path=%s size=%u dir=%d\n", h->vfs.files[di].path, h->vfs.files[di].size, h->vfs.files[di].is_dir);
         }
     }
     printf("host status=%d returned=%d initializers=%u steps=%u dispatch_steps=%u stub_calls=%u redirects=%u unresolved_binds=%u import_missing_calls=%u import_missing=%s dispatch_missing_calls=%u last_missing_va=0x%08x foundation_missing=%u foundation_missing_name=%s gles_draws=%u gles_shaders=%u gles_programs=%u gles_links=%u present_calls=%u frames=%u frame_presents=%u frame_callbacks=%u host_objects=%u ui_delegate=0x%08x key_window=0x%08x root_vc=0x%08x became_active=%d layout_count=%u touches_delivered=%u last_touch_target=0x%08x last_pc=0x%08x stage=%s init=%u last_error=%s\n",
-           st, st == QS_OK ? h.returned : 0, ran, steps, h.dispatch_steps, h.stub_calls, h.redirects, h.unresolved_binds, h.imports.missing_calls, h.imports.missing, h.dispatch.missing_calls, h.dispatch.last_missing_va, h.foundation.missing_selectors, h.foundation.last_missing, h.gles.draw_calls, h.gles.shader_creates, h.gles.program_creates, h.gles.program_links, h.foundation.present_calls, frame_calls, frame_presents, frame_callbacks, h.foundation.object_count, h.foundation.ui_delegate, h.foundation.key_window, h.foundation.root_vc, h.foundation.became_active, h.foundation.layout_count, h.foundation.touches_delivered, h.foundation.last_touch_target, (unsigned)h.cpu.r[15], h.stage != NULL ? h.stage : "?", (unsigned)h.initializer_index, h.last_error);
-    if (st == QS_OK && h.last_error[0] != '\0') st = QS_ERR_FORMAT;
-    qs_host_destroy(&h);
+           st, st == QS_OK ? h->returned : 0, ran, steps, h->dispatch_steps, h->stub_calls, h->redirects, h->unresolved_binds, h->imports.missing_calls, h->imports.missing, h->dispatch.missing_calls, h->dispatch.last_missing_va, h->foundation.missing_selectors, h->foundation.last_missing, h->gles.draw_calls, h->gles.shader_creates, h->gles.program_creates, h->gles.program_links, h->foundation.present_calls, frame_calls, frame_presents, frame_callbacks, h->foundation.object_count, h->foundation.ui_delegate, h->foundation.key_window, h->foundation.root_vc, h->foundation.became_active, h->foundation.layout_count, h->foundation.touches_delivered, h->foundation.last_touch_target, (unsigned)h->cpu.r[15], h->stage != NULL ? h->stage : "?", (unsigned)h->initializer_index, h->last_error);
+    if (st == QS_OK && h->last_error[0] != '\0') st = QS_ERR_FORMAT;
+    qs_host_destroy(h);
+    free(hp);
     free(data);
     return st == QS_OK ? 0 : 1;
 }

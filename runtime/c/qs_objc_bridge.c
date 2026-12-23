@@ -407,14 +407,45 @@ int qs_objc_bridge_msg_send(QsObjcBridge *br, QsCpu *cpu, int kind) {
     bridge_read_cstr(br, selector_ptr, selector, sizeof selector);
     imp = qs_objc_lookup_method_from_index(br->reg, lookup_idx, selector,
                                            is_class);
-    if (getenv("QS_TRACE_OBJC") != NULL) {
+    {
         const QsObjcClass *tc = cls_idx >= 0
                                     ? qs_objc_class_at(br->reg, (uint32_t)cls_idx)
                                     : NULL;
-        fprintf(stderr, "QS_OBJC %s %s -%s recv=0x%08x imp=0x%08x lr=0x%08x\n",
-                is_class ? "+" : "-", tc != NULL ? tc->name : "?", selector,
-                (unsigned)receiver, (unsigned)imp, (unsigned)cpu->r[14]);
-        fflush(stderr);
+        const char *flt = getenv("QS_TRACE_OBJC_FILTER");
+        int show = getenv("QS_TRACE_OBJC") != NULL;
+        if (!show && flt != NULL && flt[0] != '\0') {
+            const char *fp = flt;
+            while (*fp != '\0') {
+                const char *fe = strchr(fp, ',');
+                size_t flen = fe != NULL ? (size_t)(fe - fp) : strlen(fp);
+                if (flen > 0u &&
+                    ((tc != NULL && strncmp(tc->name, fp, flen) == 0 &&
+                      tc->name[flen] == '\0') ||
+                     (strlen(selector) == flen &&
+                      strncmp(selector, fp, flen) == 0))) {
+                    show = 1;
+                    break;
+                }
+                if (fe == NULL) break;
+                fp = fe + 1;
+            }
+        }
+        if (!show) {
+            const char *lrmin = getenv("QS_TRACE_LR_MIN");
+            const char *lrmax = getenv("QS_TRACE_LR_MAX");
+            if (lrmin != NULL && lrmax != NULL) {
+                unsigned long lo = strtoul(lrmin, NULL, 0);
+                unsigned long hi = strtoul(lrmax, NULL, 0);
+                unsigned long lr = (unsigned long)(cpu->r[14] & ~1u);
+                if (lr >= lo && lr <= hi) show = 1;
+            }
+        }
+        if (show) {
+            fprintf(stderr, "QS_OBJC %s %s -%s recv=0x%08x imp=0x%08x lr=0x%08x\n",
+                    is_class ? "+" : "-", tc != NULL ? tc->name : "?", selector,
+                    (unsigned)receiver, (unsigned)imp, (unsigned)cpu->r[14]);
+            fflush(stderr);
+        }
     }
     if (imp != 0u) {
         br->guest_dispatches++;
@@ -648,55 +679,66 @@ static int shim_pool_pop(void *user, QsCpu *cpu, QsGuestMemory *mem) {
 #define QS_BLOCK_NEEDS_FREE 0x01000000u
 #define QS_BLOCK_IS_GLOBAL 0x10000000u
 
+uint32_t qs_objc_bridge_block_copy(QsObjcBridge *br, uint32_t block) {
+    uint32_t flags = 0u, desc = 0u, size = 0u;
+    uint8_t buf[16384];
+    int err = QS_OK;
+    uint32_t copy;
+    if (br == NULL || br->mem == NULL || br->heap == NULL || block == 0u) {
+        return 0u;
+    }
+    if (qs_mem_read32(br->mem, block + 4u, &flags) != QS_OK ||
+        (flags & (QS_BLOCK_NEEDS_FREE | QS_BLOCK_IS_GLOBAL)) != 0u) {
+        return block;
+    }
+    if (qs_mem_read32(br->mem, block + 16u, &desc) != QS_OK || desc == 0u ||
+        qs_mem_read32(br->mem, desc + 4u, &size) != QS_OK || size < 16u ||
+        size > (uint32_t)sizeof buf) {
+        return block;
+    }
+    if (qs_mem_read(br->mem, block, buf, size) != QS_OK) {
+        return block;
+    }
+    flags |= QS_BLOCK_NEEDS_FREE;
+    memcpy(buf + 4u, &flags, 4u);
+    copy = qs_heap_alloc(br->heap, size, 8u, &err);
+    if (copy == 0u) {
+        return 0u;
+    }
+    if (qs_mem_write(br->mem, copy, buf, size) != QS_OK) {
+        (void)qs_heap_free(br->heap, copy);
+        return 0u;
+    }
+    return copy;
+}
+
+void qs_objc_bridge_block_release(QsObjcBridge *br, uint32_t block) {
+    uint32_t flags = 0u;
+    if (br == NULL || br->mem == NULL || br->heap == NULL || block == 0u) {
+        return;
+    }
+    if (qs_mem_read32(br->mem, block + 4u, &flags) == QS_OK &&
+        (flags & QS_BLOCK_NEEDS_FREE) != 0u) {
+        (void)qs_heap_free(br->heap, block);
+    }
+}
+
 static int shim_block_copy(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsObjcBridge *br = (QsObjcBridge *)user;
     uint32_t block = cpu->r[0];
-    uint32_t flags = 0u, desc = 0u, size = 0u;
-    uint8_t buf[16384];
+    (void)mem;
     if (block == 0u) {
         cpu->r[0] = 0u;
         return QS_OK;
     }
-    if (qs_mem_read32(mem, block + 4u, &flags) != QS_OK ||
-        (flags & (QS_BLOCK_NEEDS_FREE | QS_BLOCK_IS_GLOBAL)) != 0u) {
-        cpu->r[0] = block;
-        return QS_OK;
-    }
-    if (qs_mem_read32(mem, block + 16u, &desc) != QS_OK || desc == 0u ||
-        qs_mem_read32(mem, desc + 4u, &size) != QS_OK || size < 16u ||
-        size > (uint32_t)sizeof buf) {
-        cpu->r[0] = block;
-        return QS_OK;
-    }
-    if (qs_mem_read(mem, block, buf, size) != QS_OK) {
-        cpu->r[0] = block;
-        return QS_OK;
-    }
-    flags |= QS_BLOCK_NEEDS_FREE;
-    memcpy(buf + 4u, &flags, 4u);
-    {
-        int err = QS_OK;
-        uint32_t copy = qs_heap_alloc(br->heap, size, 8u, &err);
-        if (copy == 0u) {
-            return err != QS_OK ? err : QS_ERR_NOMEM;
-        }
-        if (qs_mem_write(mem, copy, buf, size) != QS_OK) {
-            (void)qs_heap_free(br->heap, copy);
-            return QS_ERR_ARG;
-        }
-        cpu->r[0] = copy;
-    }
-    return QS_OK;
+    cpu->r[0] = qs_objc_bridge_block_copy(br, block);
+    return cpu->r[0] != 0u ? QS_OK : QS_ERR_NOMEM;
 }
 
 static int shim_block_release(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsObjcBridge *br = (QsObjcBridge *)user;
-    uint32_t block = cpu->r[0], flags = 0u;
-    if (block != 0u &&
-        qs_mem_read32(mem, block + 4u, &flags) == QS_OK &&
-        (flags & QS_BLOCK_NEEDS_FREE) != 0u && br->heap != NULL) {
-        (void)qs_heap_free(br->heap, block);
-    }
+    (void)mem;
+    qs_objc_bridge_block_release(br, cpu->r[0]);
     cpu->r[0] = 0u;
     return QS_OK;
 }

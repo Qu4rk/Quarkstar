@@ -11,6 +11,8 @@
 #define QS_TEX_MAX_DIM 8192u
 
 static const QsTextureFormatInfo k_formats[] = {
+    {QS_TEX_PVRTC1_2_RGB, "GL_IMG_texture_compression_pvrtc", 8u},
+    {QS_TEX_PVRTC1_2_RGBA, "GL_IMG_texture_compression_pvrtc", 8u},
     {QS_TEX_PVRTC1_4_RGB, "GL_IMG_texture_compression_pvrtc", 8u},
     {QS_TEX_PVRTC1_4_RGBA, "GL_IMG_texture_compression_pvrtc", 8u},
     {QS_TEX_ETC1_RGB8, "GL_OES_compressed_ETC1_RGB8_texture", 8u},
@@ -94,6 +96,212 @@ static uint8_t clamp_u8(int v) {
 
 /* ---------------- PVRTC1 4bpp -------------------------------------- */
 
+static uint32_t pvrtc_word_offset(uint32_t X, uint32_t Y, uint32_t word_w,
+                                  uint32_t word_h);
+
+typedef struct Pvrtc4Color {
+    int r, g, b, a;
+} Pvrtc4Color;
+
+typedef struct Pvrtc4Word {
+    Pvrtc4Color ca, cb;
+    uint32_t modulation;
+    uint32_t mode;
+} Pvrtc4Word;
+
+static void pvrtc4_color_a(uint32_t color_data, Pvrtc4Color *c) {
+    if ((color_data & 0x8000u) != 0u) {
+        c->r = (int)((color_data & 0x7C00u) >> 10);
+        c->g = (int)((color_data & 0x03E0u) >> 5);
+        c->b = (int)((color_data & 0x001Eu) | ((color_data & 0x001Eu) >> 4));
+        c->a = 15;
+    } else {
+        c->r = (int)(((color_data & 0x0F00u) >> 7) |
+                     ((color_data & 0x0F00u) >> 11));
+        c->g = (int)(((color_data & 0x00F0u) >> 3) |
+                     ((color_data & 0x00F0u) >> 7));
+        c->b = (int)(((color_data & 0x000Eu) << 1) |
+                     ((color_data & 0x000Eu) >> 2));
+        c->a = (int)((color_data & 0x7000u) >> 11);
+    }
+}
+
+static void pvrtc4_color_b(uint32_t color_data, Pvrtc4Color *c) {
+    if ((color_data & 0x80000000u) != 0u) {
+        c->r = (int)((color_data & 0x7C000000u) >> 26);
+        c->g = (int)((color_data & 0x03E00000u) >> 21);
+        c->b = (int)((color_data & 0x001F0000u) >> 16);
+        c->a = 15;
+    } else {
+        c->r = (int)(((color_data & 0x0F000000u) >> 23) |
+                     ((color_data & 0x0F000000u) >> 27));
+        c->g = (int)(((color_data & 0x00F00000u) >> 19) |
+                     ((color_data & 0x00F00000u) >> 23));
+        c->b = (int)(((color_data & 0x000F0000u) >> 15) |
+                     ((color_data & 0x000F0000u) >> 19));
+        c->a = (int)((color_data & 0x70000000u) >> 27);
+    }
+}
+
+static int pvrtc4_channel(const Pvrtc4Color *c, uint32_t ch) {
+    switch (ch) {
+    case 0u:
+        return c->r;
+    case 1u:
+        return c->g;
+    case 2u:
+        return c->b;
+    default:
+        return c->a;
+    }
+}
+
+static int floor_div4(int v) {
+    if (v >= 0) {
+        return v / 4;
+    }
+    return -((-v + 3) / 4);
+}
+
+static int mod_pos(int v, int m) {
+    int r = v % m;
+    return r < 0 ? r + m : r;
+}
+
+int qs_texture_decode_pvrtc1_4bpp(const uint8_t *src, uint32_t src_len,
+                                  uint32_t width, uint32_t height,
+                                  uint8_t *out, uint32_t out_len) {
+    uint32_t blocks_x, blocks_y, i, x, y, ch;
+    uint32_t need;
+    Pvrtc4Word *words;
+
+    if (src == NULL || out == NULL || !dims_ok(width, height) ||
+        out_len < width * height * 4u) {
+        return QS_ERR_ARG;
+    }
+    blocks_x = (width + 3u) / 4u;
+    blocks_y = (height + 3u) / 4u;
+    need = blocks_x * blocks_y * 8u;
+    if (src_len < need) {
+        return QS_ERR_RANGE;
+    }
+    words = (Pvrtc4Word *)malloc((size_t)(blocks_x * blocks_y) * sizeof *words);
+    if (words == NULL) {
+        return QS_ERR_NOMEM;
+    }
+    for (i = 0u; i < blocks_x * blocks_y; i++) {
+        uint64_t w = load64_le(src + 8u * i);
+        uint32_t mod_data = (uint32_t)(w & 0xFFFFFFFFu);
+        uint32_t color_data = (uint32_t)(w >> 32);
+        pvrtc4_color_a(color_data, &words[i].ca);
+        pvrtc4_color_b(color_data, &words[i].cb);
+        words[i].modulation = mod_data;
+        words[i].mode = color_data & 1u;
+    }
+    for (y = 0u; y < height; y++) {
+        int by = floor_div4((int)y - 2);
+        int v = (int)y - by * 4 - 2;
+        for (x = 0u; x < width; x++) {
+            int bx = floor_div4((int)x - 2);
+            int h = (int)x - bx * 4 - 2;
+            int gx[4], gy[4];
+            const Pvrtc4Word *w4[4];
+            const Pvrtc4Word *mw;
+            int vm, hm, k, qu;
+            uint32_t mod_bits, mod, punch = 0u, off;
+            int up_a[4], up_b[4];
+            int wp = (4 - h) * (4 - v);
+            int wq = h * (4 - v);
+            int wr = (4 - h) * v;
+            int ws = h * v;
+
+            gx[0] = bx;
+            gy[0] = by;
+            gx[1] = bx + 1;
+            gy[1] = by;
+            gx[2] = bx;
+            gy[2] = by + 1;
+            gx[3] = bx + 1;
+            gy[3] = by + 1;
+            for (k = 0; k < 4; k++) {
+                uint32_t idx = pvrtc_word_offset(
+                    (uint32_t)mod_pos(gx[k], (int)blocks_x),
+                    (uint32_t)mod_pos(gy[k], (int)blocks_y), blocks_x,
+                    blocks_y);
+                w4[k] = &words[idx];
+            }
+            if (h < 2 && v < 2) {
+                mw = w4[0];
+                vm = v + 2;
+                hm = h + 2;
+            } else if (h >= 2 && v < 2) {
+                mw = w4[1];
+                vm = v + 2;
+                hm = h - 2;
+            } else if (h < 2 && v >= 2) {
+                mw = w4[2];
+                vm = v - 2;
+                hm = h + 2;
+            } else {
+                mw = w4[3];
+                vm = v - 2;
+                hm = h - 2;
+            }
+            qu = (vm * 4 + hm) * 2;
+            mod_bits = (mw->modulation >> (uint32_t)qu) & 3u;
+            if (mw->mode != 0u) {
+                if (mod_bits == 1u) {
+                    mod = 4u;
+                } else if (mod_bits == 2u) {
+                    mod = 4u;
+                    punch = 1u;
+                } else if (mod_bits == 3u) {
+                    mod = 8u;
+                } else {
+                    mod = 0u;
+                }
+            } else {
+                mod = mod_bits * 3u;
+                if (mod > 3u) {
+                    mod -= 1u;
+                }
+            }
+            for (ch = 0u; ch < 4u; ch++) {
+                int ra = wp * pvrtc4_channel(&w4[0]->ca, ch) +
+                         wq * pvrtc4_channel(&w4[1]->ca, ch) +
+                         wr * pvrtc4_channel(&w4[2]->ca, ch) +
+                         ws * pvrtc4_channel(&w4[3]->ca, ch);
+                int rb = wp * pvrtc4_channel(&w4[0]->cb, ch) +
+                         wq * pvrtc4_channel(&w4[1]->cb, ch) +
+                         wr * pvrtc4_channel(&w4[2]->cb, ch) +
+                         ws * pvrtc4_channel(&w4[3]->cb, ch);
+                if (ch == 3u) {
+                    up_a[ch] = (ra >> 4) + ra;
+                    up_b[ch] = (rb >> 4) + rb;
+                } else {
+                    up_a[ch] = (ra >> 6) + (ra >> 1);
+                    up_b[ch] = (rb >> 6) + (rb >> 1);
+                }
+            }
+            off = (y * width + x) * 4u;
+            for (ch = 0u; ch < 4u; ch++) {
+                int val;
+                if (ch == 3u && punch != 0u) {
+                    val = 0;
+                } else {
+                    val = (up_a[ch] * (8 - (int)mod) +
+                           up_b[ch] * (int)mod) / 8;
+                }
+                out[off + ch] = clamp_u8(val);
+            }
+        }
+    }
+    free(words);
+    return QS_OK;
+}
+
+/* ---------------- PVRTC1 2bpp -------------------------------------- */
+
 typedef struct PvrtcColor {
     uint32_t a, r, g, b;
 } PvrtcColor;
@@ -135,18 +343,6 @@ static void pvrtc_decode_word(uint64_t w, PvrtcWord *out) {
     out->punchthrough = (int)(((w >> 32) & 1u) != 0u);
 }
 
-static int floor_div4(int v) {
-    if (v >= 0) {
-        return v / 4;
-    }
-    return -((-v + 3) / 4);
-}
-
-static int mod_pos(int v, int m) {
-    int r = v % m;
-    return r < 0 ? r + m : r;
-}
-
 static uint32_t pvrtc_channel(const PvrtcColor *c, uint32_t ch) {
     switch (ch) {
     case 0u:
@@ -160,48 +356,137 @@ static uint32_t pvrtc_channel(const PvrtcColor *c, uint32_t ch) {
     }
 }
 
-int qs_texture_decode_pvrtc1_4bpp(const uint8_t *src, uint32_t src_len,
+static int is_pow2_u32(uint32_t v) {
+    return v != 0u && (v & (v - 1u)) == 0u;
+}
+
+static int floor_div_pow2(int v, int shift) {
+    if (v >= 0) {
+        return v >> shift;
+    }
+    return -(((-v) + ((1 << shift) - 1)) >> shift);
+}
+
+/* Reflected Morton word order from the Khronos Data Format Specification
+ * (bits of Y in the lower bit of each interleaved pair). */
+static uint32_t pvrtc_word_offset(uint32_t X, uint32_t Y, uint32_t word_w,
+                                  uint32_t word_h) {
+    uint32_t min_dim = (word_w <= word_h) ? word_w : word_h;
+    uint32_t offset = 0u, shift = 0u, mask;
+    for (mask = 1u; mask < min_dim; mask <<= 1) {
+        offset |= ((Y & mask) | ((X & mask) << 1)) << shift;
+        shift++;
+    }
+    offset |= ((X | Y) >> shift) << (shift * 2u);
+    return offset;
+}
+
+/* Modulation weight (0..8) for PVRTC1 2bpp at image pixel (px, py). */
+static int pvrtc2_weight_at(const PvrtcWord *words, uint32_t wb_x,
+                            uint32_t wb_y, uint32_t width, uint32_t height,
+                            int px, int py) {
+    static const int k_mod_std[4] = {0, 3, 5, 8};
+    uint32_t wx, wy, idx, mod_bits, xoff, yoff, val;
+    const PvrtcWord *w;
+
+    px = mod_pos(px, (int)width);
+    py = mod_pos(py, (int)height);
+    wx = (uint32_t)px / 8u;
+    wy = (uint32_t)py / 4u;
+    idx = pvrtc_word_offset(wx, wy, wb_x, wb_y);
+    w = &words[idx];
+    mod_bits = w->modulation;
+    xoff = (uint32_t)px % 8u;
+    yoff = (uint32_t)py % 4u;
+    if (w->punchthrough == 0) {
+        return ((mod_bits >> (yoff * 8u + xoff)) & 1u) != 0u ? 8 : 0;
+    }
+    if (((xoff ^ yoff) & 1u) == 0u) {
+        if (xoff == 0u && yoff == 0u) {
+            val = ((mod_bits >> 1) & 1u) != 0u ? 3u : 0u;
+        } else if ((mod_bits & 1u) != 0u && xoff == 4u && yoff == 2u) {
+            val = ((mod_bits >> 21) & 1u) != 0u ? 3u : 0u;
+        } else {
+            uint32_t pair = yoff * 4u + xoff / 2u;
+            val = (mod_bits >> (2u * pair)) & 3u;
+        }
+        return k_mod_std[val];
+    }
+    if ((mod_bits & 1u) == 0u) {
+        return (pvrtc2_weight_at(words, wb_x, wb_y, width, height, px - 1,
+                                 py) +
+                pvrtc2_weight_at(words, wb_x, wb_y, width, height, px + 1,
+                                 py) +
+                pvrtc2_weight_at(words, wb_x, wb_y, width, height, px,
+                                 py - 1) +
+                pvrtc2_weight_at(words, wb_x, wb_y, width, height, px,
+                                 py + 1) +
+                2) /
+               4;
+    }
+    if (((mod_bits >> 20) & 1u) != 0u) {
+        return (pvrtc2_weight_at(words, wb_x, wb_y, width, height, px,
+                                 py - 1) +
+                pvrtc2_weight_at(words, wb_x, wb_y, width, height, px,
+                                 py + 1) +
+                1) /
+               2;
+    }
+    return (pvrtc2_weight_at(words, wb_x, wb_y, width, height, px - 1,
+                             py) +
+            pvrtc2_weight_at(words, wb_x, wb_y, width, height, px + 1,
+                             py) +
+            1) /
+           2;
+}
+
+int qs_texture_decode_pvrtc1_2bpp(const uint8_t *src, uint32_t src_len,
                                   uint32_t width, uint32_t height,
                                   uint8_t *out, uint32_t out_len) {
-    static const int k_mod_std[4] = {0, 3, 5, 8};
-    static const int k_mod_punch[4] = {0, 4, 4, 8};
-    uint32_t blocks_x, blocks_y, i, x, y;
-    uint32_t need;
+    uint32_t wb_x, wb_y, i, x, y, need, ch;
     PvrtcWord *words;
 
     if (src == NULL || out == NULL || !dims_ok(width, height) ||
         out_len < width * height * 4u) {
         return QS_ERR_ARG;
     }
-    blocks_x = (width + 3u) / 4u;
-    blocks_y = (height + 3u) / 4u;
-    need = blocks_x * blocks_y * 8u;
+    wb_x = (width + 7u) / 8u;
+    wb_y = (height + 3u) / 4u;
+    if (wb_x < 2u) {
+        wb_x = 2u;
+    }
+    if (wb_y < 2u) {
+        wb_y = 2u;
+    }
+    if (!is_pow2_u32(wb_x) || !is_pow2_u32(wb_y)) {
+        return QS_ERR_ARG;
+    }
+    need = wb_x * wb_y * 8u;
     if (src_len < need) {
         return QS_ERR_RANGE;
     }
-    words = (PvrtcWord *)malloc((size_t)(blocks_x * blocks_y) * sizeof *words);
+    words = (PvrtcWord *)malloc((size_t)(wb_x * wb_y) * sizeof *words);
     if (words == NULL) {
         return QS_ERR_NOMEM;
     }
-    for (i = 0u; i < blocks_x * blocks_y; i++) {
+    for (i = 0u; i < wb_x * wb_y; i++) {
         pvrtc_decode_word(load64_le(src + 8u * i), &words[i]);
     }
     for (y = 0u; y < height; y++) {
-        int ylow = floor_div4((int)y - 2);
+        int ylow = floor_div_pow2((int)y - 2, 2);
         int yr = ((int)y - 2) - 4 * ylow;
         for (x = 0u; x < width; x++) {
-            int xlow = floor_div4((int)x - 2);
-            int xr = ((int)x - 2) - 4 * xlow;
+            int xlow = floor_div_pow2((int)x - 4, 3);
+            int xr = ((int)x - 4) - 8 * xlow;
             int wts[4];
             int bx[4], by[4];
             const PvrtcColor *ca[4], *cb[4];
-            const PvrtcWord *mw;
-            uint32_t mod_bits, weight, punch = 0u, ch, off;
-            int k;
+            int mod, k;
+            uint32_t off;
 
-            wts[0] = (4 - xr) * (4 - yr);
+            wts[0] = (8 - xr) * (4 - yr);
             wts[1] = xr * (4 - yr);
-            wts[2] = (4 - xr) * yr;
+            wts[2] = (8 - xr) * yr;
             wts[3] = xr * yr;
             bx[0] = xlow;
             by[0] = ylow;
@@ -212,22 +497,14 @@ int qs_texture_decode_pvrtc1_4bpp(const uint8_t *src, uint32_t src_len,
             bx[3] = xlow + 1;
             by[3] = ylow + 1;
             for (k = 0; k < 4; k++) {
-                uint32_t idx = (uint32_t)mod_pos(by[k], (int)blocks_y) *
-                                   blocks_x +
-                               (uint32_t)mod_pos(bx[k], (int)blocks_x);
+                uint32_t idx = pvrtc_word_offset(
+                    (uint32_t)mod_pos(bx[k], (int)wb_x),
+                    (uint32_t)mod_pos(by[k], (int)wb_y), wb_x, wb_y);
                 ca[k] = &words[idx].ca;
                 cb[k] = &words[idx].cb;
             }
-            mw = &words[(y / 4u) * blocks_x + (x / 4u)];
-            mod_bits = (mw->modulation >>
-                        (2u * ((y % 4u) * 4u + (x % 4u)))) &
-                       3u;
-            if (mw->punchthrough) {
-                weight = (uint32_t)k_mod_punch[mod_bits];
-                punch = mod_bits == 2u ? 1u : 0u;
-            } else {
-                weight = (uint32_t)k_mod_std[mod_bits];
-            }
+            mod = pvrtc2_weight_at(words, wb_x, wb_y, width, height, (int)x,
+                                   (int)y);
             off = (y * width + x) * 4u;
             for (ch = 0u; ch < 4u; ch++) {
                 int raw_a = 0, raw_b = 0, val_a, val_b, val;
@@ -236,16 +513,13 @@ int qs_texture_decode_pvrtc1_4bpp(const uint8_t *src, uint32_t src_len,
                     raw_b += (int)pvrtc_channel(cb[k], ch) * wts[k];
                 }
                 if (ch == 3u) {
-                    val_a = raw_a + (raw_a >> 4);
-                    val_b = raw_b + (raw_b >> 4);
+                    val_a = (raw_a >> 1) + (raw_a >> 5);
+                    val_b = (raw_b >> 1) + (raw_b >> 5);
                 } else {
-                    val_a = (raw_a >> 1) + (raw_a >> 6);
-                    val_b = (raw_b >> 1) + (raw_b >> 6);
+                    val_a = (raw_a >> 2) + (raw_a >> 7);
+                    val_b = (raw_b >> 2) + (raw_b >> 7);
                 }
-                val = ((val_a * (8 - (int)weight)) + (val_b * (int)weight)) / 8;
-                if (ch == 3u && punch != 0u) {
-                    val = 0;
-                }
+                val = ((val_a * (8 - mod)) + (val_b * mod)) / 8;
                 out[off + ch] = clamp_u8(val);
             }
         }
@@ -554,6 +828,10 @@ int qs_texture_transcode(uint32_t gl_format, const uint8_t *src,
         return QS_ERR_RANGE;
     }
     switch (gl_format) {
+    case QS_TEX_PVRTC1_2_RGB:
+    case QS_TEX_PVRTC1_2_RGBA:
+        return qs_texture_decode_pvrtc1_2bpp(src, src_len, width, height, out,
+                                             out_len);
     case QS_TEX_PVRTC1_4_RGB:
     case QS_TEX_PVRTC1_4_RGBA:
         return qs_texture_decode_pvrtc1_4bpp(src, src_len, width, height, out,

@@ -37,6 +37,11 @@ uint32_t qs_glsl_uniform_count(const QsGlslProgram *p);
 const char *qs_glsl_uniform_name(const QsGlslProgram *p, uint32_t index);
 int qs_glsl_uniform_index(const QsGlslProgram *p, const char *name);
 int qs_glsl_uniform_type(const QsGlslProgram *p, uint32_t index);
+uint32_t qs_glsl_active_uniform_count(const QsGlslProgram *p);
+const char *qs_glsl_active_uniform_name(const QsGlslProgram *p,
+                                        uint32_t index);
+int qs_glsl_active_uniform_type(const QsGlslProgram *p, uint32_t index);
+int qs_glsl_active_uniform_size(const QsGlslProgram *p, uint32_t index);
 
 uint32_t qs_glsl_attrib_count(const QsGlslProgram *p);
 const char *qs_glsl_attrib_name(const QsGlslProgram *p, uint32_t index);
@@ -52,7 +57,8 @@ int qs_glsl_varying_components(const QsGlslProgram *p, uint32_t index);
 int qs_glsl_run_vertex(const QsGlslProgram *p, const QsGlslExec *ex,
                        float pos_out[4]);
 /* Run the linked fragment shader. `varyings` and `frag_coord` are inputs; the
- * result is written to rgba[0..3]. Returns 0 on success, -1 on error. */
+ * result is written to rgba[0..3]. Returns 0 on success, 1 when the shader
+ * executed `discard` (caller should drop the fragment), -1 on error. */
 int qs_glsl_run_fragment(const QsGlslProgram *p, const QsGlslExec *ex,
                          const float *varyings, const float frag_coord[4],
                          float rgba[4]);

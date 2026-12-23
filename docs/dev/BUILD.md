@@ -124,18 +124,26 @@ Notes for the next session:
   fake-vtable data after unpickling (the ignored `replay_vfp.py` does this; new
   executor setups already create valid VTT cells).
 - `replay_vfp.py` and snapshots are local ignored artifacts and are not tracked.
-- Full Python tests: `python3 -m unittest discover -s tests -q` → **425 tests, 0
-  failures** (2026-12-21). CTest: **16/16** (`qs_runtime_tests`, `qs_loader_tests`,
+- Historical baseline (2026-12-21): full Python tests `python3 -m unittest discover -s tests -q` → **425 tests, 0
+  failures**; CTest: **16/16** (`qs_runtime_tests`, `qs_loader_tests`,
   `qs_exec_tests`, `qs_vfs_tests`, `qs_foundation_tests`, `qs_libc_tests`,
   `qs_gcd_tests`, `qs_services_tests`, `qs_import_surface_tests`, `qs_host_tests`,
   `qs_gles_tests`, `qs_audio_tests`, `qs_phase6_tests`, `qs_softgles_tests`,
   `qs_host_sdl_tests`, `qs_video_tests`).
-- Full local CI with project-local Rust:
+- **Current verified state (2026-12-23, prior HEAD `599737b` plus follow-up):**
+  dev preset CTest **18/18** after the `qs_host_frame` time-delta fix; builder
+  pytest **11 passed, 5 skipped**; clean-room **908 files / 0 violations**.
+  Real game boots 8 frames with touch target `MainGLView` and a 720-pixel line
+  in FBO 1; the real lifted exe rebuild after the time-delta fix is pending.
+  See "Windows x86 laptop handoff" below for exact evidence, commands and open
+  M6–M9 gates. Release preset and full Python/Rust suites were not rerun in
+  the latest pass.
+- Historical baseline (2026-12-21) full local CI with project-local Rust:
   `RUSTUP_HOME=$PWD/local_run/rustup CARGO_HOME=$PWD/local_run/cargo PATH=$PWD/local_run/cargo/bin:$PATH python3 scripts/run_ci.py`
   → CMake/CTest (16/16), Rust fmt/clippy/tests (9), Python 425 tests, and clean-room
   scan all pass. Clean-room scan: **652 files / 0 violations**.
-- Phase 4 is complete (2026-12-20), Phase 5 slices 1–15 are complete on host, and
-  **Phase 6 slices 1–5 are complete on host (2026-12-21, uncommitted, ~98% by rubric; host implementation complete; native hardware backends, real game traces and real hook VAs unverified)**:
+- Historical baseline (2026-12-21): Phase 4 complete, Phase 5 slices 1–15 complete on host, and
+  **Phase 6 slices 1–5 complete on host (committed/pushed later; current state is the 2026-12-22 handoff below)**:
   slice 1 `qs_gles.[ch]` (all 123 callable GLES 2.0/EAGL names, state/recording
   shim, format lists) and `qs_audio.[ch]` (all 12 AudioToolbox/AudioSession/
   AudioUnit names, render-callback recording); slice 2 `qs_texture.[ch]`,
@@ -167,7 +175,10 @@ Notes for the next session:
   real ANGLE→D3D11/HW GPU on Windows hardware, WASAPI/miniaudio/MP3,
   Media Foundation H.264/AAC, real game save-format integration, evidence-backed
   hook VA activation, Windows runs of the slice 4–5 modules, lifted real-binary
-  C boot to first frame and M6–M9 bring-up (see `AGENTS.md` §13 NA-13 and §14).
+  C boot to first frame and M6–M9 bring-up (2026-12-21 historical list; native
+  tasks 1–3 were validated on 2026-12-21/22 and the lifted C boot reached 8
+  frames with a 720-pixel software-GLES line on 2026-12-22 — see the current
+  handoff below and `AGENTS.md` §13 NA-13 and §14).
 
 ## Windows presets and bundled toolchain
 
@@ -199,7 +210,7 @@ hardware and clean-VM acceptance remain Phase 9 release gates (see `AGENTS.md`
 (CTest **16/16**, 924 imports / 227 checks) had **not** yet been built on
 Windows; see the native x86-64 update below.
 
-**Native Windows x86-64 validation (2026-12-21, HEAD `ee33b20`):** on the
+**Native Windows x86-64 validation (2026-12-21 baseline, HEAD `ee33b20`; current state is the 2026-12-22 handoff below):** on the
 Windows 10/11 x64 laptop with MSVC 19.43.34808, Ninja 1.12.1, CMake 4.4.4,
 Python 3.10.11, Rust 1.100.1 and pinned clang 23.1.8, the baseline built native
 PE `0x8664` and passed CTest **16/16** in both `dev-win-x64` and
@@ -212,77 +223,96 @@ ES shader/texture readback on NVIDIA GeForce GTX 1650 (`GL_RENDERER=ANGLE
 (NVIDIA ... Direct3D11 vs_5_0 ps_5_0, D3D11-32.0.16.2147)`, not WARP), with
 real GLES forwarding behind `qs_gles`/`qs_gles_real`; CTest is now **17/17**
 with tracked `qs_gles_angle_tests` (100 checks). Omitted on this laptop:
-`qs_host_sdl_tests` skips (`SDL2 not available`). Task-1 changes are
-uncommitted pending user approval.
+`qs_host_sdl_tests` skips (`SDL2 not available`). Task-1 changes and later
+real-game bring-up changes are committed/pushed on 2026-12-23.
 
 ## Windows x86 laptop handoff (primary continuation)
 
-Host (macOS) work is complete and verified; on the **Windows 10/11 x64
-laptop**, native tasks 1–3 are also implemented and verified locally
-(`scripts/run_ci.py` exit 0, CTest 18/18 in both presets, Rust fmt/clippy/9
-tests, Python 425 tests OK, clean-room 832 files / 0 violations). Every
-remaining exit gate needs an authorized local real game IPA or M6–M8.
+**Current native state (2026-12-23, prior pushed HEAD `599737b` plus follow-up push):** branch `main`,
+`origin/main` matches `599737b` (`Render real-game line draws and attach root view
+for touch`). The local ignored authorized IPA is validated (`local_inputs/game.ipa`,
+`com.gameloft.gangstar4` v1.6.1, executable SHA-256
+`071dc23adfa06b55371dd689da74a6f5b80279e0dbc4b32cf985e732c4ef9d50`,
+`cryptid == 0`). The lifted real-game executable is built at
+`local_run/builder_real/instances/0bfd66c7361736889d0f6bcfa0f7f2540a01fe4e7a9aeae9d97f5cd1bd35e4b7/bin/QuarkstarFixture.exe`
+(local ignored). This 2026-12-23 update is committed/pushed; the rebuild of
+this exe after the host time-delta fix is pending.
 
-**Exact git state:** branch `main`, upstream pushed HEAD **`62651fd`**
-(`origin/main` matches), remote `https://github.com/Qu4rk/Quarkstar.git`
-(account **Qu4rk**). The Phase 5 slices 1–15 + Windows VFS fix + Phase 6
-slices 1–5 tree was committed as `fbd0cd8` plus six Linux-portability
-follow-ups through `62651fd`, pushed, and GitHub Actions run `50771759885` is
-green. At HEAD `ee33b20` the native Windows x86-64 laptop has uncommitted
-tasks 1–3 changes: real ANGLE→D3D11 forwarding (`qs_gles_real`, `qs_gles_angle_tests` 100 checks),
-direct WASAPI shared playback (`qs_wasapi`), Media Foundation H.264/AAC MP4 +
-MP3 decode (`qs_media_win`, `qs_media_win_tests` 143 checks), and a 10-minute
-device-queue soak (`qs_phase6_tests` 700 checks). Both presets pass CTest
-**18/18**; full CI passes (Rust 9, Python 425, clean-room 832 files / 0
-violations). No commit has been made for tasks 1–3 yet.
-Do not add a LICENSE file; do not commit game IP/game-derived artifacts.
+**Observed real-game evidence (2026-12-22):** 3-frame software-GLES run with
+`QS_HOST_TOUCH=3,240,160`: `status=0 returned=1`, `initializers=898`,
+`frames=3`, `gles_draws=4`, `touches_delivered=2`,
+`last_touch_target=0x60224f48` (`MainGLView`), `foundation_missing=0`, no
+guest fault; bound FBO 1 is `480x320` with `nonzero=720` pixels (`0xcc4d80`
+diagonal line); screenshot `local_run/tmp/shot3h.ppm`. 8-frame run with
+`QS_HOST_SOFT_GLES=1 QS_HOST_FRAME_MS=500 QS_HOST_TOUCH=4,240,160`:
+`status=0`, `frames=8`, `gles_draws=10`, `gles_shaders=64`, `gles_programs=52`,
+`gles_links=52`, `present_calls=5`, `frame_presents=8`, `frame_callbacks=23`,
+`host_objects=342`, `foundation_missing=0`, `touches_delivered=2`, FBO 1 still
+`nonzero=720`; VFS memory files only `/var/mobile/Documents/avatars` (dir,
+size 0); no guest save writes. The current executable links **183/183** observed
+programs (`link_fail=0`); the old 32/52 failure count came from an older
+2026-12-22 executable log (`host_soft8b.log`).
 
-**Prerequisites:** Git, Python 3, stable Rust (`cargo`/`rustc`), CMake + Ninja,
-MSVC (clang-cl also supported). The player-side bundled toolchain is the pinned
-`llvm-mingw-20261215-ucrt-x86_64` from ADR-0002 (the Arm64 VM used it under x64
-emulation; revalidate natively).
+**2026-12-23 startup-state finding:** `QS_FRAME_DIAG` in `runtime/c/qs_host.c`
+shows the startup state counter at `0xeecf80` increments from 0 to 31 across
+host frames (`0x3de2c4` state machine; state 32 returns 1 at `0x3de31e`).
+The camera manager becomes active at state 23; camera eye stays zero and the
+view matrix is identity-like (`viewnz=4`), while follow object A (`vtable
+0xe426e8`) keeps bail flag `+0x174=1`. State 31 (`0x3df506`) waits on
+`0x3ddf54`, which returns 1 only when guest `_time()` advances by at least 3
+seconds; after that state 32 runs the completion block and returns 1, and the
+caller `0x411824` runs post-init `0x5ac74/0x66530/0x5aed8` and sets its init
+byte. `qs_host_frame` previously read `prev_ms` after overwriting `h->now_ms`,
+so guest time advanced only 16 ms per frame even with `QS_HOST_FRAME_MS`; this
+was fixed on 2026-12-23 (capture previous host time first). Dev CTest passes
+18/18 after the fix. The real lifted executable rebuild after this fix was
+interrupted, and state 32/post-init has not yet run in a real session.
 
-**Exact commands (Windows, from the clone root):**
+**Verified checks (latest pass):** Windows dev preset CTest **18/18** passed
+(release preset not rerun); builder `tests/builder/test_builder_mvp.py` pytest
+**11 passed, 5 skipped**; clean-room
+`python scripts/check_clean_room.py --worktree --staged --history` → **908
+files / 0 violations**. Earlier native baseline recorded full Python 425 tests,
+Rust 9 tests, both presets 18/18; those full suites were not rerun for the
+latest UI/render changes.
 
-```bat
-git clone https://github.com/Qu4rk/Quarkstar.git
-cd Quarkstar
-python scripts/run_ci.py
-cmake --preset dev-win-x64 && cmake --build --preset dev-win-x64 && ctest --preset dev-win-x64 --output-on-failure
-cmake --preset release-win-x64 && cmake --build --preset release-win-x64 && ctest --preset release-win-x64 --output-on-failure
+**What is still open (Phase 6 not complete; Phase 7 blocked):** actual game
+logo/menu/gameplay frame (only the 720-pixel line is visible), interactive UI
+progression beyond basic touch delivery, real save file writes/format, real
+hook VA activation, and M6–M9. Next step: rebuild the real lifted exe after
+the time-delta fix and run 50+ frames with `QS_HOST_FRAME_MS=250` and
+`QS_FRAME_DIAG=1` to pass state 31's 3-second wait and observe state 32
+post-init. Do not guess VAs, offsets, codecs, save formats
+or API behavior. The env-gated experimental real ANGLE hidden-window path was
+tried and reverted: with real ANGLE active the guest faulted during startup
+(`addr=0x10 pc=0x00a32f00`, and `addr=0x2e504664 pc=0x00acbd9c` when real
+extensions were masked). SDL2 is absent locally.
+
+**Recent real-game changes in `599737b`:** `runtime/c/qs_foundation.c` attaches
+the root view controller view to the key window and implements
+`NSArray -countByEnumeratingWithState:objects:count:`;
+`runtime/c/qs_softgles.c` copies client-side indices and renders
+`GL_POINTS`/`GL_LINES`/`GL_LINE_STRIP`/`GL_LINE_LOOP`; `tools/qs_builder/lift.py`
+captures the bound framebuffer, adds `QS_HOST_FRAME_MS` and
+`QS_HOST_DUMP_STATE`; synthetic tests cover fast enumeration and client-index
+line rendering.
+
+**Rebuild/run helpers (Windows, from repo root):**
+
+```bash
+python tools/qs_build.py local_inputs/game.ipa --workspace local_run/builder_real --registry local_run/registry.json --cc local_run/toolchain/llvm-mingw-20261215-ucrt-x86_64/bin/clang.exe --json
+QS_HOST_SOFT_GLES=1 QS_HOST_TOUCH=3,240,160 QS_HOST_DUMP_STATE=1 QS_HOST_SCREENSHOT=local_run/tmp/shot.ppm "<QuarkstarFixture.exe>" --host local_inputs/Payload/gangstar4.app/gangstar4 local_inputs/Payload/gangstar4.app local_run/real_data 7000000 3
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File local_run/tmp/build_dev.ps1
+ctest --test-dir build/dev-win-x64 --output-on-failure
 ```
 
-Expect CTest **18/18** in both presets (`qs_media_win_tests` 143 checks and
-`qs_gles_angle_tests` 100 checks in the current uncommitted task 1–3 tree;
-16/16 at HEAD `ee33b20`); fix any Windows portability failure in the affected
-module and update `AGENTS.md` §11/§14.
-
-**Ordered native tasks:** (1) real ANGLE→D3D11 EGL device + native HWND
-`eglCreateWindowSurface` + swapchain and shader execution behind
-`qs_gles`/`qs_angle` — **done locally** (ANGLE 2.1.28566, NVIDIA GTX 1650,
-synthetic GLSL ES shader/texture readback, `qs_gles_angle_tests` 100 checks);
-(2) real WASAPI device + MP3 decode behind `qs_audio`/`qs_mixer`/
-`qs_audio_device` — **done locally** (direct WASAPI shared mode,
-`qs_wasapi.[ch]`, live pause/resume 0 underruns; MF MP3 decode; miniaudio not
-vendored because its single header exceeds the 1 MiB cap — D-012 wording
-deviation); (3) Media Foundation H.264/AAC decode behind `qs_media`/
-`qs_media_backend` — **done locally** (`qs_media_win.[ch]` RGB32→RGBA8888,
-PCM f32, MP3, A-V clock; `qs_media_win_tests` 143 checks); (4) local-only IPA
-validation (`cryptid == 0`, fingerprint) + a lifted real-binary executable boot
-through `qs_host_run` to first frame — **blocked: no authorized IPA under
-ignored `local_inputs/`**; (5) evidence-backed save-format and A1–A12 hook VA
-activation (`qs_hooks` requires explicit evidence — no preloaded VAs) —
-**blocked on real data**; (6) M6–M9 bring-up — **blocked on real data**.
-
-**Rule Zero / local paths:** the IPA, `Payload/`, `.g4` archives, extracted
-assets, lifted C, Ghidra/REA DBs, golden frames, logs and snapshots stay local
-and gitignored under `local_inputs/`, `local_run/`, `build/`; verify with
-`git check-ignore -v` before writing; synthetic fixtures only in tracked tests;
-run `python3 scripts/check_clean_room.py --worktree --staged --history` before
-any commit. No game code/assets in git or the distributable package; reject
-`cryptid == 1` (no DRM circumvention). See `AGENTS.md` §11 "Windows x86 laptop
-handoff" for the canonical ledger entry.
-
+**Git history:** Phase 5 slices 1–15 + Windows VFS fix + Phase 6 slices 1–5
+were committed/pushed earlier (`fbd0cd8` through `62651fd`; GitHub Actions run
+`50771759885` green on that tree). Native tasks 1–3, frame-loop/foundation
+fixes and real-game touch/driver work are in pushed commits `ba40f50`,
+`6e6bd37`, and `599737b`. Do not add a LICENSE file; do not commit game IP or
+game-derived artifacts. Local ignored inputs/outputs remain under
+`local_inputs/`, `local_run/`, `build/`; verify with `git check-ignore -v`.
 ## Local REA tooling (optional)
 
 REA is registered as an MCP server for FreeBuff in the user-scope file

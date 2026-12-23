@@ -107,8 +107,28 @@ clean-VM acceptance remains a Phase 9 release gate.
 
 ## Verification
 
+**Current update (2026-12-22):** see `Real-game update (2026-12-22, HEAD
+599737b)` at the end of this file for the lifted real-game boot, touch and
+software-GLES evidence; the paragraph below is the 2026-12-21 baseline.
 `python3 -m unittest tests.builder.test_spike5_fixture -v` — host-side synthetic
 fixture consistency test (generated shard + runtime + driver vs interpreter).
 The clean-VM Spike 5 run is recorded in §Spike 5 evidence above (observed
 2026-12-19); at that slice `python3 -m unittest discover -s tests` → 79 tests OK
-(current count: 425 Python tests, 0 failures; Phase 4 complete; Phase 5 complete on host (slices 1–15); Phase 6 slices 1–5 complete on host (2026-12-21, ~98% by rubric; host implementation complete; native hardware backends, real game traces and real hook VAs unverified; 924 registered imports / 825 of 1,138 real names; CTest 16/16 including `qs_phase6_tests` 688, `qs_host_tests` 59, `qs_softgles_tests` 120, `qs_host_sdl_tests` 41, `qs_video_tests` 84 checks; slice 3 adds software GLES/GLSL, optional SDL2 host backend, Y4M video + `qs_media`, WAV IMA/PCM8/24/32 + resample; slice 4 adds texture cache, ANGLE/EGL backend abstraction, media/audio-device abstractions, verified hook registry, HUD state, save↔VFS bridge and unified host frame; slice 5 adds the ANGLE native-window surface path and SDL2 audio through `qs_audio_device`; new Phase 6 modules not yet run on Windows); Windows `dev-win-x64` and `release-win-x64` presets built and passed CTest 10/10 on the Windows 11 Arm64 VM under x64 emulation — **pre-Phase-6/Phase-5 historical result (789 imports / 196 checks), not native x86-64 and not the Phase 6 modules**; clean-room 652 files / 0 violations; Builder lifted-shard host-loop E2E passing; see `AGENTS.md` §3.2 and §11). **Primary continuation is the Windows x86 laptop:** exact git state (local HEAD `62651fd`, Phase 5 + Phase 6 tree committed/pushed and green on GitHub Actions run `50771759885` after six Linux-portability fixes), prerequisites, clone/CI/preset commands and ordered native tasks in `AGENTS.md` §11 "Windows x86 laptop handoff" and `docs/dev/BUILD.md` §"Windows x86 laptop handoff".
+(2026-12-21 baseline: 425 Python tests, 0 failures; Phase 4 complete; Phase 5 complete on host (slices 1–15); Phase 6 slices 1–5 complete on host (2026-12-21, ~98% by rubric; host implementation complete; native hardware backends, real game traces and real hook VAs unverified; 924 registered imports / 825 of 1,138 real names; CTest 16/16 including `qs_phase6_tests` 688, `qs_host_tests` 59, `qs_softgles_tests` 120, `qs_host_sdl_tests` 41, `qs_video_tests` 84 checks; slice 3 adds software GLES/GLSL, optional SDL2 host backend, Y4M video + `qs_media`, WAV IMA/PCM8/24/32 + resample; slice 4 adds texture cache, ANGLE/EGL backend abstraction, media/audio-device abstractions, verified hook registry, HUD state, save↔VFS bridge and unified host frame; slice 5 adds the ANGLE native-window surface path and SDL2 audio through `qs_audio_device`; new Phase 6 modules not yet run on Windows); Windows `dev-win-x64` and `release-win-x64` presets built and passed CTest 10/10 on the Windows 11 Arm64 VM under x64 emulation — **pre-Phase-6/Phase-5 historical result (789 imports / 196 checks), not native x86-64 and not the Phase 6 modules**; clean-room 652 files / 0 violations; Builder lifted-shard host-loop E2E passing; see `AGENTS.md` §3.2 and §11). **Primary continuation is the Windows x86 laptop:** the 2026-12-21 baseline had local HEAD `62651fd` (Phase 5 + Phase 6 tree committed/pushed and green on GitHub Actions run `50771759885`); current pushed HEAD is **`599737b`** — see `Real-game update (2026-12-22, HEAD 599737b)` at the end of this file. Prerequisites, clone/CI/preset commands and ordered native tasks are in `AGENTS.md` §11 "Windows x86 laptop handoff" and `docs/dev/BUILD.md` §"Windows x86 laptop handoff".
+
+
+## Real-game update (2026-12-22, HEAD `599737b`)
+
+- Native Windows x86-64 tasks 1–3 are validated locally; the lifted Builder exe
+  at `local_run/builder_real/instances/0bfd66c7361736889d0f6bcfa0f7f2540a01fe4e7a9aeae9d97f5cd1bd35e4b7/bin/QuarkstarFixture.exe`
+  runs 3 and 8 frames with `status=0`, no guest fault, touch delivered to
+  `MainGLView`, and a 720-pixel line in FBO 1 via software GLES. `lift.py`
+  screenshots capture the bound framebuffer and supports `QS_HOST_FRAME_MS` and
+  `QS_HOST_DUMP_STATE`.
+- Latest local checks (2026-12-23): dev CTest 18/18 after the `qs_host_frame`
+  time-delta fix, builder pytest 11 passed / 5 skipped, clean-room 908 files /
+  0 violations. Current exe links 183/183 programs (old 32/52 count stale);
+  startup state machine at `0x3de2c4` reaches state 31 and waits ~3 s on guest
+  `_time()`, fixed host time delta makes guest time follow `QS_HOST_FRAME_MS`
+  (real lifted exe rebuild after the fix pending). Real game menu/gameplay,
+  saves, hook VA activation and M6–M9 remain open; no game data is tracked.

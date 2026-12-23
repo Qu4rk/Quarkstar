@@ -14,16 +14,16 @@
 ## Progress
 
 > [!NOTE]
-> **In development.** There is no playable release yet. Phase 6 host implementation is complete. Native Windows x64 graphics, audio, and video validation and the first frame from the lifted C build are still ahead.
+> **In development.** There is no playable release yet. Phase 6 host implementation is complete (~98% by rubric) and native Windows x64 ANGLE/WASAPI/Media Foundation tasks 1–3 are validated locally. The lifted real-game C build boots 8 frames with no fault, delivers touch to its GL view, and writes a 720-pixel line into its render target. Diagnostic work found that startup waits about 3 s in state 31 on guest `_time()`; a host frame time-delta bug was fixed so guest time advances with `QS_HOST_FRAME_MS` (dev CTest 18/18 after the fix; the real lifted exe rebuild after the fix and state-32 post-init run are still pending). Current exe links 183/183 programs; the earlier 32/52 failure count was stale. Real game logos/menu/gameplay, real saves, hook activation and M6–M9 are still open; Phase 7 has not started.
 
 | Milestone | Observed result |
 | :--- | :--- |
 | Instruction decode | **4,694,959 Thumb/Thumb-2 instructions** and **2,941 aligned ARM words** decoded with zero failures |
-| Reference boot | The original `main` and **898 / 898 static initializers** returned |
-| Reference rendering | Real assets loaded and the GL loop reached **29 draws and 27 presents** |
-| C runtime and tooling | **16 / 16 CTest suites**, **425 Python tests**, and **9 Rust tests** passed in the Phase 6 host baseline |
+| Reference boot | The original `main` and **898 / 898 static initializers** returned; the lifted real-game C executable boots **8 frames** with `status=0` and no guest fault |
+| Reference rendering | Real assets loaded and the Python reference GL loop reached **29 draws and 27 presents**; the lifted software-GLES run writes **720 pixels** (a line draw) into bound FBO 1 and touch reaches `MainGLView` |
+| C runtime and tooling | Latest local Windows check: **18 / 18 dev CTest suites**, builder Python **11 passed / 5 skipped**, clean-room **908 files / 0 violations**; earlier baseline recorded **425 Python tests** and **9 Rust tests** |
 
-The earlier Windows test run covered Phase 5 on a Windows 11 Arm64 VM using x64 emulation. Follow the [native x64 validation handoff](docs/dev/BUILD.md#windows-x86-laptop-handoff-primary-continuation) or view the [passing Phase 6 GitHub Actions run](https://github.com/Qu4rk/Quarkstar/actions/runs/50771759885).
+The earlier Windows test run covered Phase 5 on a Windows 11 Arm64 VM using x64 emulation. Current native state, open Phase 6 gates and resume commands are in the [native x64 handoff](docs/dev/BUILD.md#windows-x86-laptop-handoff-primary-continuation) and the [engineering ledger](AGENTS.md). The last recorded green GitHub Actions run is [run 50771759885](https://github.com/Qu4rk/Quarkstar/actions/runs/50771759885) on an earlier tree; commit `599737b` is the latest pushed HEAD.
 
 ## How it works
 

@@ -168,10 +168,43 @@ int qs_dispatch_find_containing(const QsDispatch *d, uint32_t va,
 int qs_dispatch_call(QsDispatch *d, QsCpu *cpu, uint32_t va) {
     uint32_t i, target;
     QsFn fn = NULL;
+    static int tr_init = 0;
+    static uint32_t tr_lo[4], tr_hi[4];
+    static int tr_n = 0;
     if (d == NULL || cpu == NULL) {
         return QS_ERR_ARG;
     }
     target = va & ~1u;
+    if (!tr_init) {
+        const char *env = getenv("QS_TRACE_DCALL_RANGE");
+        tr_init = 1;
+        if (env != NULL) {
+            char buf[256];
+            char *tok;
+            snprintf(buf, sizeof buf, "%s", env);
+            for (tok = strtok(buf, ","); tok != NULL && tr_n < 4;
+                 tok = strtok(NULL, ",")) {
+                unsigned long lo = 0, hi = 0;
+                if (sscanf(tok, "%lx-%lx", &lo, &hi) == 2) {
+                    tr_lo[tr_n] = (uint32_t)lo;
+                    tr_hi[tr_n] = (uint32_t)hi;
+                    tr_n++;
+                }
+            }
+        }
+    }
+    if (tr_n > 0) {
+        int ti;
+        for (ti = 0; ti < tr_n; ti++) {
+            if (target >= tr_lo[ti] && target < tr_hi[ti]) {
+                fprintf(stderr, "QS_DCALL target=0x%08x lr=0x%08x sp=0x%08x r0=0x%08x\n",
+                        (unsigned)target, (unsigned)cpu->r[14],
+                        (unsigned)cpu->r[13], (unsigned)cpu->r[0]);
+                fflush(stderr);
+                break;
+            }
+        }
+    }
     if (d->sorted) {
         const QsDispatchEntry *e = dispatch_find_exact_sorted(d, target);
         if (e != NULL) {
@@ -225,13 +258,69 @@ void qs_import_destroy(QsImportBridge *b) {
         return;
     }
     free(b->entries);
+    free(b->slots);
     memset(b, 0, sizeof *b);
+}
+
+static uint32_t qs_import_name_hash(const char *name) {
+    uint32_t h = 2166136261u;
+    while (*name != '\0') {
+        h ^= (uint32_t)(unsigned char)*name++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static int qs_import_slots_ensure(QsImportBridge *b, uint32_t needed) {
+    uint32_t cap = b->slot_cap;
+    uint32_t *slots;
+    uint32_t i;
+    if (cap != 0u && (uint64_t)needed * 10u < (uint64_t)cap * 7u) {
+        return QS_OK;
+    }
+    cap = b->slot_cap == 0u ? 64u : b->slot_cap;
+    while ((uint64_t)needed * 10u >= (uint64_t)cap * 7u) {
+        if (cap > 0x7FFFFFFFu) {
+            return QS_ERR_TOO_MANY;
+        }
+        cap *= 2u;
+    }
+    slots = (uint32_t *)calloc((size_t)cap, sizeof *slots);
+    if (slots == NULL) {
+        return QS_ERR_NOMEM;
+    }
+    for (i = 0u; i < b->count; i++) {
+        uint32_t mask = cap - 1u;
+        uint32_t pos = qs_import_name_hash(b->entries[i].name) & mask;
+        while (slots[pos] != 0u) {
+            pos = (pos + 1u) & mask;
+        }
+        slots[pos] = i + 1u;
+    }
+    free(b->slots);
+    b->slots = slots;
+    b->slot_cap = cap;
+    return QS_OK;
 }
 
 int qs_import_find(const QsImportBridge *b, const char *name) {
     uint32_t i;
     if (b == NULL || name == NULL) {
         return -1;
+    }
+    if (b->slots != NULL && b->slot_cap != 0u) {
+        uint32_t mask = b->slot_cap - 1u;
+        uint32_t pos = qs_import_name_hash(name) & mask;
+        for (;;) {
+            uint32_t v = b->slots[pos];
+            if (v == 0u) {
+                return -1;
+            }
+            if (strcmp(b->entries[v - 1u].name, name) == 0) {
+                return (int)(v - 1u);
+            }
+            pos = (pos + 1u) & mask;
+        }
     }
     for (i = 0; i < b->count; i++) {
         if (strcmp(b->entries[i].name, name) == 0) {
@@ -244,6 +333,8 @@ int qs_import_find(const QsImportBridge *b, const char *name) {
 int qs_import_register(QsImportBridge *b, const char *name, QsImportFn fn,
                        void *user) {
     QsImportEntry *p;
+    uint32_t mask, pos;
+    int st;
     if (b == NULL || name == NULL || name[0] == '\0' || fn == NULL) {
         return QS_ERR_ARG;
     }
@@ -265,10 +356,20 @@ int qs_import_register(QsImportBridge *b, const char *name, QsImportFn fn,
         b->entries = p;
         b->cap = cap;
     }
+    st = qs_import_slots_ensure(b, b->count + 1u);
+    if (st != QS_OK) {
+        return st;
+    }
     memset(&b->entries[b->count], 0, sizeof b->entries[b->count]);
     snprintf(b->entries[b->count].name, QS_IMPORT_NAME_MAX, "%s", name);
     b->entries[b->count].fn = fn;
     b->entries[b->count].user = user;
+    mask = b->slot_cap - 1u;
+    pos = qs_import_name_hash(b->entries[b->count].name) & mask;
+    while (b->slots[pos] != 0u) {
+        pos = (pos + 1u) & mask;
+    }
+    b->slots[pos] = b->count + 1u;
     b->count++;
     return QS_OK;
 }
@@ -282,44 +383,66 @@ static void import_log(QsImportBridge *b, uint32_t site, uint32_t target,
     b->log_count++;
 }
 
-static int import_invoke(QsImportBridge *b, QsGuestMemory *mem, QsCpu *cpu,
-                         const char *symbol, uint32_t site, uint32_t target) {
-    int idx;
+static int import_invoke_index(QsImportBridge *b, QsGuestMemory *mem,
+                               QsCpu *cpu, const char *symbol, int idx,
+                               uint32_t site, uint32_t target) {
     import_log(b, site, target, cpu->r[13]);
-    idx = qs_import_find(b, symbol);
     if (idx < 0) {
         b->missing_calls++;
         snprintf(b->missing, sizeof b->missing, "%s", symbol);
         return QS_ERR_NOT_FOUND;
     }
     b->calls++;
-    if (getenv("QS_TRACE_GL") != NULL && strncmp(symbol, "_gl", 3) == 0) {
-        int _st;
-        fprintf(stderr, "QS_GL_CALL %s r0=0x%08x r1=0x%08x r2=0x%08x "
-                "r3=0x%08x lr=0x%08x\n",
-                symbol, (unsigned)cpu->r[0], (unsigned)cpu->r[1],
-                (unsigned)cpu->r[2], (unsigned)cpu->r[3],
-                (unsigned)cpu->r[14]);
-        _st = b->entries[idx].fn(b->entries[idx].user, cpu, mem);
-        fprintf(stderr, "QS_GL_RET %s r0=0x%08x st=%d\n", symbol,
-                (unsigned)cpu->r[0], _st);
-        return _st;
+    {
+        static int trace_gl = -1;
+        if (trace_gl < 0) {
+            trace_gl = getenv("QS_TRACE_GL") != NULL ? 1 : 0;
+        }
+        if (trace_gl && strncmp(symbol, "_gl", 3) == 0) {
+            int _st;
+            fprintf(stderr,
+                    "QS_GL_CALL %s r0=0x%08x r1=0x%08x r2=0x%08x "
+                    "r3=0x%08x lr=0x%08x\n",
+                    symbol, (unsigned)cpu->r[0], (unsigned)cpu->r[1],
+                    (unsigned)cpu->r[2], (unsigned)cpu->r[3],
+                    (unsigned)cpu->r[14]);
+            _st = b->entries[idx].fn(b->entries[idx].user, cpu, mem);
+            fprintf(stderr, "QS_GL_RET %s r0=0x%08x st=%d\n", symbol,
+                    (unsigned)cpu->r[0], _st);
+            return _st;
+        }
     }
     return b->entries[idx].fn(b->entries[idx].user, cpu, mem);
 }
 
 int qs_import_call(QsImportBridge *b, QsGuestMemory *mem, QsCpu *cpu,
                    const char *symbol, uint32_t site) {
+    int idx;
     if (b == NULL || mem == NULL || cpu == NULL || symbol == NULL) {
         return QS_ERR_ARG;
     }
-    return import_invoke(b, mem, cpu, symbol, site, 0u);
+    idx = qs_import_find(b, symbol);
+    return import_invoke_index(b, mem, cpu, symbol, idx, site, 0u);
+}
+
+int qs_import_call_index(QsImportBridge *b, QsGuestMemory *mem, QsCpu *cpu,
+                         int idx, const char *symbol, uint32_t site,
+                         uint32_t target) {
+    if (b == NULL || mem == NULL || cpu == NULL) {
+        return QS_ERR_ARG;
+    }
+    if (idx >= 0 && (uint32_t)idx >= b->count) {
+        return QS_ERR_ARG;
+    }
+    return import_invoke_index(b, mem, cpu, symbol != NULL ? symbol : "?",
+                               idx, site, target);
 }
 
 int qs_stub_call(const QsLoadedImage *img, QsImportBridge *b,
                  QsGuestMemory *mem, QsCpu *cpu, uint32_t stub_va,
                  uint32_t site) {
     const char *symbol;
+    int idx;
     if (img == NULL || b == NULL || mem == NULL || cpu == NULL) {
         return QS_ERR_ARG;
     }
@@ -330,7 +453,8 @@ int qs_stub_call(const QsLoadedImage *img, QsImportBridge *b,
                  (unsigned)stub_va);
         return QS_ERR_NOT_FOUND;
     }
-    if (qs_import_find(b, symbol) < 0) {
+    idx = qs_import_find(b, symbol);
+    if (idx < 0) {
         uint32_t export_value = 0u;
         if (qs_find_export_value(img, symbol, &export_value) == QS_OK) {
             /* Stub points at a function defined by the binary itself. */
@@ -338,7 +462,7 @@ int qs_stub_call(const QsLoadedImage *img, QsImportBridge *b,
             return QS_REDIRECT;
         }
     }
-    return import_invoke(b, mem, cpu, symbol, site, stub_va);
+    return import_invoke_index(b, mem, cpu, symbol, idx, site, stub_va);
 }
 
 /* ---- core import shims -------------------------------------------------- */

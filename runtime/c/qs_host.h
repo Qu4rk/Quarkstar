@@ -46,6 +46,13 @@ typedef struct QsHostBindCell {
     uint32_t addr;
 } QsHostBindCell;
 
+typedef struct QsHostStubCache {
+    uint32_t pc;
+    const char *symbol;
+    int import_idx;
+    uint32_t export_va;
+} QsHostStubCache;
+
 typedef struct QsHost {
     QsGuestMemory mem;
     int mem_initialized;
@@ -100,6 +107,9 @@ typedef struct QsHost {
     uint32_t bind_cell_count;
     uint32_t bind_cell_cap;
     uint32_t fake_vtable_addr;
+    QsHostStubCache *stub_cache;
+    uint32_t stub_cache_count;
+    int stub_cache_ready;
     uint32_t dispatch_steps;
     uint32_t stub_calls;
     uint32_t redirects;

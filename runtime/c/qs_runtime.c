@@ -6,8 +6,14 @@
 
 #include <math.h>
 #include <stdio.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
+
+static void qs_watch_store(const char *tag, uint32_t addr, uint32_t nhint, void *caller, uint32_t a, uint32_t b);
+static void *qs_ret_addr(void);
 
 #define QS_FPSCR_CTRL_MASK 0x07FF9F9Fu
 
@@ -59,6 +65,29 @@ void qs_fpscr_write(QsCpu *c, uint32_t w) {
     c->q = (uint8_t)((w >> 27) & 1u);
 }
 
+static uint32_t qs_preempt_interval;
+static uint32_t qs_preempt_count;
+
+void qs_preempt_set(uint32_t interval) {
+    qs_preempt_interval = interval;
+    qs_preempt_count = interval;
+}
+
+int qs_preempt(QsCpu *c, uint32_t resume_pc) {
+    if (qs_preempt_count == 0u) {
+        return 0;
+    }
+    qs_preempt_count--;
+    if (qs_preempt_count != 0u) {
+        return 0;
+    }
+    qs_preempt_count = qs_preempt_interval;
+    if (c != NULL) {
+        c->r[15] = resume_pc;
+    }
+    return 1;
+}
+
 void qs_nz(QsCpu *c, uint32_t x) {
     c->n = (uint8_t)((x >> 31) & 1u);
     c->z = (uint8_t)(x == 0u);
@@ -88,6 +117,7 @@ uint32_t qs_ld32(uint32_t addr) {
 }
 
 void qs_st32(uint32_t addr, uint32_t v) {
+    qs_watch_store("st32", addr, 4u, qs_ret_addr(), v, 0u);
     if (qs_bound_memory != NULL) {
         if (qs_mem_write32(qs_bound_memory, addr, v) != QS_OK) qs_fault(addr, 1);
         return;
@@ -391,8 +421,50 @@ uint32_t qs_revsh(uint32_t v) {
     return (h & 0x8000u) ? (h | 0xffff0000u) : h;
 }
 
+static int qs_watch_overlap(uint32_t addr, uint32_t nhint) {
+    static int watch_init = 0;
+    static uint32_t watch_lo = 0u, watch_hi = 0u;
+    if (!watch_init) {
+        const char *we = getenv("QS_WATCH_ADDR");
+        watch_init = 1;
+        if (we != NULL && we[0] != '\0') {
+            watch_lo = (uint32_t)strtoul(we, NULL, 0);
+            watch_hi = watch_lo + 64u;
+        }
+    }
+    return watch_lo != 0u && addr < watch_hi && addr + nhint > watch_lo;
+}
+
+static void qs_watch_store(const char *tag, uint32_t addr, uint32_t nhint, void *caller, uint32_t a, uint32_t b) {
+    if (qs_watch_overlap(addr, nhint)) {
+        fprintf(stderr, "QS_WCALL tag=%s caller=%p addr=0x%08x a=%u b=%u\n",
+                tag, caller, (unsigned)addr, (unsigned)a, (unsigned)b);
+    }
+}
+
+static void *qs_ret_addr(void) {
+#if defined(_MSC_VER)
+    return _ReturnAddress();
+#else
+    return __builtin_return_address(0);
+#endif
+}
+
 void qs_vfp_mem(QsCpu *c, uint32_t addr, uint32_t vd, uint32_t elem, uint32_t count, uint32_t load) {
     uint32_t j, k;
+    if (!load) {
+        qs_watch_store("vfp_mem", addr, count * elem, qs_ret_addr(), vd, count);
+        if (qs_watch_overlap(addr, count * elem)) {
+            static uint32_t vlr_seen[16]; static int vlr_n;
+            int seen = 0, vi;
+            for (vi = 0; vi < vlr_n; vi++) if (vlr_seen[vi] == c->r[14]) { seen = 1; break; }
+            if (!seen && vlr_n < 16) {
+                vlr_seen[vlr_n++] = c->r[14];
+                fprintf(stderr, "QS_VLR lr=%08x sp=%08x addr=%08x vd=%u elem=%u count=%u caller=%p\n",
+                        (unsigned)c->r[14], (unsigned)c->r[13], (unsigned)addr, (unsigned)vd, (unsigned)elem, (unsigned)count, qs_ret_addr());
+            }
+        }
+    }
     if (vd * elem + count * elem > sizeof c->vfp) qs_mem_fault(addr);
     for (j = 0; j < count; j++)
         for (k = 0; k < elem; k++) {
@@ -883,6 +955,75 @@ void qs_vld1_multi(QsCpu *c, uint32_t addr, uint32_t vd, uint32_t count) {
 
 void qs_vst1_multi(QsCpu *c, uint32_t addr, uint32_t vd, uint32_t count) {
     uint32_t i, k;
+    qs_watch_store("vst1_multi", addr, count * 8u, qs_ret_addr(), vd, count);
+    if (getenv("QS_VST_DBG") != NULL && addr == 0x60227ed0u) {
+        static int dbgn = 0;
+        if (dbgn < 2000) {
+            uint32_t v[16];
+            uint32_t bi;
+            dbgn++;
+            for (bi = 0u; bi < 4u; bi++) {
+                (void)qs_mem_read32(qs_bound_memory, c->r[6] + 0xbd0u + bi * 4u, &v[bi]);
+                (void)qs_mem_read32(qs_bound_memory, c->r[6] + 0xc10u + bi * 4u, &v[4u + bi]);
+                (void)qs_mem_read32(qs_bound_memory, c->r[6] + 0xc00u + bi * 4u, &v[8u + bi]);
+                (void)qs_mem_read32(qs_bound_memory, c->r[6] + 0xc40u + bi * 4u, &v[12u + bi]);
+            }
+            fprintf(stderr, "V5 %d s2=%08x,%08x,%08x,%08x s3=%08x,%08x,%08x,%08x d2=%08x,%08x,%08x,%08x d3=%08x,%08x,%08x,%08x\n",
+                    dbgn, (unsigned)v[0], (unsigned)v[1], (unsigned)v[2], (unsigned)v[3],
+                    (unsigned)v[4], (unsigned)v[5], (unsigned)v[6], (unsigned)v[7],
+                    (unsigned)v[8], (unsigned)v[9], (unsigned)v[10], (unsigned)v[11],
+                    (unsigned)v[12], (unsigned)v[13], (unsigned)v[14], (unsigned)v[15]);
+            fflush(stderr);
+        }
+    }
+    if (qs_watch_overlap(addr, count * 8u)) {
+        uint32_t r6 = c->r[6];
+        { uint32_t vt = 0u, s50 = 0u; (void)qs_mem_read32(qs_bound_memory, r6, &vt); if (vt) (void)qs_mem_read32(qs_bound_memory, vt + 0x50u, &s50);
+        fprintf(stderr, "QS_WCTX r0=%08x r1=%08x r2=%08x r3=%08x r6=%08x r13=%08x r14=%08x vt=%08x s50=%08x\n",
+                (unsigned)c->r[0], (unsigned)c->r[1], (unsigned)c->r[2], (unsigned)c->r[3],
+                (unsigned)r6, (unsigned)c->r[13], (unsigned)c->r[14], (unsigned)vt, (unsigned)s50);
+        if (c->r[14] == 0xa66b11u) {
+            uint32_t sr = 0u, sp = c->r[13], sw[16], lr2 = 0u;
+            (void)qs_mem_read32(qs_bound_memory, sp + 140u, &sr);
+            (void)qs_mem_read32(qs_bound_memory, sp + 212u, &lr2);
+            if (sr >= 0x10000u && sr < 0xf0000000u && (sr & 3u) == 0u) {
+                uint32_t oi; int z = 1;
+                for (oi = 0u; oi < 16u; ++oi) { uint32_t w = 0u; (void)qs_mem_read32(qs_bound_memory, sr + oi * 4u, &w); sw[oi] = w; if (oi < 15u && w != 0u && w != 0x80000000u) z = 0; }
+                if (z) {
+                    static int obj_dumped = 0;
+                    uint32_t sk;
+                    fprintf(stderr, "QS_SRZ ptr=%08x sp=%08x lr2=%08x src:", (unsigned)sr, (unsigned)sp, (unsigned)lr2);
+                    for (oi = 0u; oi < 16u; ++oi) fprintf(stderr, " %08x", (unsigned)sw[oi]);
+                    fprintf(stderr, "\nQS_STK");
+                    for (sk = 128u; sk < 236u; sk += 4u) { uint32_t w = 0u; (void)qs_mem_read32(qs_bound_memory, sp + sk, &w); fprintf(stderr, " %u:%08x", (unsigned)sk, (unsigned)w); }
+                    fprintf(stderr, "\n");
+                    if (!obj_dumped) {
+                        uint32_t ob = sr - 512u;
+                        obj_dumped = 1;
+                        fprintf(stderr, "QS_OBJ %08x:", (unsigned)ob);
+                        for (sk = 0u; sk < 0x380u; sk += 4u) { uint32_t w = 0u; (void)qs_mem_read32(qs_bound_memory, ob + sk, &w); fprintf(stderr, " %03x:%08x", (unsigned)sk, (unsigned)w); }
+                        fprintf(stderr, "\n");
+                    }
+                }
+            }
+        } }
+        if (r6 >= 0x10000u && r6 < 0xf0000000u) {
+            static int dump_count = 0;
+            if (dump_count < 400) {
+                uint32_t off, sv = 0u;
+                (void)qs_mem_read32(qs_bound_memory, r6 + 0x11d0u, &sv);
+                fprintf(stderr, "QS_FLAG %08x\n", (unsigned)sv);
+                fprintf(stderr, "QS_WOBJ");
+                for (off = 0xb50u; off <= 0xd50u; off += 4u) {
+                    uint32_t v = 0u;
+                    (void)qs_mem_read32(qs_bound_memory, r6 + off, &v);
+                    fprintf(stderr, " %08x", (unsigned)v);
+                }
+                fprintf(stderr, "\n");
+                dump_count++;
+            }
+        }
+    }
     for (i = 0; i < count; i++) {
         uint32_t off = (vd + i) * 8u;
         qs_check_vfp(off, 8u);

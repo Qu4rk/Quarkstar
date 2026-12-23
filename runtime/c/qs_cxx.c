@@ -1,6 +1,8 @@
 /* Quarkstar guest libstdc++ C++ import shim implementation. */
 #include "qs_cxx.h"
 #include "qs_sjlj.h"
+#include "qs_threads.h"
+#include "qs_vfs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2752,6 +2754,75 @@ static int init_sstream_guest(QsCxx *cx, uint32_t base) {
     return st;
 }
 
+static QsCxxStream *stream_find_file(QsCxx *cx, uint32_t ptr) {
+    uint32_t i;
+    if (ptr == 0u) {
+        return NULL;
+    }
+    for (i = 0u; i < cx->stream_count; i++) {
+        uint32_t base = cx->streams[i].base;
+        if (ptr == base || ptr == base + 0x54u) {
+            return &cx->streams[i];
+        }
+    }
+    return NULL;
+}
+
+static int cxx_read_cstr(QsCxx *cx, uint32_t addr, char *out, uint32_t cap) {
+    uint32_t i;
+    if (out == NULL || cap == 0u) {
+        return QS_ERR_ARG;
+    }
+    out[0] = '\0';
+    if (addr == 0u) {
+        return QS_OK;
+    }
+    for (i = 0u; i + 1u < cap; i++) {
+        uint32_t ch = 0u;
+        int st = qs_mem_read8(cx->mem, addr + i, &ch);
+        if (st != QS_OK) {
+            return st;
+        }
+        out[i] = (char)(ch & 0xFFu);
+        out[i + 1u] = '\0';
+        if (ch == 0u) {
+            break;
+        }
+    }
+    return QS_OK;
+}
+
+static int init_fstream_guest(QsCxx *cx, uint32_t base) {
+    uint32_t vt = 0u;
+    int st = get_fake_vtable(cx, &vt);
+    if (st != QS_OK) {
+        return st;
+    }
+    st = cxx_wr32(cx, base, vt);
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, base + 4u, vt);
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, base + 8u, vt);
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, base + 0x14u, 0u);
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, base + 0x54u, vt);
+    }
+    if (st == QS_OK) {
+        st = stream_register(cx, base);
+    }
+    if (st == QS_OK) {
+        QsCxxStream *s = stream_find(cx, base);
+        if (s != NULL) {
+            s->is_file = 1u;
+        }
+    }
+    return st;
+}
+
 static int stream_or_state(QsCxx *cx, uint32_t ptr, uint32_t bits) {
     uint32_t base = 0u, v = 0u;
     QsCxxStream *s = stream_find(cx, ptr);
@@ -2810,6 +2881,157 @@ static int shim_sstream_dtor(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     return QS_OK;
 }
 
+static int shim_fstream_ctor(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsCxx *cx = (QsCxx *)user;
+    (void)mem;
+    return init_fstream_guest(cx, cpu->r[0]);
+}
+
+static void fstream_commit(QsCxx *cx, QsCxxStream *s) {
+    int st;
+    if (cx == NULL || s == NULL || cx->vfs == NULL || s->is_file == 0u ||
+        s->file_open == 0u || (s->file_mode & 0x10u) == 0u) {
+        return;
+    }
+    st = qs_vfs_mem_write(cx->vfs, s->file_path,
+                          s->buf != NULL ? s->buf : (const uint8_t *)"",
+                          s->len);
+    if (getenv("QS_TRACE_FSTREAM") != NULL) {
+        fprintf(stderr,
+                "QS_FSTREAM write path=%s len=%u st=%d\n",
+                s->file_path, (unsigned)s->len, st);
+        fflush(stderr);
+    }
+}
+
+static int fstream_open_common(QsCxx *cx, uint32_t base, uint32_t path_addr,
+                               uint32_t mode) {
+    QsCxxStream *s;
+    char path[256];
+    int st;
+    if (stream_find(cx, base) == NULL) {
+        st = init_fstream_guest(cx, base);
+        if (st != QS_OK) {
+            return st;
+        }
+    }
+    s = stream_find(cx, base);
+    if (s == NULL) {
+        return QS_ERR_NOT_FOUND;
+    }
+    st = cxx_read_cstr(cx, path_addr, path, (uint32_t)sizeof path);
+    if (st != QS_OK) {
+        return st;
+    }
+    snprintf(s->file_path, sizeof s->file_path, "%s", path);
+    s->file_mode = mode;
+    s->file_open = 1u;
+    s->len = 0u;
+    if (cx->vfs != NULL && ((mode & 0x08u) != 0u || (mode & 0x01u) != 0u)) {
+        uint8_t *fb = NULL;
+        uint32_t fsize = 0u;
+        if (qs_vfs_read(cx->vfs, s->file_path, &fb, &fsize) == QS_OK &&
+            fsize > 0u && fsize <= CXX_MAX) {
+            (void)stream_assign(cx, s, fb, fsize);
+        }
+        free(fb);
+    }
+    if (getenv("QS_TRACE_FSTREAM") != NULL) {
+        fprintf(stderr, "QS_FSTREAM open base=0x%08x path=%s mode=0x%x\n",
+                (unsigned)base, s->file_path, (unsigned)mode);
+        fflush(stderr);
+    }
+    return QS_OK;
+}
+
+static int shim_ofstream_ctor_path(void *user, QsCpu *cpu,
+                                   QsGuestMemory *mem) {
+    QsCxx *cx = (QsCxx *)user;
+    int st;
+    (void)mem;
+    st = init_fstream_guest(cx, cpu->r[0]);
+    if (st != QS_OK) {
+        return st;
+    }
+    return fstream_open_common(cx, cpu->r[0], cpu->r[1], cpu->r[2]);
+}
+
+static int shim_ifstream_ctor_path(void *user, QsCpu *cpu,
+                                   QsGuestMemory *mem) {
+    QsCxx *cx = (QsCxx *)user;
+    int st;
+    (void)mem;
+    st = init_fstream_guest(cx, cpu->r[0]);
+    if (st != QS_OK) {
+        return st;
+    }
+    return fstream_open_common(cx, cpu->r[0], cpu->r[1], cpu->r[2]);
+}
+
+static int shim_ofstream_open(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsCxx *cx = (QsCxx *)user;
+    int st;
+    (void)mem;
+    st = fstream_open_common(cx, cpu->r[0], cpu->r[1], cpu->r[2]);
+    return st;
+}
+
+static int shim_ifstream_open(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsCxx *cx = (QsCxx *)user;
+    (void)mem;
+    return fstream_open_common(cx, cpu->r[0], cpu->r[1], cpu->r[2]);
+}
+
+static int shim_fstream_close(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsCxx *cx = (QsCxx *)user;
+    QsCxxStream *s = stream_find(cx, cpu->r[0]);
+    (void)mem;
+    if (s != NULL) {
+        fstream_commit(cx, s);
+        if (getenv("QS_TRACE_FSTREAM") != NULL) {
+            fprintf(stderr, "QS_FSTREAM close base=0x%08x path=%s len=%u\n",
+                    (unsigned)s->base, s->file_path, (unsigned)s->len);
+            fflush(stderr);
+        }
+        s->file_open = 0u;
+    }
+    return QS_OK;
+}
+
+static int shim_fstream_dtor(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsCxx *cx = (QsCxx *)user;
+    QsCxxStream *s = stream_find(cx, cpu->r[0]);
+    (void)mem;
+    if (s != NULL) {
+        fstream_commit(cx, s);
+    }
+    stream_remove(cx, cpu->r[0]);
+    return QS_OK;
+}
+
+static int shim_fstream_is_open(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsCxx *cx = (QsCxx *)user;
+    QsCxxStream *s = stream_find_file(cx, cpu->r[0]);
+    (void)mem;
+    cpu->r[0] = (s != NULL && s->file_open != 0u) ? 1u : 0u;
+    return QS_OK;
+}
+
+static int shim_ostream_flush(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    QsCxx *cx = (QsCxx *)user;
+    QsCxxStream *s = stream_find(cx, cpu->r[0]);
+    (void)mem;
+    if (s != NULL) {
+        fstream_commit(cx, s);
+        if (getenv("QS_TRACE_FSTREAM") != NULL) {
+            fprintf(stderr, "QS_FSTREAM flush base=0x%08x path=%s len=%u\n",
+                    (unsigned)s->base, s->file_path, (unsigned)s->len);
+            fflush(stderr);
+        }
+    }
+    return QS_OK;
+}
+
 static int shim_basic_ios_clear(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsCxx *cx = (QsCxx *)user;
     QsCxxStream *s = stream_find(cx, cpu->r[0]);
@@ -2820,17 +3042,77 @@ static int shim_basic_ios_clear(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     return cxx_wr8(cx, s->base + 0x14u, cpu->r[1] & 0xFFu);
 }
 
+static int stream_guest_string(QsCxx *cx, uint32_t ptr, uint32_t *obj_out) {
+    QsCxxStream *s = stream_find(cx, ptr);
+    uint32_t base = 0u, data = 0u, len = 0u;
+    if (obj_out == NULL) {
+        return QS_ERR_ARG;
+    }
+    if (s != NULL) {
+        if (s->is_file != 0u) {
+            return QS_ERR_NOT_FOUND;
+        }
+        *obj_out = s->base + 0x30u;
+        return QS_OK;
+    }
+    if (ptr < 8u) {
+        return QS_ERR_NOT_FOUND;
+    }
+    /* Guest code also constructs basic_stringstream inline (without the
+       constructor import), so the stream is absent from cx->streams.  Its
+       ostream subobject is at base+8 and the stringbuf _M_string object at
+       base+0x30.  Update that guest std::string so inline stringbuf access
+       (e.g. guest stringbuf::str) sees what __ostream_insert appended. */
+    base = ptr - 8u;
+    if (qs_mem_read32(cx->mem, base + 0x30u, &data) != QS_OK || data < 12u) {
+        return QS_ERR_NOT_FOUND;
+    }
+    if (qs_mem_read32(cx->mem, data - 12u, &len) != QS_OK || len > CXX_MAX) {
+        return QS_ERR_NOT_FOUND;
+    }
+    *obj_out = base + 0x30u;
+    return QS_OK;
+}
+
 static int stream_append_guest(QsCxx *cx, uint32_t ptr, uint32_t src,
                                uint32_t count) {
     QsCxxStream *s = stream_find(cx, ptr);
+    uint32_t obj = 0u;
     uint8_t *buf = NULL;
     int st;
-    if (s == NULL || src == 0u || count == 0u) {
+    if (src == 0u || count == 0u) {
         return QS_OK;
     }
     st = guest_bytes(cx, src, count, &buf);
-    if (st == QS_OK) {
+    if (st != QS_OK) {
+        return st;
+    }
+    if (s != NULL) {
         st = stream_append(cx, s, buf, count);
+        if (st == QS_OK && s->is_file == 0u &&
+            stream_guest_string(cx, ptr, &obj) == QS_OK) {
+            (void)str_append_buf(cx, obj, buf, count);
+        }
+    } else if (stream_guest_string(cx, ptr, &obj) == QS_OK && obj != 0u) {
+        int gst;
+        uint32_t base = ptr - 8u;
+        gst = str_append_buf(cx, obj, buf, count);
+        if (gst == QS_OK) {
+            uint32_t data2 = 0u, len2 = 0u;
+            (void)qs_mem_read32(cx->mem, obj, &data2);
+            if (data2 >= 12u) {
+                (void)qs_mem_read32(cx->mem, data2 - 12u, &len2);
+            }
+            /* Keep the inline basic_streambuf put/get pointers pointing at
+               the updated _M_string payload so guest stringbuf::str() sees
+               the appended characters. */
+            (void)qs_mem_write32(cx->mem, base + 0x10u, data2);
+            (void)qs_mem_write32(cx->mem, base + 0x14u, data2 + len2);
+            (void)qs_mem_write32(cx->mem, base + 0x18u, data2 + len2);
+            (void)qs_mem_write32(cx->mem, base + 0x1cu, data2);
+            (void)qs_mem_write32(cx->mem, base + 0x20u, data2 + len2);
+            (void)qs_mem_write32(cx->mem, base + 0x24u, data2 + len2);
+        }
     }
     free(buf);
     return st;
@@ -3414,10 +3696,22 @@ static int shim_cxa_free_exception(void *user, QsCpu *cpu, QsGuestMemory *mem) {
 
 static int shim_cxa_throw(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsCxx *cx = (QsCxx *)user;
+    int st;
     if (cx == NULL || cx->sjlj == NULL) {
         return QS_ERR_UNSUPPORTED;
     }
-    return qs_sjlj_guest_throw(cx->sjlj, cpu, mem, cpu->r[0], cpu->r[1]);
+    if (getenv("QS_TRACE_SJ") != NULL) {
+        fprintf(stderr, "QS_THROW tid=%d exc=0x%08x type=0x%08x lr=0x%08x\n",
+                qs_threads_current(), (unsigned)cpu->r[0],
+                (unsigned)cpu->r[1], (unsigned)cpu->r[14]);
+        fflush(stderr);
+    }
+    st = qs_sjlj_guest_throw(cx->sjlj, cpu, mem, cpu->r[0], cpu->r[1]);
+    if (getenv("QS_TRACE_SJ") != NULL) {
+        fprintf(stderr, "QS_THROW_RET tid=%d st=%d\n", qs_threads_current(), st);
+        fflush(stderr);
+    }
+    return st;
 }
 
 static int shim_cxa_begin_catch(void *user, QsCpu *cpu, QsGuestMemory *mem) {
@@ -3443,6 +3737,11 @@ static int shim_cxa_rethrow(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsCxx *cx = (QsCxx *)user;
     if (cx == NULL || cx->sjlj == NULL) {
         return QS_ERR_UNSUPPORTED;
+    }
+    if (getenv("QS_TRACE_SJ") != NULL) {
+        fprintf(stderr, "QS_RETHROW tid=%d lr=0x%08x\n", qs_threads_current(),
+                (unsigned)cpu->r[14]);
+        fflush(stderr);
     }
     return qs_sjlj_guest_rethrow(cx->sjlj, cpu, mem);
 }
@@ -3794,8 +4093,24 @@ static int shim_cxx_noop_ret0(void *user, QsCpu *cpu, QsGuestMemory *mem) {
 
 static int shim_cxx_trap_terminate(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     (void)user;
-    (void)cpu;
     (void)mem;
+    if (getenv("QS_TRACE_SJ") != NULL) {
+        unsigned i;
+        fprintf(stderr, "QS_TERMINATE tid=%d lr=0x%08x sp=0x%08x r0=0x%08x r1=0x%08x\n",
+                qs_threads_current(), (unsigned)cpu->r[14],
+                (unsigned)cpu->r[13], (unsigned)cpu->r[0],
+                (unsigned)cpu->r[1]);
+        fprintf(stderr, "QS_TERM_STACK");
+        for (i = 0u; i < 24u && mem != NULL; i++) {
+            uint32_t v = 0u;
+            if (qs_mem_read32(mem, cpu->r[13] + i * 4u, &v) != QS_OK) {
+                break;
+            }
+            fprintf(stderr, " %08x", (unsigned)v);
+        }
+        fprintf(stderr, "\n");
+        fflush(stderr);
+    }
     return QS_ERR_UNSUPPORTED;
 }
 
@@ -3834,6 +4149,12 @@ void qs_cxx_init(QsCxx *cx, QsGuestMemory *mem, QsHeap *heap) {
 void qs_cxx_set_sjlj(QsCxx *cx, struct QsSjLjManager *m) {
     if (cx != NULL) {
         cx->sjlj = m;
+    }
+}
+
+void qs_cxx_set_vfs(QsCxx *cx, struct QsVfs *vfs) {
+    if (cx != NULL) {
+        cx->vfs = vfs;
     }
 }
 
@@ -4028,7 +4349,7 @@ int qs_cxx_register(QsImportBridge *b, QsCxx *cx) {
         {"__ZNSi4readEPci", shim_istream_read},
         {"__ZNSo5writeEPKci", shim_ostream_write},
         {"__ZNSo3putEc", shim_ostream_put},
-        {"__ZNSo5flushEv", shim_noop},
+        {"__ZNSo5flushEv", shim_ostream_flush},
         {"__ZNSo5seekpExSt12_Ios_Seekdir", shim_istream_seekg},
         {"__ZNSi5seekgExSt12_Ios_Seekdir", shim_istream_seekg},
         {"__ZNSi5tellgEv", shim_istream_tell},
@@ -4100,31 +4421,31 @@ int qs_cxx_register(QsImportBridge *b, QsCxx *cx) {
         {"__ZSt20__throw_out_of_rangePKc", shim_cxx_throw_range},
         {"__ZSt19__throw_logic_errorPKc", shim_cxx_throw_logic},
         {"__ZSt16__throw_bad_castv", shim_cxx_throw_logic},
-        {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEEC1Ev", shim_noop},
+        {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEEC1Ev", shim_fstream_ctor},
         {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEEC1EPKcSt13_Ios_Openmode",
-         shim_noop},
-        {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEED1Ev", shim_noop},
-        {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEED2Ev", shim_noop},
+         shim_ofstream_ctor_path},
+        {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEED1Ev", shim_fstream_dtor},
+        {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEED2Ev", shim_fstream_dtor},
         {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEE4openEPKcSt13_Ios_Openmode",
-         shim_noop},
-        {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEE5closeEv", shim_noop},
-        {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEEC1Ev", shim_noop},
+         shim_ofstream_open},
+        {"__ZNSt14basic_ofstreamIcSt11char_traitsIcEE5closeEv", shim_fstream_close},
+        {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEEC1Ev", shim_fstream_ctor},
         {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEEC1EPKcSt13_Ios_Openmode",
-         shim_noop},
-        {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEED1Ev", shim_noop},
-        {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEED2Ev", shim_noop},
+         shim_ifstream_ctor_path},
+        {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEED1Ev", shim_fstream_dtor},
+        {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEED2Ev", shim_fstream_dtor},
         {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEE4openEPKcSt13_Ios_Openmode",
-         shim_noop},
-        {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEE5closeEv", shim_noop},
+         shim_ifstream_open},
+        {"__ZNSt14basic_ifstreamIcSt11char_traitsIcEE5closeEv", shim_fstream_close},
         {"__ZNSt13basic_filebufIcSt11char_traitsIcEEC1Ev", shim_noop},
         {"__ZNSt13basic_filebufIcSt11char_traitsIcEED1Ev", shim_noop},
         {"__ZNSt13basic_filebufIcSt11char_traitsIcEED2Ev", shim_noop},
         {"__ZNSt13basic_filebufIcSt11char_traitsIcEE4openEPKcSt13_Ios_Openmode",
-         shim_noop},
-        {"__ZNSt13basic_filebufIcSt11char_traitsIcEE5closeEv", shim_noop},
-        {"__ZNKSt12__basic_fileIcE7is_openEv", shim_cxx_noop_ret0},
+         shim_ifstream_open},
+        {"__ZNSt13basic_filebufIcSt11char_traitsIcEE5closeEv", shim_fstream_close},
+        {"__ZNKSt12__basic_fileIcE7is_openEv", shim_fstream_is_open},
         {"__ZNKSt13basic_filebufIcSt11char_traitsIcEE7is_openEv",
-         shim_cxx_noop_ret0},
+         shim_fstream_is_open},
         {"__ZNKSt9basic_iosIcSt11char_traitsIcEE4failEv",
          shim_cxx_noop_ret0},
         {"__ZNKSt9basic_iosIcSt11char_traitsIcEE3eofEv",

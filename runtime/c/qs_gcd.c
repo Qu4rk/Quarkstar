@@ -129,6 +129,44 @@ static int gcd_enqueue(QsGcd *g, uint32_t queue, uint32_t block,
     return QS_ERR_TOO_MANY;
 }
 
+static int gcd_worker_is_stub(const QsGcd *g, uint32_t pc);
+
+/* Run a guest block to completion.  A block normally calls imports and other
+ * guest functions (for example a completion handler that sends an ObjC
+ * message), so a single dispatch call is not enough: run the same stub and
+ * dispatch loop as the host until the block returns to its zero link
+ * register. */
+static int gcd_run_guest_block(QsGcd *g, QsCpu *sub, uint32_t max_steps) {
+    uint32_t steps = 0u;
+    while (steps++ < max_steps) {
+        uint32_t pc = sub->r[15] & ~1u;
+        int st;
+        if (pc == 0u) {
+            return QS_OK;
+        }
+        if (gcd_worker_is_stub(g, pc)) {
+            st = qs_stub_call((QsLoadedImage *)g->image, g->imports, g->mem,
+                              sub, pc, pc);
+            if (st == QS_REDIRECT) {
+                continue;
+            }
+            if (st != QS_OK) {
+                return st;
+            }
+            sub->r[15] = sub->r[14] & ~1u;
+            continue;
+        }
+        st = qs_dispatch_call(g->dispatch, sub, pc);
+        if (st == QS_REDIRECT) {
+            continue;
+        }
+        if (st != QS_OK) {
+            return st;
+        }
+    }
+    return QS_ERR_TIMEOUT;
+}
+
 static int gcd_invoke_queue(QsGcd *g, QsCpu *cpu, uint32_t block,
                             uint32_t arg0, uint32_t queue) {
     uint32_t invoke = 0u;
@@ -147,9 +185,25 @@ static int gcd_invoke_queue(QsGcd *g, QsCpu *cpu, uint32_t block,
     sub.r[1] = 0u;
     sub.r[2] = 0u;
     sub.r[3] = 0u;
+    if (getenv("QS_TRACE_GCD") != NULL) {
+        fprintf(stderr, "QS_GCD_INVOKE block=0x%08x invoke=0x%08x arg0=0x%08x queue=0x%08x\n",
+                (unsigned)block, (unsigned)invoke, (unsigned)arg0, (unsigned)queue);
+        fflush(stderr);
+    }
     g->current_queue = queue;
-    st = qs_dispatch_call(g->dispatch, &sub, invoke & ~1u);
+    if (g->imports != NULL && g->image != NULL) {
+        sub.r[14] = 0u;
+        sub.r[15] = invoke & ~1u;
+        st = gcd_run_guest_block(g, &sub, 4000000u);
+    } else {
+        st = qs_dispatch_call(g->dispatch, &sub, invoke & ~1u);
+    }
     g->current_queue = saved_queue;
+    if (getenv("QS_TRACE_GCD") != NULL) {
+        fprintf(stderr, "QS_GCD_DONE block=0x%08x st=%d r0=0x%08x pc=0x%08x steps_ok=%d\n",
+                (unsigned)block, st, (unsigned)sub.r[0], (unsigned)sub.r[15], st == QS_OK);
+        fflush(stderr);
+    }
     if (st == QS_OK) {
         g->blocks_invoked++;
     }

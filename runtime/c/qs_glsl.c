@@ -7,8 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define G_MAX_UNIFORMS 48u
-#define G_MAX_VARYINGS 24u
+#define G_MAX_UNIFORMS 192u
+#define G_MAX_VARYINGS 48u
 #define G_MAX_ATTRS 16u
 #define G_MAX_GLOBALS 48u
 #define G_MAX_FUNCS 16u
@@ -34,7 +34,8 @@ enum {
     T_MAT2,
     T_MAT3,
     T_MAT4,
-    T_SAMPLER2D
+    T_SAMPLER2D,
+    T_SAMPLERCUBE
 };
 
 typedef struct GVal {
@@ -42,22 +43,26 @@ typedef struct GVal {
     float f[16];
 } GVal;
 
+#define G_NAME_CAP 64
+
 typedef struct QsGlslShader QsGlslShader;
 
 typedef struct GUniform {
-    char name[32];
+    char name[G_NAME_CAP];
     int type;
+    int array_size; /* >0 on the base element of a uniform array */
+    int hidden;     /* 1 for array elements after [0] */
 } GUniform;
 
 typedef struct GVarying {
-    char name[32];
+    char name[G_NAME_CAP];
     int type;
     int vs_def;
     int fs_def;
 } GVarying;
 
 typedef struct GAttr {
-    char name[32];
+    char name[G_NAME_CAP];
     int type;
 } GAttr;
 
@@ -84,6 +89,7 @@ static int type_comps(int t) {
     case T_INT:
     case T_BOOL:
     case T_SAMPLER2D:
+    case T_SAMPLERCUBE:
         return 1;
     case T_VEC2:
     case T_IVEC2:
@@ -148,6 +154,9 @@ static int type_from_name(const char *s) {
     if (strcmp(s, "sampler2D") == 0) {
         return T_SAMPLER2D;
     }
+    if (strcmp(s, "samplerCube") == 0) {
+        return T_SAMPLERCUBE;
+    }
     return -1;
 }
 
@@ -190,7 +199,7 @@ static int val_true(const GVal *v) {
         return 0;
     }
     if (v->type == T_BOOL || v->type == T_INT || v->type == T_FLOAT ||
-        v->type == T_SAMPLER2D) {
+        v->type == T_SAMPLER2D || v->type == T_SAMPLERCUBE) {
         return v->f[0] != 0.0f;
     }
     return v->f[0] != 0.0f;
@@ -222,7 +231,7 @@ enum { TK_EOF = 0, TK_ID, TK_NUM, TK_PUNCT };
 
 typedef struct Tok {
     int kind;
-    char text[48];
+    char text[G_NAME_CAP];
     float num;
     int line;
 } Tok;
@@ -325,7 +334,7 @@ static int lex_source(const char *src, uint32_t len, Tok *out, int cap,
         }
         if (lex_is_id_start(c)) {
             uint32_t start = lx.pos;
-            char buf[48];
+            char buf[G_NAME_CAP];
             size_t n;
             while (lx.pos < lx.len && lex_is_id_char(src[lx.pos])) {
                 lx.pos++;
@@ -451,13 +460,15 @@ typedef enum {
     E_BINARY,
     E_ASSIGN,
     E_TERNARY,
-    E_CALL
+    E_CALL,
+    E_INDEX,
+    E_INCDEC
 } EKind;
 
 typedef struct GExpr {
     EKind kind;
     int type_hint;
-    char text[48]; /* variable/function/operator/swizzle mask */
+    char text[G_NAME_CAP]; /* variable/function/operator/swizzle mask */
     float num;
     struct GExpr *a;
     struct GExpr *b;
@@ -473,7 +484,8 @@ typedef enum {
     S_IF,
     S_RETURN,
     S_WHILE,
-    S_FOR
+    S_FOR,
+    S_DISCARD
 } SKind;
 
 typedef struct GStmt {
@@ -485,25 +497,26 @@ typedef struct GStmt {
     GExpr *expr;
     GExpr *cond;
     GExpr *step;
-    char name[32];
+    char name[G_NAME_CAP];
     int vtype;
 } GStmt;
 
 typedef struct GVar {
-    char name[32];
+    char name[G_NAME_CAP];
     int kind; /* 0=global, 1=attribute, 2=uniform, 3=varying */
     int type;
     int slot;
+    int array_size; /* >0 for uniform arrays */
     int has_init;
     GExpr *init;
 } GVar;
 
 typedef struct GFunc {
-    char name[32];
+    char name[G_NAME_CAP];
     int ret_type;
     int nparams;
     int param_type[G_MAX_PARAMS];
-    char param_name[G_MAX_PARAMS][32];
+    char param_name[G_MAX_PARAMS][G_NAME_CAP];
     GStmt *body;
 } GFunc;
 
@@ -547,6 +560,13 @@ static void p_error(Parser *p, const char *fmt, const char *a, int b) {
         } else {
             snprintf(p->err, sizeof p->err, "line %d: %s", b, fmt);
         }
+    }
+}
+
+static void p_raw_error(Parser *p, const char *msg) {
+    if (!p->error) {
+        p->error = 1;
+        snprintf(p->err, sizeof p->err, "%s", msg != NULL ? msg : "");
     }
 }
 
@@ -633,7 +653,40 @@ static int intern_uniform(QsGlslProgram *prog, const char *name, int type) {
     snprintf(prog->uniforms[prog->uniform_count].name,
              sizeof prog->uniforms[prog->uniform_count].name, "%s", name);
     prog->uniforms[prog->uniform_count].type = type;
+    prog->uniforms[prog->uniform_count].array_size = 0;
+    prog->uniforms[prog->uniform_count].hidden = 0;
     return (int)prog->uniform_count++;
+}
+
+static int intern_uniform_array(QsGlslProgram *prog, const char *name,
+                                int type, int count) {
+    int base;
+    int i;
+    char elem[G_NAME_CAP];
+    if (count <= 0) {
+        return -1;
+    }
+    snprintf(elem, sizeof elem, "%s[0]", name);
+    for (base = 0; base < (int)prog->uniform_count; base++) {
+        if (prog->uniforms[base].hidden == 0 &&
+            strcmp(prog->uniforms[base].name, elem) == 0) {
+            return base;
+        }
+    }
+    if ((uint32_t)count > G_MAX_UNIFORMS - prog->uniform_count) {
+        return -1;
+    }
+    base = (int)prog->uniform_count;
+    for (i = 0; i < count; i++) {
+        snprintf(elem, sizeof elem, "%s[%d]", name, i);
+        snprintf(prog->uniforms[prog->uniform_count].name,
+                 sizeof prog->uniforms[prog->uniform_count].name, "%s", elem);
+        prog->uniforms[prog->uniform_count].type = type;
+        prog->uniforms[prog->uniform_count].array_size = i == 0 ? count : 0;
+        prog->uniforms[prog->uniform_count].hidden = i == 0 ? 0 : 1;
+        prog->uniform_count++;
+    }
+    return base;
 }
 
 static int intern_varying(QsGlslProgram *prog, const char *name, int type,
@@ -661,6 +714,48 @@ static int intern_varying(QsGlslProgram *prog, const char *name, int type,
     prog->varyings[prog->varying_count].vs_def = is_vertex ? 1 : 0;
     prog->varyings[prog->varying_count].fs_def = is_vertex ? 0 : 1;
     return (int)prog->varying_count++;
+}
+
+static int intern_varying_array(QsGlslProgram *prog, const char *name,
+                                int type, int count, int is_vertex) {
+    int base;
+    int i;
+    char elem[G_NAME_CAP];
+    if (count <= 0) {
+        return -1;
+    }
+    snprintf(elem, sizeof elem, "%s[0]", name);
+    for (base = 0; base < (int)prog->varying_count; base++) {
+        if (strcmp(prog->varyings[base].name, elem) == 0) {
+            for (i = 0; i < count; i++) {
+                uint32_t idx = (uint32_t)(base + i);
+                if (idx >= prog->varying_count ||
+                    prog->varyings[idx].type != type) {
+                    return -1;
+                }
+                if (is_vertex) {
+                    prog->varyings[idx].vs_def = 1;
+                } else {
+                    prog->varyings[idx].fs_def = 1;
+                }
+            }
+            return base;
+        }
+    }
+    if ((uint32_t)count > G_MAX_VARYINGS - prog->varying_count) {
+        return -1;
+    }
+    base = (int)prog->varying_count;
+    for (i = 0; i < count; i++) {
+        snprintf(elem, sizeof elem, "%s[%d]", name, i);
+        snprintf(prog->varyings[prog->varying_count].name,
+                 sizeof prog->varyings[prog->varying_count].name, "%s", elem);
+        prog->varyings[prog->varying_count].type = type;
+        prog->varyings[prog->varying_count].vs_def = is_vertex ? 1 : 0;
+        prog->varyings[prog->varying_count].fs_def = is_vertex ? 0 : 1;
+        prog->varying_count++;
+    }
+    return base;
 }
 
 static int intern_attr(QsGlslProgram *prog, const char *name, int type) {
@@ -716,7 +811,7 @@ static GExpr *parse_primary(Parser *p) {
         return e;
     }
     if (t->kind == TK_ID) {
-        char name[48];
+        char name[G_NAME_CAP];
         GExpr *e;
         snprintf(name, sizeof name, "%s", t->text);
         p->pos++;
@@ -824,26 +919,59 @@ static GExpr *parse_postfix(Parser *p) {
     if (e == NULL) {
         return NULL;
     }
-    while (accept(p, ".")) {
-        Tok *t = peek(p);
-        GExpr *sw;
-        if (t->kind != TK_ID || !is_swizzle_mask(t->text)) {
-            p_error(p, "bad swizzle '%s'", t->text, t->line);
-            return NULL;
+    for (;;) {
+        if (accept(p, ".")) {
+            Tok *t = peek(p);
+            GExpr *sw;
+            if (t->kind != TK_ID || !is_swizzle_mask(t->text)) {
+                p_error(p, "bad swizzle '%s'", t->text, t->line);
+                return NULL;
+            }
+            sw = expr_new(p, E_SWIZZLE);
+            if (sw == NULL) {
+                return NULL;
+            }
+            sw->a = e;
+            snprintf(sw->text, sizeof sw->text, "%s", t->text);
+            p->pos++;
+            e = sw;
+        } else if (accept(p, "[")) {
+            GExpr *idx;
+            GExpr *ix;
+            if (p->depth >= G_MAX_DEPTH) {
+                p_error(p, "expression nesting limit", NULL, peek(p)->line);
+                return NULL;
+            }
+            p->depth++;
+            idx = parse_expression(p);
+            p->depth--;
+            if (idx == NULL || !expect(p, "]")) {
+                return NULL;
+            }
+            ix = expr_new(p, E_INDEX);
+            if (ix == NULL) {
+                return NULL;
+            }
+            ix->a = e;
+            ix->b = idx;
+            e = ix;
+        } else {
+            break;
         }
-        sw = expr_new(p, E_SWIZZLE);
-        if (sw == NULL) {
-            return NULL;
-        }
-        sw->a = e;
-        snprintf(sw->text, sizeof sw->text, "%s", t->text);
-        p->pos++;
-        e = sw;
     }
-    if (accept(p, "[")) {
-        p_error(p, "array indexing is not supported by this GLSL subset",
-                NULL, peek(p)->line);
-        return NULL;
+    if (tok_is(p, "++") || tok_is(p, "--")) {
+        char op[8];
+        GExpr *u;
+        snprintf(op, sizeof op, "%.7s", peek(p)->text);
+        p->pos++;
+        u = expr_new(p, E_INCDEC);
+        if (u == NULL) {
+            return NULL;
+        }
+        snprintf(u->text, sizeof u->text, "%s", op);
+        u->a = e;
+        u->num = 1.0f; /* postfix: yields the previous value */
+        e = u;
     }
     return e;
 }
@@ -874,9 +1002,29 @@ static GExpr *parse_unary(Parser *p) {
         return e;
     }
     if (tok_is(p, "++") || tok_is(p, "--")) {
-        p_error(p, "increment/decrement is not supported by this subset", NULL,
-                peek(p)->line);
-        return NULL;
+        char op[8];
+        GExpr *e;
+        GExpr *a;
+        snprintf(op, sizeof op, "%.7s", peek(p)->text);
+        p->pos++;
+        if (p->depth >= G_MAX_DEPTH) {
+            p_error(p, "expression nesting limit", NULL, peek(p)->line);
+            return NULL;
+        }
+        p->depth++;
+        a = parse_unary(p);
+        p->depth--;
+        if (a == NULL) {
+            return NULL;
+        }
+        e = expr_new(p, E_INCDEC);
+        if (e == NULL) {
+            return NULL;
+        }
+        snprintf(e->text, sizeof e->text, "%s", op);
+        e->a = a;
+        e->num = 0.0f; /* prefix: yields the new value */
+        return e;
     }
     return parse_postfix(p);
 }
@@ -1162,7 +1310,7 @@ static GStmt *parse_statement(Parser *p) {
                         p->depth--;
                         return NULL;
                     }
-                    snprintf(d->name, sizeof d->name, "%.31s", nt->text);
+                    snprintf(d->name, sizeof d->name, "%s", nt->text);
                     p->pos++;
                     d->vtype = p->last_type;
                     if (accept(p, "=")) {
@@ -1237,10 +1385,15 @@ static GStmt *parse_statement(Parser *p) {
         }
         return s;
     }
-    if (tok_is(p, "discard")) {
-        p_error(p, "discard is not supported by this GLSL subset", NULL,
-                peek(p)->line);
-        return NULL;
+    if (accept(p, "discard")) {
+        GStmt *s = stmt_new(p, S_DISCARD);
+        if (s == NULL) {
+            return NULL;
+        }
+        if (!expect(p, ";")) {
+            return NULL;
+        }
+        return s;
     }
     if (is_qualifier(peek(p)->text) || is_type_token(peek(p)->text)) {
         int kind = 0;
@@ -1259,7 +1412,7 @@ static GStmt *parse_statement(Parser *p) {
                 p_error(p, "expected variable name", NULL, nt->line);
                 return NULL;
             }
-            snprintf(d->name, sizeof d->name, "%.31s", nt->text);
+            snprintf(d->name, sizeof d->name, "%s", nt->text);
             p->pos++;
             d->vtype = vtype;
             if (accept(p, "=")) {
@@ -1366,7 +1519,7 @@ static int parse_function_params(Parser *p, GFunc *fn) {
             return 0;
         }
         fn->param_type[fn->nparams] = t;
-        snprintf(fn->param_name[fn->nparams], sizeof fn->param_name[0], "%.31s",
+        snprintf(fn->param_name[fn->nparams], sizeof fn->param_name[0], "%s",
                  nt->text);
         fn->nparams++;
         p->pos++;
@@ -1385,6 +1538,7 @@ static int parse_global_decl(Parser *p, int kind, int type) {
         Tok *nt = peek(p);
         GExpr *init = NULL;
         int slot = -1;
+        int array_size = 0;
         if (nt->kind != TK_ID) {
             p_error(p, "expected global variable name", NULL, nt->line);
             return 0;
@@ -1395,6 +1549,28 @@ static int parse_global_decl(Parser *p, int kind, int type) {
                         nt->line);
                 return 0;
             }
+        } else if (kind == 0 && p->sh->nglobals >= G_MAX_GLOBALS) {
+            p_error(p, "global variable limit", NULL, nt->line);
+            return 0;
+        }
+        p->pos++;
+        if (accept(p, "[")) {
+            Tok *sz = peek(p);
+            if (sz->kind != TK_NUM || sz->num < 1.0f || sz->num > 128.0f) {
+                p_error(p, "expected array size", sz->text, sz->line);
+                return 0;
+            }
+            array_size = (int)sz->num;
+            p->pos++;
+            if (!expect(p, "]")) {
+                return 0;
+            }
+            if (kind != 2 && kind != 3) {
+                p_error(p, "unsupported array qualifier", NULL, nt->line);
+                return 0;
+            }
+        }
+        if (kind == 1) {
             slot = intern_attr(p->prog, nt->text, type);
             if (slot < 0) {
                 p_error(p, "attribute table full or type mismatch", NULL,
@@ -1402,24 +1578,26 @@ static int parse_global_decl(Parser *p, int kind, int type) {
                 return 0;
             }
         } else if (kind == 2) {
-            slot = intern_uniform(p->prog, nt->text, type);
+            slot = array_size > 0
+                       ? intern_uniform_array(p->prog, nt->text, type,
+                                              array_size)
+                       : intern_uniform(p->prog, nt->text, type);
             if (slot < 0) {
                 p_error(p, "uniform table full or type mismatch", NULL,
                         nt->line);
                 return 0;
             }
         } else if (kind == 3) {
-            slot = intern_varying(p->prog, nt->text, type, p->is_vertex);
+            slot = array_size > 0
+                       ? intern_varying_array(p->prog, nt->text, type,
+                                              array_size, p->is_vertex)
+                       : intern_varying(p->prog, nt->text, type, p->is_vertex);
             if (slot < 0) {
                 p_error(p, "varying table full or type mismatch", NULL,
                         nt->line);
                 return 0;
             }
-        } else if (kind == 0 && p->sh->nglobals >= G_MAX_GLOBALS) {
-            p_error(p, "global variable limit", NULL, nt->line);
-            return 0;
         }
-        p->pos++;
         if (accept(p, "=")) {
             init = parse_expression(p);
             if (init == NULL) {
@@ -1433,10 +1611,11 @@ static int parse_global_decl(Parser *p, int kind, int type) {
                 return 0;
             }
             memset(g, 0, sizeof *g);
-            snprintf(g->name, sizeof g->name, "%.31s", nt->text);
+            snprintf(g->name, sizeof g->name, "%s", nt->text);
             g->kind = kind;
             g->type = type;
             g->slot = slot;
+            g->array_size = array_size;
             g->has_init = init != NULL ? 1 : 0;
             g->init = init;
             p->sh->nglobals++;
@@ -1451,21 +1630,1139 @@ static int parse_global_decl(Parser *p, int kind, int type) {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* GLSL ES preprocessor (subset)                                       */
+/* ------------------------------------------------------------------ */
+
+#define G_MAX_MACROS 96u
+#define G_MAX_MACRO_NAME 64u
+#define G_MAX_MACRO_BODY 256u
+#define G_MAX_MACRO_PARAMS 8u
+#define G_MAX_COND 24
+#define G_MAX_PRE_DEPTH 32
+#define G_MAX_PRE_OUT (512u * 1024u)
+
+typedef struct GPreMacro {
+    char name[G_MAX_MACRO_NAME];
+    char body[G_MAX_MACRO_BODY];
+    int nparams; /* -1 = object-like, >= 0 = function-like */
+    char params[G_MAX_MACRO_PARAMS][24];
+} GPreMacro;
+
+typedef struct GPreCond {
+    int parent_active;
+    int active;
+    int taken;
+    int else_seen;
+} GPreCond;
+
+typedef struct GPre {
+    GPreMacro macros[G_MAX_MACROS];
+    uint32_t nmacros;
+    GPreCond cond[G_MAX_COND];
+    int ncond;
+    int error;
+    char err[QS_GLSL_LOG_MAX];
+} GPre;
+
+typedef struct GStr {
+    char *data;
+    uint32_t len;
+    uint32_t cap;
+    int oom;
+} GStr;
+
+static void gstr_init(GStr *s) {
+    s->data = NULL;
+    s->len = 0u;
+    s->cap = 0u;
+    s->oom = 0;
+}
+
+static void gstr_free(GStr *s) {
+    free(s->data);
+    s->data = NULL;
+    s->len = 0u;
+    s->cap = 0u;
+    s->oom = 0;
+}
+
+static int gstr_reserve(GStr *s, uint32_t need) {
+    uint32_t cap;
+    char *nd;
+    if (s->oom) {
+        return 0;
+    }
+    if (need > G_MAX_PRE_OUT) {
+        s->oom = 1;
+        return 0;
+    }
+    if (need <= s->cap) {
+        return 1;
+    }
+    cap = s->cap == 0u ? 256u : s->cap;
+    while (cap < need) {
+        cap *= 2u;
+    }
+    if (cap > G_MAX_PRE_OUT) {
+        cap = G_MAX_PRE_OUT;
+    }
+    if (need > cap) {
+        s->oom = 1;
+        return 0;
+    }
+    nd = (char *)realloc(s->data, cap);
+    if (nd == NULL) {
+        s->oom = 1;
+        return 0;
+    }
+    s->data = nd;
+    s->cap = cap;
+    return 1;
+}
+
+static int gstr_add(GStr *s, const char *p, uint32_t n) {
+    if (n == 0u) {
+        return 1;
+    }
+    if (!gstr_reserve(s, s->len + n)) {
+        return 0;
+    }
+    memcpy(s->data + s->len, p, n);
+    s->len += n;
+    return 1;
+}
+
+static int gstr_addc(GStr *s, char c) {
+    return gstr_add(s, &c, 1u);
+}
+
+static int gstr_terminate(GStr *s) {
+    if (!gstr_reserve(s, s->len + 1u)) {
+        return 0;
+    }
+    s->data[s->len] = '\0';
+    return 1;
+}
+
+static int pre_id_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+static int pre_id_char(char c) {
+    return pre_id_start(c) || (c >= '0' && c <= '9');
+}
+
+static int pre_fail(GPre *p, int line, const char *msg, const char *arg) {
+    if (!p->error) {
+        p->error = 1;
+        if (arg != NULL) {
+            snprintf(p->err, sizeof p->err, "preprocessor line %d: %s %s",
+                     line, msg, arg);
+        } else {
+            snprintf(p->err, sizeof p->err, "preprocessor line %d: %s", line,
+                     msg);
+        }
+    }
+    return 0;
+}
+
+static int pre_macro_find(GPre *p, const char *name) {
+    uint32_t i;
+    for (i = 0u; i < p->nmacros; i++) {
+        if (p->macros[i].name[0] != '\0' &&
+            strcmp(p->macros[i].name, name) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static int pre_macro_store(GPre *p, const GPreMacro *src, int line) {
+    int idx = pre_macro_find(p, src->name);
+    if (idx < 0) {
+        if (p->nmacros >= G_MAX_MACROS) {
+            return pre_fail(p, line, "macro table full", NULL);
+        }
+        idx = (int)p->nmacros++;
+    }
+    p->macros[idx] = *src;
+    return 1;
+}
+
+static void pre_macro_add(GPre *p, const char *name, const char *body) {
+    GPreMacro m;
+    memset(&m, 0, sizeof m);
+    snprintf(m.name, sizeof m.name, "%s", name);
+    snprintf(m.body, sizeof m.body, "%s", body);
+    m.nparams = -1;
+    (void)pre_macro_store(p, &m, 0);
+}
+
+static int pre_is_disabled(const char **dis, int ndis, const char *name) {
+    int i;
+    for (i = 0; i < ndis; i++) {
+        if (strcmp(dis[i], name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int pre_expand(GPre *p, const char *in, uint32_t in_len,
+                      const char **dis, int ndis, int depth, GStr *out,
+                      int line) {
+    uint32_t i = 0u;
+    if (depth > G_MAX_PRE_DEPTH) {
+        return pre_fail(p, line, "macro expansion depth limit", NULL);
+    }
+    while (i < in_len && !p->error) {
+        char c = in[i];
+        if (pre_id_start(c)) {
+            uint32_t st = i;
+            char id[G_MAX_MACRO_NAME];
+            uint32_t n;
+            int mi;
+            i++;
+            while (i < in_len && pre_id_char(in[i])) {
+                i++;
+            }
+            n = i - st;
+            if (n >= sizeof id) {
+                gstr_add(out, in + st, n);
+                continue;
+            }
+            memcpy(id, in + st, n);
+            id[n] = '\0';
+            mi = pre_macro_find(p, id);
+            if (mi >= 0 && !pre_is_disabled(dis, ndis, id)) {
+                GPreMacro *m = &p->macros[mi];
+                if (m->nparams < 0) {
+                    const char *nd[G_MAX_PRE_DEPTH + 2];
+                    int k;
+                    if (ndis >= G_MAX_PRE_DEPTH + 1) {
+                        return pre_fail(p, line, "macro expansion depth limit",
+                                        NULL);
+                    }
+                    for (k = 0; k < ndis; k++) {
+                        nd[k] = dis[k];
+                    }
+                    nd[ndis] = m->name;
+                    if (!pre_expand(p, m->body,
+                                    (uint32_t)strlen(m->body), nd, ndis + 1,
+                                    depth + 1, out, line)) {
+                        return 0;
+                    }
+                } else {
+                    uint32_t j = i;
+                    while (j < in_len && (in[j] == ' ' || in[j] == '\t')) {
+                        j++;
+                    }
+                    if (j < in_len && in[j] == '(') {
+                        const char *args[G_MAX_MACRO_PARAMS];
+                        uint32_t alen[G_MAX_MACRO_PARAMS];
+                        int nargs = 0;
+                        uint32_t k = j + 1u;
+                        int closed = 0;
+                        while (k < in_len &&
+                               (in[k] == ' ' || in[k] == '\t')) {
+                            k++;
+                        }
+                        if (k < in_len && in[k] == ')') {
+                            k++;
+                            closed = 1;
+                            if (m->nparams == 1) {
+                                args[0] = in + k;
+                                alen[0] = 0u;
+                                nargs = 1;
+                            }
+                        } else {
+                            for (;;) {
+                                uint32_t ast, aend;
+                                int pdepth = 0;
+                                if (nargs >= m->nparams) {
+                                    return pre_fail(p, line,
+                                                    "too many macro arguments",
+                                                    id);
+                                }
+                                ast = k;
+                                while (k < in_len) {
+                                    char ch = in[k];
+                                    if (ch == '(') {
+                                        pdepth++;
+                                        k++;
+                                        continue;
+                                    }
+                                    if (ch == ')') {
+                                        if (pdepth == 0) {
+                                            break;
+                                        }
+                                        pdepth--;
+                                        k++;
+                                        continue;
+                                    }
+                                    if (ch == ',' && pdepth == 0) {
+                                        break;
+                                    }
+                                    k++;
+                                }
+                                if (k >= in_len) {
+                                    return pre_fail(p, line,
+                                                    "unterminated macro arguments",
+                                                    id);
+                                }
+                                aend = k;
+                                while (ast < aend &&
+                                       (in[ast] == ' ' || in[ast] == '\t' ||
+                                        in[ast] == '\r' || in[ast] == '\n')) {
+                                    ast++;
+                                }
+                                while (aend > ast &&
+                                       (in[aend - 1u] == ' ' ||
+                                        in[aend - 1u] == '\t' ||
+                                        in[aend - 1u] == '\r' ||
+                                        in[aend - 1u] == '\n')) {
+                                    aend--;
+                                }
+                                args[nargs] = in + ast;
+                                alen[nargs] = aend - ast;
+                                nargs++;
+                                if (in[k] == ',') {
+                                    k++;
+                                    continue;
+                                }
+                                k++;
+                                closed = 1;
+                                break;
+                            }
+                        }
+                        if (!closed) {
+                            return pre_fail(p, line,
+                                            "unterminated macro invocation", id);
+                        }
+                        if (nargs != m->nparams) {
+                            return pre_fail(p, line,
+                                            "macro argument count mismatch", id);
+                        }
+                        {
+                            GStr sub;
+                            const char *nd[G_MAX_PRE_DEPTH + 2];
+                            const char *body = m->body;
+                            uint32_t blen = (uint32_t)strlen(body);
+                            uint32_t bi = 0u;
+                            int kk;
+                            gstr_init(&sub);
+                            while (bi < blen) {
+                                char bc = body[bi];
+                                if (pre_id_start(bc)) {
+                                    uint32_t bs = bi;
+                                    char pid[24];
+                                    int pi;
+                                    bi++;
+                                    while (bi < blen && pre_id_char(body[bi])) {
+                                        bi++;
+                                    }
+                                    if (bi - bs < sizeof pid) {
+                                        memcpy(pid, body + bs, bi - bs);
+                                        pid[bi - bs] = '\0';
+                                        for (pi = 0; pi < m->nparams; pi++) {
+                                            if (strcmp(pid, m->params[pi]) == 0) {
+                                                gstr_add(&sub, args[pi],
+                                                         alen[pi]);
+                                                break;
+                                            }
+                                        }
+                                    } else {
+                                        pi = m->nparams;
+                                    }
+                                    if (pi >= m->nparams) {
+                                        gstr_add(&sub, body + bs, bi - bs);
+                                    }
+                                } else {
+                                    gstr_addc(&sub, bc);
+                                    bi++;
+                                }
+                            }
+                            i = k;
+                            if (sub.oom || ndis >= G_MAX_PRE_DEPTH + 1) {
+                                gstr_free(&sub);
+                                return pre_fail(p, line,
+                                                sub.oom
+                                                    ? "preprocessor output limit"
+                                                    : "macro expansion depth limit",
+                                                NULL);
+                            }
+                            for (kk = 0; kk < ndis; kk++) {
+                                nd[kk] = dis[kk];
+                            }
+                            nd[ndis] = m->name;
+                            {
+                                int ok = pre_expand(
+                                    p, sub.data != NULL ? sub.data : "",
+                                    sub.len, nd, ndis + 1, depth + 1, out,
+                                    line);
+                                gstr_free(&sub);
+                                if (!ok) {
+                                    return 0;
+                                }
+                            }
+                            continue;
+                        }
+                    } else {
+                        gstr_add(out, id, n);
+                    }
+                }
+            } else {
+                gstr_add(out, id, n);
+            }
+        } else {
+            gstr_addc(out, c);
+            i++;
+        }
+    }
+    if (out->oom) {
+        return pre_fail(p, line, "preprocessor output limit", NULL);
+    }
+    return !p->error;
+}
+
+static int pre_defined_subst(GPre *p, const char *e, uint32_t len, GStr *out,
+                             int line) {
+    uint32_t i = 0u;
+    while (i < len) {
+        char c = e[i];
+        if (pre_id_start(c)) {
+            uint32_t st = i;
+            uint32_t n;
+            i++;
+            while (i < len && pre_id_char(e[i])) {
+                i++;
+            }
+            n = i - st;
+            if (n == 7u && memcmp(e + st, "defined", 7u) == 0) {
+                uint32_t j = i;
+                char nm[G_MAX_MACRO_NAME];
+                uint32_t nn = 0u;
+                int paren = 0;
+                while (j < len && (e[j] == ' ' || e[j] == '\t')) {
+                    j++;
+                }
+                if (j < len && e[j] == '(') {
+                    paren = 1;
+                    j++;
+                    while (j < len && (e[j] == ' ' || e[j] == '\t')) {
+                        j++;
+                    }
+                }
+                while (j < len && pre_id_char(e[j]) &&
+                       nn + 1u < sizeof nm) {
+                    nm[nn++] = e[j++];
+                }
+                nm[nn] = '\0';
+                if (paren) {
+                    while (j < len && (e[j] == ' ' || e[j] == '\t')) {
+                        j++;
+                    }
+                    if (j < len && e[j] == ')') {
+                        j++;
+                    }
+                }
+                if (nn == 0u) {
+                    return pre_fail(p, line, "bad defined() in #if", NULL);
+                }
+                i = j;
+                gstr_addc(out, pre_macro_find(p, nm) >= 0 ? '1' : '0');
+            } else {
+                gstr_add(out, e + st, n);
+            }
+        } else {
+            gstr_addc(out, c);
+            i++;
+        }
+    }
+    if (out->oom) {
+        return pre_fail(p, line, "preprocessor output limit", NULL);
+    }
+    return 1;
+}
+
+typedef struct CondP {
+    const char *s;
+    uint32_t len;
+    uint32_t pos;
+    int err;
+} CondP;
+
+static void cond_skip(CondP *c) {
+    while (c->pos < c->len &&
+           (c->s[c->pos] == ' ' || c->s[c->pos] == '\t' ||
+            c->s[c->pos] == '\r' || c->s[c->pos] == '\n')) {
+        c->pos++;
+    }
+}
+
+static long long cond_expr(CondP *c);
+
+static long long cond_primary(CondP *c) {
+    cond_skip(c);
+    if (c->pos >= c->len) {
+        c->err = 1;
+        return 0;
+    }
+    if (c->s[c->pos] == '(') {
+        long long v;
+        c->pos++;
+        v = cond_expr(c);
+        cond_skip(c);
+        if (c->pos < c->len && c->s[c->pos] == ')') {
+            c->pos++;
+        } else {
+            c->err = 1;
+        }
+        return v;
+    }
+    if (c->s[c->pos] == '-' || c->s[c->pos] == '+' ||
+        c->s[c->pos] == '!' || c->s[c->pos] == '~') {
+        char op = c->s[c->pos++];
+        long long v = cond_primary(c);
+        if (op == '-') {
+            return -v;
+        }
+        if (op == '!') {
+            return !v;
+        }
+        if (op == '~') {
+            return ~v;
+        }
+        return v;
+    }
+    if (c->s[c->pos] >= '0' && c->s[c->pos] <= '9') {
+        char *endp = NULL;
+        long long v = strtoll(c->s + c->pos, &endp, 0);
+        if (endp == c->s + c->pos) {
+            c->err = 1;
+            return 0;
+        }
+        c->pos = (uint32_t)(endp - c->s);
+        while (c->pos < c->len &&
+               (c->s[c->pos] == 'u' || c->s[c->pos] == 'U' ||
+                c->s[c->pos] == 'l' || c->s[c->pos] == 'L')) {
+            c->pos++;
+        }
+        return v;
+    }
+    if (pre_id_start(c->s[c->pos])) {
+        while (c->pos < c->len && pre_id_char(c->s[c->pos])) {
+            c->pos++;
+        }
+        return 0;
+    }
+    c->err = 1;
+    return 0;
+}
+
+static long long cond_mul(CondP *c) {
+    long long v = cond_primary(c);
+    for (;;) {
+        char op;
+        cond_skip(c);
+        if (c->pos >= c->len) {
+            return v;
+        }
+        op = c->s[c->pos];
+        if (op != '*' && op != '/' && op != '%') {
+            return v;
+        }
+        c->pos++;
+        {
+            long long r = cond_primary(c);
+            if (op == '*') {
+                v = v * r;
+            } else if (r == 0) {
+                v = 0;
+            } else if (op == '/') {
+                v = v / r;
+            } else {
+                v = v % r;
+            }
+        }
+    }
+}
+
+static long long cond_add(CondP *c) {
+    long long v = cond_mul(c);
+    for (;;) {
+        char op;
+        cond_skip(c);
+        if (c->pos >= c->len) {
+            return v;
+        }
+        op = c->s[c->pos];
+        if (op != '+' && op != '-') {
+            return v;
+        }
+        c->pos++;
+        {
+            long long r = cond_mul(c);
+            v = op == '+' ? v + r : v - r;
+        }
+    }
+}
+
+static long long cond_shift(CondP *c) {
+    long long v = cond_add(c);
+    for (;;) {
+        cond_skip(c);
+        if (c->pos + 1u < c->len && c->s[c->pos] == '<' &&
+            c->s[c->pos + 1u] == '<') {
+            long long r;
+            c->pos += 2u;
+            r = cond_add(c);
+            v = (r >= 0 && r < 63) ? (v << r) : 0;
+        } else if (c->pos + 1u < c->len && c->s[c->pos] == '>' &&
+                   c->s[c->pos + 1u] == '>') {
+            long long r;
+            c->pos += 2u;
+            r = cond_add(c);
+            v = (r >= 0 && r < 63) ? (v >> r) : 0;
+        } else {
+            return v;
+        }
+    }
+}
+
+static long long cond_rel(CondP *c) {
+    long long v = cond_shift(c);
+    for (;;) {
+        cond_skip(c);
+        if (c->pos + 1u < c->len &&
+            ((c->s[c->pos] == '<' && c->s[c->pos + 1u] == '=') ||
+             (c->s[c->pos] == '>' && c->s[c->pos + 1u] == '='))) {
+            char op = c->s[c->pos];
+            long long r;
+            c->pos += 2u;
+            r = cond_shift(c);
+            v = op == '<' ? v <= r : v >= r;
+        } else if (c->pos < c->len &&
+                   (c->s[c->pos] == '<' || c->s[c->pos] == '>')) {
+            char op = c->s[c->pos];
+            long long r;
+            c->pos++;
+            r = cond_shift(c);
+            v = op == '<' ? v < r : v > r;
+        } else {
+            return v;
+        }
+    }
+}
+
+static long long cond_eq(CondP *c) {
+    long long v = cond_rel(c);
+    for (;;) {
+        cond_skip(c);
+        if (c->pos + 1u < c->len &&
+            (c->s[c->pos] == '=' || c->s[c->pos] == '!') &&
+            c->s[c->pos + 1u] == '=') {
+            char op = c->s[c->pos];
+            long long r;
+            c->pos += 2u;
+            r = cond_rel(c);
+            v = op == '=' ? v == r : v != r;
+        } else {
+            return v;
+        }
+    }
+}
+
+static long long cond_band(CondP *c) {
+    long long v = cond_eq(c);
+    for (;;) {
+        cond_skip(c);
+        if (c->pos < c->len && c->s[c->pos] == '&' &&
+            !(c->pos + 1u < c->len && c->s[c->pos + 1u] == '&')) {
+            c->pos++;
+            v = v & cond_eq(c);
+        } else {
+            return v;
+        }
+    }
+}
+
+static long long cond_bxor(CondP *c) {
+    long long v = cond_band(c);
+    for (;;) {
+        cond_skip(c);
+        if (c->pos < c->len && c->s[c->pos] == '^') {
+            c->pos++;
+            v = v ^ cond_band(c);
+        } else {
+            return v;
+        }
+    }
+}
+
+static long long cond_bor(CondP *c) {
+    long long v = cond_bxor(c);
+    for (;;) {
+        cond_skip(c);
+        if (c->pos < c->len && c->s[c->pos] == '|' &&
+            !(c->pos + 1u < c->len && c->s[c->pos + 1u] == '|')) {
+            c->pos++;
+            v = v | cond_bxor(c);
+        } else {
+            return v;
+        }
+    }
+}
+
+static long long cond_and(CondP *c) {
+    long long v = cond_bor(c);
+    for (;;) {
+        cond_skip(c);
+        if (c->pos + 1u < c->len && c->s[c->pos] == '&' &&
+            c->s[c->pos + 1u] == '&') {
+            long long r;
+            c->pos += 2u;
+            r = cond_bor(c);
+            v = (v != 0) && (r != 0);
+        } else {
+            return v;
+        }
+    }
+}
+
+static long long cond_expr(CondP *c) {
+    long long v = cond_and(c);
+    for (;;) {
+        cond_skip(c);
+        if (c->pos + 1u < c->len && c->s[c->pos] == '|' &&
+            c->s[c->pos + 1u] == '|') {
+            long long r;
+            c->pos += 2u;
+            r = cond_and(c);
+            v = (v != 0) || (r != 0);
+        } else {
+            return v;
+        }
+    }
+}
+
+static int pre_eval_if(GPre *p, const char *expr, uint32_t len, int line,
+                       int *out) {
+    GStr d, ex;
+    CondP cp;
+    long long v;
+    gstr_init(&d);
+    gstr_init(&ex);
+    if (!pre_defined_subst(p, expr, len, &d, line)) {
+        gstr_free(&d);
+        gstr_free(&ex);
+        return 0;
+    }
+    if (!pre_expand(p, d.data != NULL ? d.data : "", d.len, NULL, 0, 0, &ex,
+                    line)) {
+        gstr_free(&d);
+        gstr_free(&ex);
+        return 0;
+    }
+    gstr_free(&d);
+    if (ex.oom || !gstr_terminate(&ex)) {
+        gstr_free(&ex);
+        return pre_fail(p, line, "preprocessor output limit", NULL);
+    }
+    memset(&cp, 0, sizeof cp);
+    cp.s = ex.data;
+    cp.len = ex.len;
+    v = cond_expr(&cp);
+    cond_skip(&cp);
+    if (cp.err || cp.pos != cp.len) {
+        gstr_free(&ex);
+        return pre_fail(p, line, "bad #if expression", NULL);
+    }
+    gstr_free(&ex);
+    *out = v != 0;
+    return 1;
+}
+
+static int pre_active(GPre *p) {
+    return p->ncond == 0 ? 1 : p->cond[p->ncond - 1].active;
+}
+
+static int pre_handle_directive(GPre *p, const char *s, uint32_t len,
+                                int line) {
+    uint32_t i = 0u;
+    char word[32];
+    uint32_t wn = 0u;
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) {
+        i++;
+    }
+    while (i < len && pre_id_char(s[i]) && wn + 1u < sizeof word) {
+        word[wn++] = s[i++];
+    }
+    word[wn] = '\0';
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) {
+        i++;
+    }
+    if (strcmp(word, "if") == 0 || strcmp(word, "ifdef") == 0 ||
+        strcmp(word, "ifndef") == 0) {
+        int parent = pre_active(p);
+        int cval = 0;
+        GPreCond *c;
+        if (p->ncond >= G_MAX_COND) {
+            return pre_fail(p, line, "conditional nesting limit", NULL);
+        }
+        if (parent) {
+            if (strcmp(word, "if") == 0) {
+                int v = 0;
+                if (!pre_eval_if(p, s + i, len - i, line, &v)) {
+                    return 0;
+                }
+                cval = v;
+            } else {
+                char nm[G_MAX_MACRO_NAME];
+                uint32_t nn = 0u;
+                uint32_t j = i;
+                while (j < len && pre_id_char(s[j]) &&
+                       nn + 1u < sizeof nm) {
+                    nm[nn++] = s[j++];
+                }
+                nm[nn] = '\0';
+                if (nn == 0u) {
+                    return pre_fail(p, line, "missing macro name", NULL);
+                }
+                cval = pre_macro_find(p, nm) >= 0;
+                if (strcmp(word, "ifndef") == 0) {
+                    cval = !cval;
+                }
+            }
+        }
+        c = &p->cond[p->ncond++];
+        c->parent_active = parent;
+        c->active = parent && cval;
+        c->taken = c->active;
+        c->else_seen = 0;
+        return 1;
+    }
+    if (strcmp(word, "elif") == 0) {
+        GPreCond *c;
+        int v = 0;
+        if (p->ncond <= 0) {
+            return pre_fail(p, line, "#elif without #if", NULL);
+        }
+        c = &p->cond[p->ncond - 1];
+        if (c->else_seen) {
+            return pre_fail(p, line, "#elif after #else", NULL);
+        }
+        if (c->parent_active && !c->taken) {
+            if (!pre_eval_if(p, s + i, len - i, line, &v)) {
+                return 0;
+            }
+            c->active = v;
+            c->taken = v;
+        } else {
+            c->active = 0;
+        }
+        return 1;
+    }
+    if (strcmp(word, "else") == 0) {
+        GPreCond *c;
+        if (p->ncond <= 0) {
+            return pre_fail(p, line, "#else without #if", NULL);
+        }
+        c = &p->cond[p->ncond - 1];
+        if (c->else_seen) {
+            return pre_fail(p, line, "duplicate #else", NULL);
+        }
+        c->else_seen = 1;
+        c->active = c->parent_active && !c->taken;
+        c->taken = 1;
+        return 1;
+    }
+    if (strcmp(word, "endif") == 0) {
+        if (p->ncond <= 0) {
+            return pre_fail(p, line, "#endif without #if", NULL);
+        }
+        p->ncond--;
+        return 1;
+    }
+    if (!pre_active(p)) {
+        return 1;
+    }
+    if (strcmp(word, "define") == 0) {
+        const char *d = s + i;
+        uint32_t dl = len - i;
+        uint32_t k = 0u;
+        GPreMacro m;
+        memset(&m, 0, sizeof m);
+        if (k >= dl || !pre_id_start(d[k])) {
+            return pre_fail(p, line, "bad #define name", NULL);
+        }
+        {
+            uint32_t ns = k;
+            while (k < dl && pre_id_char(d[k])) {
+                k++;
+            }
+            if (k - ns >= sizeof m.name) {
+                return pre_fail(p, line, "macro name too long", NULL);
+            }
+            memcpy(m.name, d + ns, k - ns);
+            m.name[k - ns] = '\0';
+        }
+        m.nparams = -1;
+        if (k < dl && d[k] == '(') {
+            k++;
+            m.nparams = 0;
+            while (k < dl && (d[k] == ' ' || d[k] == '\t')) {
+                k++;
+            }
+            if (k < dl && d[k] == ')') {
+                k++;
+            } else {
+                for (;;) {
+                    uint32_t ps;
+                    while (k < dl && (d[k] == ' ' || d[k] == '\t')) {
+                        k++;
+                    }
+                    if (k >= dl || !pre_id_start(d[k])) {
+                        return pre_fail(p, line, "bad macro parameter", NULL);
+                    }
+                    ps = k;
+                    while (k < dl && pre_id_char(d[k])) {
+                        k++;
+                    }
+                    if (m.nparams >= (int)G_MAX_MACRO_PARAMS) {
+                        return pre_fail(p, line, "too many macro parameters",
+                                        NULL);
+                    }
+                    if (k - ps >= sizeof m.params[0]) {
+                        return pre_fail(p, line, "macro parameter name too long",
+                                        NULL);
+                    }
+                    memcpy(m.params[m.nparams], d + ps, k - ps);
+                    m.params[m.nparams][k - ps] = '\0';
+                    m.nparams++;
+                    while (k < dl && (d[k] == ' ' || d[k] == '\t')) {
+                        k++;
+                    }
+                    if (k < dl && d[k] == ',') {
+                        k++;
+                        continue;
+                    }
+                    if (k < dl && d[k] == ')') {
+                        k++;
+                        break;
+                    }
+                    return pre_fail(p, line, "bad macro parameter list", NULL);
+                }
+            }
+        }
+        while (k < dl && (d[k] == ' ' || d[k] == '\t')) {
+            k++;
+        }
+        {
+            uint32_t be = dl;
+            while (be > k && (d[be - 1u] == ' ' || d[be - 1u] == '\t' ||
+                              d[be - 1u] == '\r')) {
+                be--;
+            }
+            if (be - k >= sizeof m.body) {
+                return pre_fail(p, line, "macro body too long", NULL);
+            }
+            memcpy(m.body, d + k, be - k);
+            m.body[be - k] = '\0';
+        }
+        return pre_macro_store(p, &m, line);
+    }
+    if (strcmp(word, "undef") == 0) {
+        char nm[G_MAX_MACRO_NAME];
+        uint32_t nn = 0u;
+        uint32_t j = i;
+        int idx;
+        while (j < len && pre_id_char(s[j]) && nn + 1u < sizeof nm) {
+            nm[nn++] = s[j++];
+        }
+        nm[nn] = '\0';
+        if (nn == 0u) {
+            return pre_fail(p, line, "missing #undef name", NULL);
+        }
+        idx = pre_macro_find(p, nm);
+        if (idx >= 0) {
+            p->macros[idx].name[0] = '\0';
+        }
+        return 1;
+    }
+    if (strcmp(word, "error") == 0) {
+        char msg[80];
+        uint32_t n = len - i;
+        if (n >= sizeof msg) {
+            n = sizeof msg - 1u;
+        }
+        memcpy(msg, s + i, n);
+        msg[n] = '\0';
+        return pre_fail(p, line, "#error", msg);
+    }
+    if (strcmp(word, "version") == 0 || strcmp(word, "extension") == 0 ||
+        strcmp(word, "pragma") == 0 || strcmp(word, "line") == 0) {
+        return 1;
+    }
+    return pre_fail(p, line, "unknown preprocessor directive", word);
+}
+
+static int preprocess_source(const char *src, uint32_t len, int is_vertex,
+                             char **out_buf, uint32_t *out_len, char *err,
+                             uint32_t err_cap) {
+    GPre p;
+    GStr clean, out;
+    uint32_t i;
+    int line = 0;
+    memset(&p, 0, sizeof p);
+    gstr_init(&clean);
+    gstr_init(&out);
+    pre_macro_add(&p, "GL_ES", "1");
+    pre_macro_add(&p, "__VERSION__", "100");
+    if (!is_vertex) {
+        pre_macro_add(&p, "GL_FRAGMENT_PRECISION_HIGH", "1");
+    }
+    i = 0u;
+    while (i < len) {
+        char c = src[i];
+        if (c == '\\' && i + 1u < len && src[i + 1u] == '\n') {
+            i += 2u;
+            continue;
+        }
+        if (c == '\\' && i + 2u < len && src[i + 1u] == '\r' &&
+            src[i + 2u] == '\n') {
+            i += 3u;
+            continue;
+        }
+        if (c == '\r') {
+            gstr_addc(&clean, ' ');
+            i++;
+            continue;
+        }
+        if (c == '/' && i + 1u < len && src[i + 1u] == '/') {
+            i += 2u;
+            while (i < len && src[i] != '\n') {
+                i++;
+            }
+            continue;
+        }
+        if (c == '/' && i + 1u < len && src[i + 1u] == '*') {
+            i += 2u;
+            while (i + 1u < len &&
+                   !(src[i] == '*' && src[i + 1u] == '/')) {
+                if (src[i] == '\n') {
+                    gstr_addc(&clean, '\n');
+                }
+                i++;
+            }
+            if (i + 1u >= len) {
+                snprintf(err, err_cap, "unterminated block comment");
+                gstr_free(&clean);
+                gstr_free(&out);
+                return 0;
+            }
+            gstr_addc(&clean, ' ');
+            i += 2u;
+            continue;
+        }
+        gstr_addc(&clean, c);
+        i++;
+    }
+    if (clean.oom) {
+        snprintf(err, err_cap, "preprocessor output limit");
+        gstr_free(&clean);
+        gstr_free(&out);
+        return 0;
+    }
+    {
+        uint32_t pos = 0u;
+        uint32_t clen = clean.len;
+        while (pos <= clen) {
+            uint32_t end = pos;
+            uint32_t ls;
+            while (end < clen && clean.data[end] != '\n') {
+                end++;
+            }
+            line++;
+            ls = pos;
+            while (ls < end &&
+                   (clean.data[ls] == ' ' || clean.data[ls] == '\t')) {
+                ls++;
+            }
+            if (ls < end && clean.data[ls] == '#') {
+                if (!pre_handle_directive(&p, clean.data + ls + 1u,
+                                          end - ls - 1u, line)) {
+                    break;
+                }
+                gstr_addc(&out, '\n');
+            } else if (pre_active(&p)) {
+                const char *nodis = NULL;
+                if (!pre_expand(&p, clean.data + pos, end - pos, &nodis, 0, 0,
+                                &out, line)) {
+                    break;
+                }
+                gstr_addc(&out, '\n');
+            } else {
+                gstr_addc(&out, '\n');
+            }
+            if (end >= clen) {
+                break;
+            }
+            pos = end + 1u;
+        }
+        if (!p.error && p.ncond != 0) {
+            pre_fail(&p, line, "unterminated #if", NULL);
+        }
+    }
+    if (out.oom) {
+        pre_fail(&p, line, "preprocessor output limit", NULL);
+    }
+    gstr_free(&clean);
+    if (p.error) {
+        snprintf(err, err_cap, "%s", p.err);
+        gstr_free(&out);
+        return 0;
+    }
+    if (out.data == NULL) {
+        out.data = (char *)malloc(1u);
+        if (out.data == NULL) {
+            snprintf(err, err_cap, "out of memory");
+            return 0;
+        }
+        out.data[0] = '\0';
+    }
+    *out_buf = out.data;
+    *out_len = out.len;
+    return 1;
+}
+
 static int parse_shader(Parser *p, const char *src, uint32_t len,
                         int is_vertex) {
     Tok toks[G_MAX_TOKENS];
     int nt = 0;
     char lexerr[QS_GLSL_LOG_MAX];
+    char *pre = NULL;
+    uint32_t pre_len = 0u;
+    char preerr[QS_GLSL_LOG_MAX];
     p->toks = toks;
     p->nt = 0;
     p->pos = 0;
     p->is_vertex = is_vertex;
     p->sh->is_vertex = is_vertex;
-    if (!lex_source(src, len, toks, (int)G_MAX_TOKENS, &nt, lexerr,
+    preerr[0] = '\0';
+    if (!preprocess_source(src, len, is_vertex, &pre, &pre_len, preerr,
+                           sizeof preerr)) {
+        p_raw_error(p, preerr[0] != '\0' ? preerr : "preprocessor error");
+        return 0;
+    }
+    if (!lex_source(pre, pre_len, toks, (int)G_MAX_TOKENS, &nt, lexerr,
                     sizeof lexerr)) {
+        free(pre);
         p_error(p, "%s", lexerr, 1);
         return 0;
     }
+    free(pre);
     p->nt = nt;
     while (!p->error && peek(p)->kind != TK_EOF) {
         int kind = 0;
@@ -1529,7 +2826,7 @@ static int parse_shader(Parser *p, const char *src, uint32_t len,
             }
             fn = &p->sh->funcs[p->sh->nfuncs];
             memset(fn, 0, sizeof *fn);
-            snprintf(fn->name, sizeof fn->name, "%.31s", name_tok->text);
+            snprintf(fn->name, sizeof fn->name, "%s", name_tok->text);
             fn->ret_type = type;
             if (!parse_function_params(p, fn)) {
                 return 0;
@@ -1561,7 +2858,7 @@ static int parse_shader(Parser *p, const char *src, uint32_t len,
 /* ------------------------------------------------------------------ */
 
 typedef struct LocalVar {
-    char name[32];
+    char name[G_NAME_CAP];
     int type;
     int depth;
     GVal val;
@@ -1580,6 +2877,7 @@ typedef struct EvalState {
     int call_depth;
     int loop_budget;
     int error;
+    int discarded;
     float frag_coord[4];
     int is_fragment;
 } EvalState;
@@ -1643,6 +2941,47 @@ static void pop_scope(EvalState *st) {
 
 static GVal eval_expr(EvalState *st, GExpr *e);
 
+static GVal lookup_uniform_slot(EvalState *st, int slot, int type) {
+    GVal v = val_zero(type);
+    int n = type_comps(type), i;
+    if (st->ex == NULL || st->ex->uniform_values == NULL || slot < 0 ||
+        (uint32_t)slot >= st->prog->uniform_count) {
+        return v;
+    }
+    for (i = 0; i < n && i < 16; i++) {
+        v.f[i] = st->ex->uniform_values[(uint32_t)slot * 16u + (uint32_t)i];
+    }
+    return v;
+}
+
+static GVal lookup_varying_slot(EvalState *st, int slot, int type) {
+    GVal v = val_zero(type);
+    int n = type_comps(type), i;
+    if (st->ex == NULL || st->ex->varyings == NULL || slot < 0 ||
+        (uint32_t)slot >= st->prog->varying_count) {
+        return v;
+    }
+    for (i = 0; i < n && i < 4; i++) {
+        v.f[i] = st->ex->varyings[(uint32_t)slot * 4u + (uint32_t)i];
+    }
+    return v;
+}
+
+static void store_varying_slot(EvalState *st, int slot, int type,
+                               const GVal *val) {
+    int n = type_comps(type), i;
+    GVal cv;
+    if (st->ex == NULL || st->ex->varyings == NULL || slot < 0 ||
+        (uint32_t)slot >= st->prog->varying_count) {
+        return;
+    }
+    cv = convert_val(val, type);
+    for (i = 0; i < 4; i++) {
+        st->ex->varyings[(uint32_t)slot * 4u + (uint32_t)i] =
+            i < n ? cv.f[i] : 0.0f;
+    }
+}
+
 static GVal lookup_var(EvalState *st, const char *name) {
     int li = find_local(st, name);
     int gi;
@@ -1672,29 +3011,9 @@ static GVal lookup_var(EvalState *st, const char *name) {
             return v;
         }
         if (g->kind == 2) {
-            GVal v = val_zero(g->type);
-            int n = type_comps(g->type), i;
-            if (st->ex == NULL || st->ex->uniform_values == NULL ||
-                g->slot < 0 || (uint32_t)g->slot >= st->prog->uniform_count) {
-                return v;
-            }
-            for (i = 0; i < n && i < 16; i++) {
-                v.f[i] = st->ex->uniform_values[g->slot * 16 + i];
-            }
-            return v;
+            return lookup_uniform_slot(st, g->slot, g->type);
         }
-        {
-            GVal v = val_zero(g->type);
-            int n = type_comps(g->type), i;
-            if (st->ex == NULL || st->ex->varyings == NULL ||
-                g->slot < 0 || (uint32_t)g->slot >= st->prog->varying_count) {
-                return v;
-            }
-            for (i = 0; i < n && i < 4; i++) {
-                v.f[i] = st->ex->varyings[g->slot * 4 + i];
-            }
-            return v;
-        }
+        return lookup_varying_slot(st, g->slot, g->type);
     }
 }
 
@@ -1939,7 +3258,7 @@ static GVal make_constructor(EvalState *st, const char *name, GExpr **args,
         st->error = 1;
         return val_zero(T_FLOAT);
     }
-    if (t == T_SAMPLER2D) {
+    if (t == T_SAMPLER2D || t == T_SAMPLERCUBE) {
         st->error = 1;
         return val_zero(T_FLOAT);
     }
@@ -1996,7 +3315,7 @@ static GVal eval_builtin(EvalState *st, const char *name, GExpr **args,
     GVal a, b, c;
     int i, n;
     *handled = 1;
-    if (strcmp(name, "texture2D") == 0) {
+    if (strcmp(name, "texture2D") == 0 || strcmp(name, "textureCube") == 0) {
         GVal out = val_zero(T_VEC4);
         if (nargs != 2u) {
             st->error = 1;
@@ -2357,6 +3676,40 @@ static GVal eval_assign(EvalState *st, GExpr *e) {
     const char *mask = NULL;
     GVal cur;
     GExpr *target = lhs;
+    if (lhs->kind == E_INDEX && lhs->a != NULL &&
+        lhs->a->kind == E_VAR) {
+        int gi = find_global(st->sh, lhs->a->text);
+        if (gi >= 0) {
+            GVar *ag = &st->sh->globals[gi];
+            if (ag->kind == 3 && ag->array_size > 0) {
+                GVal iv = eval_expr(st, lhs->b);
+                int k;
+                if (st->error) {
+                    return val_zero(T_FLOAT);
+                }
+                k = (int)iv.f[0];
+                if (k < 0 || k >= ag->array_size) {
+                    st->error = 1;
+                    return val_zero(T_FLOAT);
+                }
+                rhs = eval_expr(st, e->b);
+                if (st->error) {
+                    return val_zero(T_FLOAT);
+                }
+                if (strcmp(e->text, "=") != 0) {
+                    char op[4];
+                    cur = lookup_varying_slot(st, ag->slot + k, ag->type);
+                    snprintf(op, sizeof op, "%.1s", e->text);
+                    rhs = apply_binary(st, op, &cur, &rhs);
+                    if (st->error) {
+                        return val_zero(T_FLOAT);
+                    }
+                }
+                store_varying_slot(st, ag->slot + k, ag->type, &rhs);
+                return convert_val(&rhs, ag->type);
+            }
+        }
+    }
     if (lhs->kind == E_SWIZZLE && lhs->a != NULL &&
         lhs->a->kind == E_VAR) {
         swizzle = 1;
@@ -2409,6 +3762,62 @@ static GVal eval_assign(EvalState *st, GExpr *e) {
         return val_zero(T_FLOAT);
     }
     return cur;
+}
+
+static GVal eval_incdec(EvalState *st, GExpr *e) {
+    GExpr *target = e->a;
+    const char *name = NULL;
+    const char *mask = NULL;
+    GVal cur;
+    GVal next;
+    int n, i;
+    int delta = strcmp(e->text, "++") == 0 ? 1 : -1;
+    if (target == NULL) {
+        st->error = 1;
+        return val_zero(T_FLOAT);
+    }
+    if (target->kind == E_SWIZZLE && target->a != NULL &&
+        target->a->kind == E_VAR) {
+        mask = target->text;
+        name = target->a->text;
+    } else if (target->kind == E_VAR) {
+        name = target->text;
+    } else {
+        st->error = 1;
+        return val_zero(T_FLOAT);
+    }
+    cur = lookup_var(st, name);
+    if (st->error) {
+        return val_zero(T_FLOAT);
+    }
+    next = cur;
+    if (mask != NULL) {
+        if (strlen(mask) != 1u) {
+            st->error = 1;
+            return val_zero(T_FLOAT);
+        }
+        i = swizzle_index(mask[0]);
+        n = type_comps(cur.type);
+        if (i < 0 || i >= n) {
+            st->error = 1;
+            return val_zero(T_FLOAT);
+        }
+        next.f[i] += (float)delta;
+    } else {
+        n = type_comps(cur.type);
+        if (n < 1) {
+            st->error = 1;
+            return val_zero(T_FLOAT);
+        }
+        for (i = 0; i < n; i++) {
+            next.f[i] += (float)delta;
+        }
+    }
+    if (store_var(st, name, &next) != 0) {
+        return val_zero(T_FLOAT);
+    }
+    next = lookup_var(st, name);
+    return e->num != 0.0f ? cur : next;
 }
 
 static GVal eval_expr(EvalState *st, GExpr *e) {
@@ -2496,6 +3905,75 @@ static GVal eval_expr(EvalState *st, GExpr *e) {
     }
     case E_CALL:
         return eval_call(st, e);
+    case E_INDEX: {
+        GVal base;
+        GVal iv;
+        int comps;
+        int k;
+        if (e->a != NULL && e->a->kind == E_VAR) {
+            int gi = find_global(st->sh, e->a->text);
+            if (gi >= 0) {
+                GVar *ag = &st->sh->globals[gi];
+                if ((ag->kind == 2 || ag->kind == 3) &&
+                    ag->array_size > 0) {
+                    iv = eval_expr(st, e->b);
+                    if (st->error) {
+                        return val_zero(T_FLOAT);
+                    }
+                    k = (int)iv.f[0];
+                    if (k < 0 || k >= ag->array_size) {
+                        st->error = 1;
+                        return val_zero(T_FLOAT);
+                    }
+                    return ag->kind == 2
+                               ? lookup_uniform_slot(st, ag->slot + k,
+                                                     ag->type)
+                               : lookup_varying_slot(st, ag->slot + k,
+                                                     ag->type);
+                }
+            }
+        }
+        base = eval_expr(st, e->a);
+        iv = eval_expr(st, e->b);
+        if (st->error) {
+            return val_zero(T_FLOAT);
+        }
+        if (is_matrix_type(base.type)) {
+            int dim = matrix_dim(base.type);
+            GVal out;
+            int j;
+            k = (int)iv.f[0];
+            if (k < 0 || k >= dim) {
+                st->error = 1;
+                return val_zero(T_FLOAT);
+            }
+            out = val_zero(dim == 2 ? T_VEC2 : dim == 3 ? T_VEC3 : T_VEC4);
+            for (j = 0; j < dim; j++) {
+                out.f[j] = base.f[k * dim + j];
+            }
+            return out;
+        }
+        if (!is_vector_type(base.type)) {
+            st->error = 1;
+            return val_zero(T_FLOAT);
+        }
+        comps = type_comps(base.type);
+        k = (int)iv.f[0];
+        if (k < 0 || k >= comps) {
+            st->error = 1;
+            return val_zero(T_FLOAT);
+        }
+        {
+            int stype = T_FLOAT;
+            if (base.type == T_IVEC2 || base.type == T_IVEC3 ||
+                base.type == T_IVEC4) {
+                stype = T_INT;
+            }
+            return val_scalar(base.f[k], stype);
+        }
+    }
+    case E_INCDEC:
+        return eval_incdec(st, e);
     default:
         st->error = 1;
         return val_zero(T_FLOAT);
@@ -2556,6 +4034,9 @@ static int exec_stmt(EvalState *st, GStmt *s) {
             st->ret_val = val_zero(T_VOID);
         }
         return st->error ? -1 : 1;
+    case S_DISCARD:
+        st->discarded = 1;
+        return 1;
     case S_WHILE:
         for (;;) {
             int rc;
@@ -2739,7 +4220,6 @@ QsGlslProgram *qs_glsl_link(const char *vs, uint32_t vs_len, const char *fs,
         return NULL;
     }
     {
-        uint32_t i;
         int linked = 1;
         if (find_func(prog->vs, "main") == NULL) {
             linked = 0;
@@ -2752,16 +4232,9 @@ QsGlslProgram *qs_glsl_link(const char *vs, uint32_t vs_len, const char *fs,
                 snprintf(log, log_cap, "glsl: fragment shader has no main()");
             }
         }
-        for (i = 0u; i < prog->varying_count && linked; i++) {
-            if (!prog->varyings[i].vs_def || !prog->varyings[i].fs_def) {
-                linked = 0;
-                if (log != NULL && log_cap > 0u) {
-                    snprintf(log, log_cap,
-                             "glsl: varying %s is not declared in both stages",
-                             prog->varyings[i].name);
-                }
-            }
-        }
+        /* A varying declared in only one stage links: the other stage simply
+         * does not write or read it (its value stays zero). Type mismatches
+         * between stages are rejected while parsing (intern_varying). */
         if (!linked) {
             if (log_len != NULL) {
                 *log_len = (uint32_t)strlen(log != NULL ? log : "");
@@ -2786,6 +4259,7 @@ const char *qs_glsl_uniform_name(const QsGlslProgram *p, uint32_t index) {
 
 int qs_glsl_uniform_index(const QsGlslProgram *p, const char *name) {
     uint32_t i;
+    size_t n;
     if (p == NULL || name == NULL) {
         return -1;
     }
@@ -2794,7 +4268,83 @@ int qs_glsl_uniform_index(const QsGlslProgram *p, const char *name) {
             return (int)i;
         }
     }
+    if (strchr(name, '[') == NULL) {
+        n = strlen(name);
+        for (i = 0u; i < p->uniform_count; i++) {
+            if (p->uniforms[i].hidden == 0 &&
+                p->uniforms[i].array_size > 0 &&
+                strncmp(p->uniforms[i].name, name, n) == 0 &&
+                p->uniforms[i].name[n] == '[') {
+                return (int)i;
+            }
+        }
+    }
     return -1;
+}
+
+uint32_t qs_glsl_active_uniform_count(const QsGlslProgram *p) {
+    uint32_t i, n = 0u;
+    if (p == NULL) {
+        return 0u;
+    }
+    for (i = 0u; i < p->uniform_count; i++) {
+        if (p->uniforms[i].hidden == 0) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static uint32_t active_uniform_slot(const QsGlslProgram *p, uint32_t index) {
+    uint32_t i, k = 0u;
+    for (i = 0u; i < p->uniform_count; i++) {
+        if (p->uniforms[i].hidden == 0) {
+            if (k == index) {
+                return i;
+            }
+            k++;
+        }
+    }
+    return p->uniform_count;
+}
+
+const char *qs_glsl_active_uniform_name(const QsGlslProgram *p,
+                                        uint32_t index) {
+    uint32_t slot;
+    if (p == NULL) {
+        return NULL;
+    }
+    slot = active_uniform_slot(p, index);
+    if (slot >= p->uniform_count) {
+        return NULL;
+    }
+    return p->uniforms[slot].name;
+}
+
+int qs_glsl_active_uniform_type(const QsGlslProgram *p, uint32_t index) {
+    uint32_t slot;
+    if (p == NULL) {
+        return T_VOID;
+    }
+    slot = active_uniform_slot(p, index);
+    if (slot >= p->uniform_count) {
+        return T_VOID;
+    }
+    return p->uniforms[slot].type;
+}
+
+int qs_glsl_active_uniform_size(const QsGlslProgram *p, uint32_t index) {
+    uint32_t slot;
+    if (p == NULL) {
+        return 0;
+    }
+    slot = active_uniform_slot(p, index);
+    if (slot >= p->uniform_count) {
+        return 0;
+    }
+    return p->uniforms[slot].array_size > 0
+               ? p->uniforms[slot].array_size
+               : 1;
 }
 
 int qs_glsl_uniform_type(const QsGlslProgram *p, uint32_t index) {
@@ -2939,6 +4489,9 @@ int qs_glsl_run_fragment(const QsGlslProgram *p, const QsGlslExec *ex,
         st.depth = 0;
         if (run_main(&st) != 0) {
             return -1;
+        }
+        if (st.discarded) {
+            return 1;
         }
     }
     li = find_local(&st, "gl_FragColor");

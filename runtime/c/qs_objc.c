@@ -383,6 +383,14 @@ static void objc_parse_categories(QsObjcRegistry *reg, QsGuestMemory *mem,
                 idx = qs_objc_find_class_by_name(reg, cls_name);
             }
         }
+        if (idx < 0 && cls_name[0] != 0) {
+            /* Category on an external/host class (e.g. NSString): create the
+             * host placeholder now and merge its guest IMPs so msgSend can
+             * dispatch them when the host class is created later. */
+            if (objc_find_or_add_host(reg, cls_name) != NULL) {
+                idx = qs_objc_find_class_by_name(reg, cls_name);
+            }
+        }
         if (idx < 0) {
             continue;
         }

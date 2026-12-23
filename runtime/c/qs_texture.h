@@ -10,6 +10,8 @@
 
 #include <stdint.h>
 
+#define QS_TEX_PVRTC1_2_RGB 0x8C01u
+#define QS_TEX_PVRTC1_2_RGBA 0x8C03u
 #define QS_TEX_PVRTC1_4_RGB 0x8C00u
 #define QS_TEX_PVRTC1_4_RGBA 0x8C02u
 #define QS_TEX_ETC1_RGB8 0x8D64u
@@ -40,6 +42,9 @@ int qs_texture_transcode(uint32_t gl_format, const uint8_t *src,
                          uint8_t *out, uint32_t out_len);
 
 /* Format-specific decoders (same output contract as transcode). */
+int qs_texture_decode_pvrtc1_2bpp(const uint8_t *src, uint32_t src_len,
+                                  uint32_t width, uint32_t height,
+                                  uint8_t *out, uint32_t out_len);
 int qs_texture_decode_pvrtc1_4bpp(const uint8_t *src, uint32_t src_len,
                                   uint32_t width, uint32_t height,
                                   uint8_t *out, uint32_t out_len);

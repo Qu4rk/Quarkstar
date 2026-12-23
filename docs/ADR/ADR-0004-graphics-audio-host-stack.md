@@ -178,7 +178,9 @@ in local temp/VM paths, not tracked.
   dependency while keeping the same backend behavior. Synthetic `qs_media_win_tests` pass 143 checks; CTest
   **18/18** in both native Windows x86-64 presets; full CI passes (Rust 9,
   Python 425, clean-room 832 files / 0 violations). Real game codecs/containers
-  and tasks 4–6/M6–M9 remain unverified (no authorized IPA present).
+  and tasks 4–6/M6–M9 remained unverified at the 2026-12-21 baseline (no
+  authorized IPA was present then; the local authorized IPA was validated on
+  2026-12-22 — see `Real-game update (2026-12-22, HEAD 599737b)` at the end).
 
 ## Phase 6 slice 5 update (2026-12-21)
 
@@ -266,3 +268,31 @@ in local temp/VM paths, not tracked.
   recording). The ANGLE→D3D11 backend, WASAPI/miniaudio mixer, PVRTC/ATC
   transcode cache, Media Foundation video path and HWND/swapchain validation
   remain the next Phase 6 slices.
+
+
+## Real-game update (2026-12-22, HEAD `599737b`)
+
+- Lifted real-game software-GLES path now copies client-side guest indices and
+  renders `GL_POINTS`/`GL_LINES`/`GL_LINE_STRIP`/`GL_LINE_LOOP`; the real
+  game's line-loop draws with `type=0x1403` and `bound_elem=0` write 720
+  visible pixels (`0xcc4d80` diagonal line) into bound FBO 1 instead of a black
+  frame. 8-frame run at `QS_HOST_FRAME_MS=500`: draws 10, shaders 64, programs
+  52, present_calls 5, frame_presents 8, frame_callbacks 23; FBO 1 still
+  `nonzero=720`; current exe links **183/183** observed programs (`link_fail=0`;
+  the old 32/52 failure count came from an older 2026-12-22 log).
+- `qs_foundation.c` attaches the root view to the key window and adds
+  `NSArray -countByEnumeratingWithState:objects:count:`; touch reaches
+  `MainGLView` (`0x60224f48`, `touches_delivered=2`, `foundation_missing=0`).
+- An env-gated experimental real ANGLE hidden-window path attached but faulted
+  in the guest during startup (`addr=0x10 pc=0x00a32f00`; `addr=0x2e504664
+  pc=0x00acbd9c` when real extensions were masked) and was reverted. SDL2 is
+  absent locally. Real game logo/menu/gameplay frames and M6–M9 remain open.
+- Latest local verification: dev CTest 18/18, builder pytest 11 passed / 5
+  skipped, clean-room 908 files / 0 violations. Do not guess GL formats, saves,
+  or hook VAs.
+- **2026-12-23 update:** `QS_FRAME_DIAG` shows startup state at `0xeecf80`
+  climbs to 31; state 31 waits ~3 s on guest `_time()` (`0x3ddf54`); camera
+  eye stays zero and view matrix is identity-like (`viewnz=4`) with follow
+  object bail flag `+0x174=1`. Host `qs_host_frame` time-delta bug fixed so
+  guest time advances with `QS_HOST_FRAME_MS`; dev CTest 18/18. Real lifted
+  exe rebuild after the fix and state-32 post-init run are pending.

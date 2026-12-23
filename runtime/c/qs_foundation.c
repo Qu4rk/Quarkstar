@@ -728,6 +728,13 @@ static int ret_f32(QsObjcHostCall *call, float value) {
     return ret_u32(call, bits_from_f32(value));
 }
 
+static int ret_u64(QsObjcHostCall *call, uint64_t value) {
+    call->cpu->r[0] = (uint32_t)(value & 0xFFFFFFFFu);
+    call->cpu->r[1] = (uint32_t)(value >> 32);
+    call->handled = 1;
+    return QS_OK;
+}
+
 static int ret_f64(QsObjcHostCall *call, double value) {
     uint64_t bits;
     memcpy(&bits, &value, sizeof bits);
@@ -1687,13 +1694,24 @@ static int handle_dict(QsFoundation *f, QsObjcHostCall *call, int is_class) {
         int contains = strcmp(sel, "containsKey:") == 0;
         a0 = qs_objc_bridge_arg(call->bridge, call->cpu, call->kind, 0);
         for (i = 0u; i + 1u < entry->item_count; i += 2u) {
-            if (entry->items[i] == a0) {
+            int match = entry->items[i] == a0;
+            if (!match && a0 != 0u) {
+                char kb[128], qb[128];
+                if (qs_foundation_read_string(f, entry->items[i], kb,
+                                              sizeof kb) == QS_OK &&
+                    qs_foundation_read_string(f, a0, qb, sizeof qb) == QS_OK &&
+                    strcmp(kb, qb) == 0) {
+                    match = 1;
+                }
+            }
+            if (match) {
                 return ret_u32(call, contains ? 1u : entry->items[i + 1u]);
             }
         }
         return ret_u32(call, 0u);
     }
-    if (strcmp(sel, "setObject:forKey:") == 0) {
+    if (strcmp(sel, "setObject:forKey:") == 0 ||
+        strcmp(sel, "setValue:forKey:") == 0) {
         a0 = qs_objc_bridge_arg(call->bridge, call->cpu, call->kind, 0);
         a1 = qs_objc_bridge_arg(call->bridge, call->cpu, call->kind, 1);
         for (i = 0u; i + 1u < entry->item_count; i += 2u) {
@@ -2382,6 +2400,47 @@ static int handle_filemanager(QsFoundation *f, QsObjcHostCall *call,
         strcmp(sel, "attributesOfItemAtPath:error:") == 0) {
         return ret_u32(call, 0u);
     }
+    if (strcmp(sel, "attributesOfFileSystemForPath:error:") == 0) {
+        uint32_t obj;
+        QsHostObject *ne;
+        static const struct {
+            const char *key;
+            uint64_t value;
+        } attrs[] = {
+            {"NSFileSystemFreeSize", 0x200000000ull},
+            {"NSFileSystemSize", 0x400000000ull},
+            {"NSFileSystemFreeNodes", 100000ull},
+            {"NSFileSystemNodes", 200000ull},
+        };
+        uint32_t k, v;
+        uint32_t i;
+        call_arg_str(f, call, 0, path, sizeof path);
+        a1 = qs_objc_bridge_arg(call->bridge, call->cpu, call->kind, 1);
+        if (a1 != 0u) {
+            put_u32(f, a1, 0u);
+        }
+        obj = host_alloc_object(f, "NSDictionary");
+        ne = qs_foundation_ensure_host(f, obj, "NSDictionary");
+        if (ne == NULL) {
+            return QS_ERR_NOMEM;
+        }
+        ne->kind = QS_HOST_DICT;
+        for (i = 0u; i < (uint32_t)(sizeof attrs / sizeof attrs[0]); i++) {
+            k = make_string(f, attrs[i].key);
+            v = make_number(f, attrs[i].value);
+            /* make_string/make_number can grow f->objects and move it. */
+            ne = qs_foundation_ensure_host(f, obj, "NSDictionary");
+            if (ne == NULL) {
+                return QS_ERR_NOMEM;
+            }
+            if (items_reserve(ne, ne->item_count + 2u) != QS_OK) {
+                return QS_ERR_NOMEM;
+            }
+            ne->items[ne->item_count++] = k;
+            ne->items[ne->item_count++] = v;
+        }
+        return ret_u32(call, obj);
+    }
     return QS_ERR_NOT_FOUND;
 }
 
@@ -2437,11 +2496,88 @@ static int handle_uuid(QsFoundation *f, QsObjcHostCall *call, int is_class) {
 
 static int class_index_for_object(QsFoundation *f, uint32_t obj);
 
+static uint32_t guest_alloc_cstr(QsFoundation *f, const char *text);
+
+static void queue_pending(QsFoundation *f, uint32_t target,
+                          const char *selector, uint32_t arg0,
+                          uint32_t arg1) {
+    QsPendingCallback *p;
+    if (f == NULL || target == 0u || selector == NULL ||
+        f->pending_count >= QS_FOUNDATION_MAX_PENDING) {
+        return;
+    }
+    p = &f->pending[f->pending_count];
+    p->target = target;
+    p->selector = guest_alloc_cstr(f, selector);
+    p->arg0 = arg0;
+    p->arg1 = arg1;
+    p->is_block = 0;
+    if (p->selector != 0u) {
+        f->pending_count++;
+    }
+}
+
+static void queue_pending_block(QsFoundation *f, uint32_t block,
+                                uint32_t invoke, uint32_t arg0,
+                                uint32_t arg1) {
+    QsPendingCallback *p;
+    if (f == NULL || block == 0u || invoke == 0u ||
+        f->pending_count >= QS_FOUNDATION_MAX_PENDING) {
+        return;
+    }
+    p = &f->pending[f->pending_count];
+    p->target = block;
+    p->selector = invoke;
+    p->arg0 = arg0;
+    p->arg1 = arg1;
+    p->is_block = 1;
+    f->pending_count++;
+}
+
+static uint32_t make_offline_error(QsFoundation *f) {
+    uint32_t obj = host_alloc_object(f, "NSError");
+    QsHostObject *e;
+    if (obj == 0u) {
+        return 0u;
+    }
+    e = qs_foundation_ensure_host(f, obj, "NSError");
+    if (e != NULL) {
+        (void)set_object_bytes(
+            e,
+            (const uint8_t *)"The Internet connection appears to be offline.",
+            (uint32_t)strlen(
+                "The Internet connection appears to be offline."));
+    }
+    return obj;
+}
+
 static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
                                int is_class) {
     const char *sel = call->selector;
     const char *cls =
         call->cls != NULL ? call->cls->name : "";
+    {
+        const char *tcls = getenv("QS_TRACE_CLS");
+        if (tcls != NULL && tcls[0] != '\0' &&
+            (strcmp(tcls, cls) == 0 ||
+             (strcmp(tcls, "GK") == 0 && strncmp(cls, "GK", 2) == 0))) {
+            fprintf(stderr,
+                    "QS_CLS_CALL %s%s %s recv=0x%08x a0=0x%08x a1=0x%08x "
+                    "a2=0x%08x a3=0x%08x lr=0x%08x\n",
+                    is_class ? "+" : "-", cls, sel,
+                    (unsigned)call->receiver,
+                    (unsigned)qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                 call->kind, 0),
+                    (unsigned)qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                 call->kind, 1),
+                    (unsigned)qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                 call->kind, 2),
+                    (unsigned)qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                 call->kind, 3),
+                    (unsigned)call->cpu->r[14]);
+            fflush(stderr);
+        }
+    }
     if (strcmp(sel, "performSelectorOnMainThread:withObject:waitUntilDone:") == 0) {
         uint32_t target_sel = qs_objc_bridge_arg(call->bridge, call->cpu,
                                                  call->kind, 0);
@@ -2493,10 +2629,189 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             return ret_string_buf(call, f, "1970-01-01 00:00:00");
         }
     }
-    if (is_class && (strcmp(sel, "sharedManager") == 0 ||
-                     strcmp(sel, "requestWithURL:cachePolicy:timeoutInterval:") == 0)) {
+    if (is_class && strcmp(sel, "sharedManager") == 0) {
         call->handled = 1;
         call->cpu->r[0] = 0u;
+        return QS_OK;
+    }
+    if ((strcmp(cls, "NSMutableURLRequest") == 0 ||
+         strcmp(cls, "NSURLRequest") == 0)) {
+        if (is_class && (strcmp(sel, "requestWithURL:") == 0 ||
+                         strcmp(sel, "requestWithURL:cachePolicy:timeoutInterval:") == 0)) {
+            return ret_u32(call, host_alloc_object(f, cls));
+        }
+        if (!is_class && (strcmp(sel, "setHTTPBody:") == 0 ||
+                          strcmp(sel, "setHTTPBodyStream:") == 0 ||
+                          strcmp(sel, "setHTTPMethod:") == 0 ||
+                          strcmp(sel, "setValue:forHTTPHeaderField:") == 0 ||
+                          strcmp(sel, "addValue:forHTTPHeaderField:") == 0 ||
+                          strcmp(sel, "setAllHTTPHeaderFields:") == 0 ||
+                          strcmp(sel, "setCachePolicy:") == 0 ||
+                          strcmp(sel, "setTimeoutInterval:") == 0 ||
+                          strcmp(sel, "setHTTPShouldHandleCookies:") == 0)) {
+            call->handled = 1;
+            return QS_OK;
+        }
+    }
+    if (strcmp(cls, "NSURLConnection") == 0 && !is_class) {
+        if (strcmp(sel, "initWithRequest:delegate:startImmediately:") == 0 ||
+            strcmp(sel, "initWithRequest:delegate:") == 0) {
+            uint32_t delegate = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                   call->kind, 1);
+            QsHostObject *e = qs_foundation_ensure_host(
+                f, call->receiver, "NSURLConnection");
+            if (e != NULL) {
+                e->target = delegate;
+                e->delegate = delegate;
+                e->flag = 1;
+                if (getenv("QS_TRACE_NET") != NULL) {
+                    fprintf(stderr,
+                            "QS_NET connect=0x%08x delegate=0x%08x sel=%s\n",
+                            (unsigned)call->receiver, (unsigned)delegate, sel);
+                    fflush(stderr);
+                }
+                queue_pending(f, delegate, "connection:didFailWithError:",
+                              call->receiver, make_offline_error(f));
+            }
+            return ret_u32(call, call->receiver);
+        }
+        if (strcmp(sel, "start") == 0 || strcmp(sel, "cancel") == 0) {
+            call->handled = 1;
+            return QS_OK;
+        }
+    }
+    if (strcmp(cls, "GKTurnBasedMatch") == 0 ||
+        strcmp(cls, "GKAchievement") == 0 ||
+        strcmp(cls, "GKPlayer") == 0) {
+        if (is_class &&
+            (strcmp(sel, "loadMatchesWithCompletionHandler:") == 0 ||
+             strcmp(sel, "loadAchievementsWithCompletionHandler:") == 0 ||
+             strcmp(sel, "loadPlayersForIdentifiers:withCompletionHandler:") == 0)) {
+            int block_arg =
+                strcmp(sel, "loadPlayersForIdentifiers:withCompletionHandler:") == 0
+                    ? 1 : 0;
+            uint32_t handler = qs_objc_bridge_arg(call->bridge,
+                                                   call->cpu, call->kind,
+                                                   block_arg);
+            if (handler != 0u) {
+                uint32_t copy = qs_objc_bridge_block_copy(call->bridge,
+                                                           handler);
+                uint32_t invoke = 0u;
+                if (copy != 0u &&
+                    qs_mem_read32(f->mem, copy + 12u, &invoke) == QS_OK &&
+                    invoke != 0u) {
+                    if (copy != handler &&
+                        f->block_copy_count < QS_FOUNDATION_MAX_BLOCK_COPIES) {
+                        f->block_copies[f->block_copy_count++] = copy;
+                    }
+                    {
+                        uint32_t players = make_array(f, NULL, 0u);
+                        if (strcmp(sel, "loadPlayersForIdentifiers:withCompletionHandler:") == 0) {
+                            uint32_t player = host_alloc_object(f, "GKPlayer");
+                            if (player != 0u) {
+                                players = make_array(f, &player, 1u);
+                            }
+                        }
+                        queue_pending_block(f, copy, invoke, players, 0u);
+                    }
+                }
+            }
+            call->handled = 1;
+            return QS_OK;
+        }
+    }
+    if (strcmp(cls, "GKLocalPlayer") == 0) {
+        if (is_class && strcmp(sel, "localPlayer") == 0) {
+            return ret_u32(call, shared_object(f, &f->gk_local_player,
+                                               "GKLocalPlayer"));
+        }
+        if (!is_class) {
+            if (strcmp(sel, "playerID") == 0) {
+                return ret_string_buf(call, f, "QuarkstarLocalPlayer");
+            }
+            if (strcmp(sel, "alias") == 0 || strcmp(sel, "displayName") == 0) {
+                return ret_string_buf(call, f, "Player");
+            }
+            if (strcmp(sel, "isAuthenticated") == 0) {
+                return ret_u32(call, 1u);
+            }
+            if (strcmp(sel, "isUnderage") == 0 ||
+                strcmp(sel, "authenticateHandler") == 0) {
+                return ret_u32(call, 0u);
+            }
+            if (strcmp(sel, "setAuthenticateHandler:") == 0) {
+                uint32_t handler = qs_objc_bridge_arg(call->bridge,
+                                                       call->cpu,
+                                                       call->kind, 0);
+                if (handler != 0u) {
+                    uint32_t copy = qs_objc_bridge_block_copy(call->bridge,
+                                                               handler);
+                    uint32_t invoke = 0u;
+                    if (copy != 0u &&
+                        qs_mem_read32(f->mem, copy + 12u, &invoke) == QS_OK &&
+                        invoke != 0u) {
+                        if (copy != handler &&
+                            f->block_copy_count <
+                                QS_FOUNDATION_MAX_BLOCK_COPIES) {
+                            f->block_copies[f->block_copy_count++] = copy;
+                        }
+                        queue_pending_block(f, copy, invoke, 0u, 0u);
+                    }
+                }
+                call->handled = 1;
+                return QS_OK;
+            }
+        }
+    }
+    if (strcmp(cls, "GKPlayer") == 0 && !is_class) {
+        if (strcmp(sel, "playerID") == 0) {
+            return ret_string_buf(call, f, "QuarkstarLocalPlayer");
+        }
+        if (strcmp(sel, "alias") == 0 || strcmp(sel, "displayName") == 0) {
+            return ret_string_buf(call, f, "Player");
+        }
+        if (strcmp(sel, "isFriend") == 0 || strcmp(sel, "isOnline") == 0) {
+            return ret_u32(call, sel[3] == 'O' ? 1u : 0u);
+        }
+    }
+    if (strcmp(cls, "NSError") == 0 && !is_class) {
+        if (strcmp(sel, "localizedDescription") == 0 ||
+            strcmp(sel, "description") == 0) {
+            const QsHostObject *e = qs_foundation_find_host(f, call->receiver);
+            char buf[160];
+            buf[0] = '\0';
+            if (e != NULL && e->bytes != NULL && e->len > 0u) {
+                uint32_t n = e->len < sizeof buf - 1u
+                                 ? e->len
+                                 : (uint32_t)sizeof buf - 1u;
+                memcpy(buf, e->bytes, n);
+                buf[n] = '\0';
+            }
+            if (buf[0] == '\0') {
+                snprintf(buf, sizeof buf,
+                         "The Internet connection appears to be offline.");
+            }
+            return ret_string_buf(call, f, buf);
+        }
+        if (strcmp(sel, "code") == 0) {
+            return ret_u32(call, (uint32_t)(int32_t)-1009);
+        }
+        if (strcmp(sel, "domain") == 0) {
+            return ret_string_buf(call, f, "NSURLErrorDomain");
+        }
+        if (strcmp(sel, "userInfo") == 0) {
+            return ret_u32(call, host_alloc_object(f, "NSDictionary"));
+        }
+    }
+    if ((strcmp(cls, "UIBarButtonItem") == 0 ||
+         strcmp(cls, "UIActivityIndicatorView") == 0) &&
+        (strcmp(sel, "setEnabled:") == 0 ||
+         strcmp(sel, "startAnimating") == 0 ||
+         strcmp(sel, "stopAnimating") == 0 ||
+         strcmp(sel, "setActivityIndicatorViewStyle:") == 0 ||
+         strcmp(sel, "setHidesWhenStopped:") == 0 ||
+         strcmp(sel, "setColor:") == 0)) {
+        call->handled = 1;
         return QS_OK;
     }
     if (is_class && (strcmp(sel, "canSendMail") == 0 ||
@@ -2529,7 +2844,25 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
                                                "NSUserDefaults"));
         }
     }
+    if (strcmp(cls, "SKPaymentQueue") == 0) {
+        if (is_class && strcmp(sel, "defaultQueue") == 0) {
+            return ret_u32(call, 0u);
+        }
+        if (is_class && strcmp(sel, "canMakePayments") == 0) {
+            return ret_u32(call, 0u);
+        }
+        return QS_ERR_NOT_FOUND;
+    }
     if (strcmp(cls, "UIApplication") == 0) {
+        if (strcmp(sel, "registerForRemoteNotificationTypes:") == 0 ||
+            strcmp(sel, "registerForRemoteNotifications") == 0 ||
+            strcmp(sel, "unregisterForRemoteNotifications") == 0) {
+            call->handled = 1;
+            return QS_OK;
+        }
+        if (strcmp(sel, "isRegisteredForRemoteNotifications") == 0) {
+            return ret_u32(call, 0u);
+        }
         if (strcmp(sel, "setDelegate:") == 0) {
             f->ui_delegate = qs_objc_bridge_arg(call->bridge, call->cpu,
                                                 call->kind, 0);
@@ -2763,8 +3096,10 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
         return QS_ERR_NOT_FOUND;
     }
     if (strcmp(cls, "UIScreen") == 0) {
-        if (strcmp(sel, "bounds") == 0 || strcmp(sel, "applicationFrame") == 0 ||
-            strcmp(sel, "nativeBounds") == 0) {
+        if (strcmp(sel, "bounds") == 0 || strcmp(sel, "nativeBounds") == 0) {
+            return write_stret_rect(call, f, 0.0f, 0.0f, 320.0f, 480.0f);
+        }
+        if (strcmp(sel, "applicationFrame") == 0) {
             return write_stret_rect(call, f, 0.0f, 0.0f, 480.0f, 320.0f);
         }
         if (strcmp(sel, "scale") == 0 || strcmp(sel, "brightness") == 0 ||
@@ -2953,6 +3288,10 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
                 strcmp(sel, "unsignedIntValue") == 0 ||
                 strcmp(sel, "longValue") == 0) {
                 return ret_u32(call, (uint32_t)v);
+            }
+            if (strcmp(sel, "longLongValue") == 0 ||
+                strcmp(sel, "unsignedLongLongValue") == 0) {
+                return ret_u64(call, v);
             }
             if (strcmp(sel, "floatValue") == 0) {
                 return ret_f32(call, (float)(int32_t)v);
@@ -3644,10 +3983,10 @@ int qs_foundation_host_hook(void *user, QsObjcHostCall *call) {
         if (trace != NULL && trace[0] != '\0') {
             fprintf(stderr,
                     "QS_MISSING_SELECTOR %s -%s receiver=0x%08x is_class=%d "
-                    "st=%d\n",
+                    "lr=0x%08x st=%d\n",
                     cls_name[0] != '\0' ? cls_name : "?",
                     sel != NULL ? sel : "?", (unsigned)call->receiver,
-                    call->is_class, st);
+                    call->is_class, (unsigned)call->cpu->r[14], st);
             fflush(stderr);
         }
         f->missing_selectors++;
@@ -4070,6 +4409,10 @@ static int shim_nslog(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         uint32_t n = len < sizeof f->last_log - 1u ? len : sizeof f->last_log - 1u;
         memcpy(f->last_log, data, n);
         f->last_log[n] = '\0';
+        if (getenv("QS_TRACE_LOG") != NULL) {
+            fprintf(stderr, "[NSLog] %s\n", f->last_log);
+            fflush(stderr);
+        }
     }
     return QS_OK;
 }
@@ -4182,6 +4525,63 @@ int qs_foundation_pump_run_loop(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,
                 *fired_out = 1u;
             }
             return QS_REDIRECT;
+        }
+    }
+    if (f->pending_count > 0u &&
+        (max_fires == 0u || fired < max_fires)) {
+        QsPendingCallback pc = f->pending[0];
+        char sel_name[QS_OBJC_MAX_SELECTOR];
+        int idx;
+        uint32_t imp = 0u;
+        memmove(&f->pending[0], &f->pending[1],
+                (size_t)(f->pending_count - 1u) * sizeof f->pending[0]);
+        f->pending_count--;
+        if (pc.is_block) {
+            const char *tcls = getenv("QS_TRACE_CLS");
+            if (tcls != NULL && tcls[0] != '\0') {
+                fprintf(stderr,
+                        "QS_BLOCK_INVOKE block=0x%08x invoke=0x%08x "
+                        "a0=0x%08x a1=0x%08x\n",
+                        (unsigned)pc.target, (unsigned)pc.selector,
+                        (unsigned)pc.arg0, (unsigned)pc.arg1);
+                fflush(stderr);
+            }
+            cpu->r[0] = pc.target;
+            cpu->r[1] = pc.arg0;
+            cpu->r[2] = pc.arg1;
+            cpu->r[3] = 0u;
+            cpu->r[15] = pc.selector & ~1u;
+            if (fired_out != NULL) {
+                *fired_out = 1u;
+            }
+            return QS_REDIRECT;
+        }
+        if (pc.selector != 0u &&
+            qs_foundation_read_string(f, pc.selector, sel_name,
+                                      sizeof sel_name) == QS_OK &&
+            sel_name[0] != '\0') {
+            idx = class_index_for_object(f, pc.target);
+            if (idx >= 0) {
+                imp = qs_objc_lookup_method_from_index(f->reg, idx,
+                                                       sel_name, 0);
+            }
+            if (getenv("QS_TRACE_NET") != NULL) {
+                fprintf(stderr,
+                        "QS_NET fire target=0x%08x sel=%s idx=%d imp=0x%08x\n",
+                        (unsigned)pc.target, sel_name, idx, (unsigned)imp);
+                fflush(stderr);
+            }
+            if (imp != 0u) {
+                cpu->r[0] = pc.target;
+                cpu->r[1] = pc.selector;
+                cpu->r[2] = pc.arg0;
+                cpu->r[3] = pc.arg1;
+                cpu->r[15] = imp & ~1u;
+                if (fired_out != NULL) {
+                    *fired_out = 1u;
+                }
+                return QS_REDIRECT;
+            }
         }
     }
     while (f->layout_count > 0u &&
@@ -4754,6 +5154,9 @@ void qs_foundation_destroy(QsFoundation *f) {
     }
     free(f->defaults);
     free(f->scratch);
+    for (i = 0u; i < f->block_copy_count; i++) {
+        qs_objc_bridge_block_release(f->bridge, f->block_copies[i]);
+    }
     memset(f, 0, sizeof *f);
 }
 

@@ -900,6 +900,77 @@ int main(void) {
         }
     }
 
+    /* Game Center offline completion blocks: class methods deliver an empty
+     * array and nil error to the copied handler block on the next pump. */
+    {
+        uint32_t gk_cls, block = 0x24200u, desc = 0x24300u;
+        uint32_t handler_invoke = 0x40004u;
+        uint32_t before_copies = f.block_copy_count;
+        uint32_t before_pending = f.pending_count;
+        CHECK(qs_objc_ensure_host_class(&reg, &mem, &heap,
+                                        "GKAchievement") == QS_OK);
+        gk_cls = cls_va(&reg, "GKAchievement");
+        w32(&mem, block, 0u);
+        w32(&mem, block + 4u, 0u);
+        w32(&mem, block + 8u, 0u);
+        w32(&mem, block + 12u, handler_invoke);
+        w32(&mem, block + 16u, desc);
+        w32(&mem, desc + 4u, 24u);
+        CHECK(send1(&ob, &cpu, gk_cls,
+                    add_sel(&mem, 60, "loadAchievementsWithCompletionHandler:"),
+                    block) == QS_OK);
+        CHECK(f.block_copy_count == before_copies + 1u);
+        CHECK(f.pending_count == before_pending + 1u);
+        if (f.pending_count > 0u) {
+            const QsPendingCallback *pcb =
+                &f.pending[f.pending_count - 1u];
+            CHECK(pcb->is_block == 1);
+            CHECK(pcb->selector == handler_invoke);
+            CHECK(pcb->arg0 != 0u && pcb->arg1 == 0u);
+            {
+                uint32_t fired = 0u;
+                qs_cpu_reset(&cpu);
+                CHECK(qs_foundation_pump_run_loop(&f, &cpu, 0u, 1u,
+                                                  &fired) == QS_REDIRECT);
+                CHECK(fired == 1u);
+                CHECK(cpu.r[15] == (handler_invoke & ~1u));
+                CHECK(cpu.r[0] == pcb->target);
+                CHECK(cpu.r[1] == pcb->arg0);
+                CHECK(cpu.r[2] == 0u);
+            }
+        }
+    }
+
+    /* GKPlayer loadPlayersForIdentifiers:withCompletionHandler: has the block
+     * as its second argument and copies a stack block. */
+    {
+        uint32_t gkp_cls, block = 0x24400u, desc = 0x24500u;
+        uint32_t handler_invoke = 0x40008u;
+        uint32_t before_copies = f.block_copy_count;
+        uint32_t before_pending = f.pending_count;
+        CHECK(qs_objc_ensure_host_class(&reg, &mem, &heap,
+                                        "GKPlayer") == QS_OK);
+        gkp_cls = cls_va(&reg, "GKPlayer");
+        w32(&mem, block, 0u);
+        w32(&mem, block + 4u, 0u);
+        w32(&mem, block + 8u, 0u);
+        w32(&mem, block + 12u, handler_invoke);
+        w32(&mem, block + 16u, desc);
+        w32(&mem, desc + 4u, 24u);
+        CHECK(send2(&ob, &cpu, gkp_cls,
+                    add_sel(&mem, 61, "loadPlayersForIdentifiers:withCompletionHandler:"),
+                    0x24600u, block) == QS_OK);
+        CHECK(f.block_copy_count == before_copies + 1u);
+        CHECK(f.pending_count == before_pending + 1u);
+        if (f.pending_count > 0u) {
+            const QsPendingCallback *pcb =
+                &f.pending[f.pending_count - 1u];
+            CHECK(pcb->is_block == 1);
+            CHECK(pcb->selector == handler_invoke);
+            CHECK(pcb->arg0 != 0u && pcb->arg1 == 0u);
+        }
+    }
+
     /* No game data touched; destroy cleanly. */
     qs_foundation_destroy(&f);
     qs_vfs_destroy(&vfs);

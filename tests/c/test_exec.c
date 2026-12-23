@@ -284,6 +284,33 @@ static void test_heap(void) {
     CHECK(qs_heap_free(&h, 0u) == QS_OK);
     CHECK(qs_heap_free(&h, 0x9999u) == QS_OK);
 
+    /* Allocation/free churn exercises the block lookup table. */
+    {
+        uint32_t blocks[64];
+        uint32_t i;
+        for (i = 0u; i < 64u; i++) {
+            blocks[i] = qs_heap_alloc(&h, 48u, 8u, &err);
+            CHECK(blocks[i] != 0u && err == QS_OK);
+            qs_st32(blocks[i], 0x1000u + i);
+        }
+        for (i = 1u; i < 64u; i += 2u) {
+            CHECK(qs_heap_free(&h, blocks[i]) == QS_OK);
+        }
+        for (i = 1u; i < 64u; i += 2u) {
+            blocks[i] = qs_heap_alloc(&h, 32u, 8u, &err);
+            CHECK(blocks[i] != 0u && err == QS_OK);
+            qs_st32(blocks[i], 0x2000u + i);
+        }
+        for (i = 0u; i < 64u; i++) {
+            CHECK(qs_ld32(blocks[i]) ==
+                  (i % 2u == 0u ? 0x1000u + i : 0x2000u + i));
+        }
+        for (i = 0u; i < 64u; i++) {
+            CHECK(qs_heap_free(&h, blocks[i]) == QS_OK);
+        }
+        CHECK(qs_heap_live_bytes(&h) == 0u);
+    }
+
     /* Fill the initial 16 KiB region, then grow into a fresh chunk. */
     c = qs_heap_alloc(&h, 0x400u, 8u, &err);
     while (c != 0u && err == QS_OK && c < 0x200000u) {
