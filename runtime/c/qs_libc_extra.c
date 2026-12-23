@@ -3,6 +3,7 @@
  * and RNG; all guest memory access goes through QsGuestMemory.
  */
 #include "qs_libc.h"
+#include "qs_threads.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -1090,8 +1091,21 @@ static int lcx_do_format(QsLibc *lc, QsCpu *cpu, uint32_t dst, uint32_t size,
     src.regs.stack_off = stack_off;
     src.ptr.lc = lc;
     src.ptr.ptr = ap;
+    if (getenv("QS_TRACE_LOG") != NULL) {
+        char fmtbuf[400];
+        fmtbuf[0] = '\0';
+        if (lcx_cstr(lc, fmt_addr, fmtbuf, sizeof fmtbuf) == QS_OK) {
+            fprintf(stderr, "[GFMT] %s\n", fmtbuf);
+            fflush(stderr);
+        }
+    }
     st = lcx_format(lc, fmt_addr, &src, &out);
     if (st == QS_OK) {
+        if (getenv("QS_TRACE_LOG") != NULL && out.data != NULL) {
+            size_t n = out.len < 500u ? out.len : 500u;
+            fprintf(stderr, "[GLOG] %.*s\n", (int)n, out.data);
+            fflush(stderr);
+        }
         cpu->r[0] = lcx_sink(lc, dst, size, &out, write_dst);
     }
     free(out.data);
@@ -2326,10 +2340,40 @@ static int shim_pthread_create(void *u, QsCpu *cpu, QsGuestMemory *mem) {
         fprintf(stderr, "QS_PTHREAD_CREATE thread_out=0x%08x attr=0x%08x start=0x%08x arg=0x%08x lr=0x%08x\n",
                 (unsigned)cpu->r[0], (unsigned)cpu->r[1], (unsigned)cpu->r[2],
                 (unsigned)cpu->r[3], (unsigned)cpu->r[14]);
+        {
+            uint32_t aa = cpu->r[3], w[6] = {0u,0u,0u,0u,0u,0u}, so = 0u;
+            char sbuf[96];
+            unsigned wi;
+            for (wi = 0u; wi < 6u; wi++) (void)qs_mem_read32(mem, aa + wi * 4u, &w[wi]);
+            (void)qs_mem_read32(mem, aa + 0x1cu, &so);
+            sbuf[0] = '\0';
+            if (so != 0u) {
+                for (wi = 0u; wi + 1u < sizeof sbuf; wi++) {
+                    uint32_t c = 0u;
+                    if (qs_mem_read8(mem, so + wi, &c) != QS_OK || c == 0u) break;
+                    sbuf[wi] = (char)(c & 0xffu);
+                    sbuf[wi + 1u] = '\0';
+                }
+            }
+            fprintf(stderr, "QS_PTHREAD_OBJ w0=%08x w1=%08x w2=%08x w3=%08x tval=%08x,%08x sptr=%08x name=%s\n",
+                    (unsigned)w[0], (unsigned)w[1], (unsigned)w[2], (unsigned)w[3],
+                    (unsigned)w[4], (unsigned)w[5], (unsigned)so, sbuf);
+        }
         fflush(stderr);
     }
-    if (cpu->r[0] != 0u) {
-        (void)qs_mem_write32(mem, cpu->r[0], 0x1002u);
+    {
+        uint32_t tid = 0u;
+        int st = qs_threads_create(mem, cpu->r[2], cpu->r[3], &tid);
+        if (st == QS_OK) {
+            if (cpu->r[0] != 0u) {
+                (void)qs_mem_write32(mem, cpu->r[0], tid);
+            }
+            if (getenv("QS_TRACE_PTHREAD") != NULL) {
+                fprintf(stderr, "QS_PTHREAD_RUN tid=0x%08x start=0x%08x arg=0x%08x\n",
+                        (unsigned)tid, (unsigned)cpu->r[2], (unsigned)cpu->r[3]);
+                fflush(stderr);
+            }
+        }
     }
     cpu->r[0] = 0u;
     return QS_OK;
@@ -2367,8 +2411,60 @@ static int shim_pthread_getschedparam(void *u, QsCpu *cpu,
     return QS_OK;
 }
 static int shim_cond_timedwait(void *u, QsCpu *cpu, QsGuestMemory *mem) {
-    (void)u;
-    (void)mem;
+    QsLibc *lc = (QsLibc *)u;
+    uint32_t result = 0u;
+    uint32_t cond = cpu->r[0], mutex = cpu->r[1], ts = cpu->r[2];
+    int st;
+    if (lc != NULL) {
+        lc->import_calls++;
+    }
+    if (ts != 0u && mem != NULL) {
+        uint32_t sec = 0u, nsec = 0u;
+        uint64_t now_us = lc != NULL ? lc->wall_base_us + lc->elapsed_us : 0u;
+        uint64_t target_us, remain_ms, deadline;
+        (void)qs_mem_read32(mem, ts, &sec);
+        (void)qs_mem_read32(mem, ts + 4u, &nsec);
+        target_us = (uint64_t)sec * 1000000ull + (uint64_t)nsec / 1000ull;
+        remain_ms = target_us > now_us ? (target_us - now_us + 999ull) / 1000ull : 0ull;
+        deadline = qs_threads_now_ms() + remain_ms;
+        st = qs_sync_cond_wait(cond, mutex, 1, deadline, &result);
+    } else {
+        st = qs_sync_cond_wait(cond, mutex, 0, 0u, &result);
+    }
+    if (st == 1) {
+        return QS_BLOCKED;
+    }
+    cpu->r[0] = result;
+    return QS_OK;
+}
+
+static int shim_pthread_join(void *u, QsCpu *cpu, QsGuestMemory *mem) {
+    QsLibc *lc = (QsLibc *)u;
+    uint32_t tid = cpu->r[0], retptr = cpu->r[1];
+    uint32_t self = qs_threads_self_id();
+    QsGuestThread *t;
+    if (lc != NULL) {
+        lc->import_calls++;
+    }
+    if (tid == 0u) {
+        cpu->r[0] = 0u;
+        return QS_OK;
+    }
+    if (tid == self) {
+        cpu->r[0] = 11u; /* EDEADLK */
+        return QS_OK;
+    }
+    t = qs_threads_find(tid);
+    if (t == NULL) {
+        cpu->r[0] = 0u;
+        return QS_OK;
+    }
+    if (!t->finished) {
+        return QS_BLOCKED;
+    }
+    if (retptr != 0u && mem != NULL) {
+        (void)qs_mem_write32(mem, retptr, t->exit_value);
+    }
     cpu->r[0] = 0u;
     return QS_OK;
 }
@@ -2503,7 +2599,7 @@ int qs_libc_register_extra_imports(QsImportBridge *b, QsLibc *lc) {
         {"_pthread_equal", shim_pthread_equal},
         {"_pthread_getname_np", shim_pthread_getname_np},
         {"_pthread_getschedparam", shim_pthread_getschedparam},
-        {"_pthread_join", shim_return_zero},
+        {"_pthread_join", shim_pthread_join},
         {"_pthread_key_delete", shim_return_zero},
         {"_pthread_mach_thread_np", shim_mach_thread_self},
         {"_pthread_setname_np", shim_return_zero},

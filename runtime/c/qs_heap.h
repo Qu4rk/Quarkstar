@@ -36,6 +36,9 @@ typedef struct QsHeap {
     QsHeapBlock *blocks;
     uint32_t block_count;
     uint32_t block_cap;
+    uint32_t *block_index;
+    uint32_t block_index_cap;
+    uint32_t block_index_tombstones;
     QsHeapFree *free_list;
     uint32_t free_count;
     uint32_t free_cap;

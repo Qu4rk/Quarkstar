@@ -5,6 +5,142 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define QS_HEAP_MAP_TOMB 0xFFFFFFFFu
+
+static uint32_t qs_heap_map_hash(uint32_t addr) {
+    uint32_t x = addr;
+    x ^= x >> 16;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return x;
+}
+
+static int qs_heap_map_rehash(QsHeap *h, uint32_t new_cap) {
+    uint32_t *tab;
+    uint32_t i;
+    if (new_cap == 0u || (new_cap & (new_cap - 1u)) != 0u) {
+        return QS_ERR_ARG;
+    }
+    tab = (uint32_t *)calloc((size_t)new_cap, sizeof *tab);
+    if (tab == NULL) {
+        return QS_ERR_NOMEM;
+    }
+    for (i = 0u; i < h->block_count; i++) {
+        uint32_t slot = qs_heap_map_hash(h->blocks[i].addr) & (new_cap - 1u);
+        while (tab[slot] != 0u) {
+            slot = (slot + 1u) & (new_cap - 1u);
+        }
+        tab[slot] = i + 1u;
+    }
+    free(h->block_index);
+    h->block_index = tab;
+    h->block_index_cap = new_cap;
+    h->block_index_tombstones = 0u;
+    return QS_OK;
+}
+
+static int qs_heap_map_find(const QsHeap *h, uint32_t addr, uint32_t *out_index) {
+    uint32_t mask, slot;
+    if (h->block_index_cap == 0u || h->block_index == NULL) {
+        return 0;
+    }
+    mask = h->block_index_cap - 1u;
+    slot = qs_heap_map_hash(addr) & mask;
+    for (;;) {
+        uint32_t v = h->block_index[slot];
+        if (v == 0u) {
+            return 0;
+        }
+        if (v != QS_HEAP_MAP_TOMB && h->blocks[v - 1u].addr == addr) {
+            if (out_index != NULL) {
+                *out_index = v - 1u;
+            }
+            return 1;
+        }
+        slot = (slot + 1u) & mask;
+    }
+}
+
+static int qs_heap_map_add(QsHeap *h, uint32_t addr, uint32_t index) {
+    uint32_t mask, slot;
+    uint64_t used = (uint64_t)h->block_count +
+                    (uint64_t)h->block_index_tombstones;
+    if (h->block_index_cap == 0u || h->block_index == NULL ||
+        used * 10u >= (uint64_t)h->block_index_cap * 7u) {
+        uint32_t new_cap;
+        int st;
+        if (h->block_index_cap == 0u) {
+            new_cap = 64u;
+        } else if ((uint64_t)h->block_count * 10u >=
+                   (uint64_t)h->block_index_cap * 6u) {
+            new_cap = h->block_index_cap * 2u;
+        } else {
+            new_cap = h->block_index_cap;
+        }
+        st = qs_heap_map_rehash(h, new_cap);
+        if (st != QS_OK) {
+            return st;
+        }
+        return QS_OK;
+    }
+    mask = h->block_index_cap - 1u;
+    slot = qs_heap_map_hash(addr) & mask;
+    for (;;) {
+        uint32_t v = h->block_index[slot];
+        if (v == 0u || v == QS_HEAP_MAP_TOMB) {
+            if (v == QS_HEAP_MAP_TOMB && h->block_index_tombstones > 0u) {
+                h->block_index_tombstones--;
+            }
+            h->block_index[slot] = index + 1u;
+            return QS_OK;
+        }
+        slot = (slot + 1u) & mask;
+    }
+}
+
+static void qs_heap_map_remove(QsHeap *h, uint32_t addr) {
+    uint32_t mask, slot;
+    if (h->block_index_cap == 0u || h->block_index == NULL) {
+        return;
+    }
+    mask = h->block_index_cap - 1u;
+    slot = qs_heap_map_hash(addr) & mask;
+    for (;;) {
+        uint32_t v = h->block_index[slot];
+        if (v == 0u) {
+            return;
+        }
+        if (v != QS_HEAP_MAP_TOMB && h->blocks[v - 1u].addr == addr) {
+            h->block_index[slot] = QS_HEAP_MAP_TOMB;
+            h->block_index_tombstones++;
+            return;
+        }
+        slot = (slot + 1u) & mask;
+    }
+}
+
+static void qs_heap_map_update(QsHeap *h, uint32_t addr, uint32_t index) {
+    uint32_t mask, slot;
+    if (h->block_index_cap == 0u || h->block_index == NULL) {
+        return;
+    }
+    mask = h->block_index_cap - 1u;
+    slot = qs_heap_map_hash(addr) & mask;
+    for (;;) {
+        uint32_t v = h->block_index[slot];
+        if (v == 0u) {
+            return;
+        }
+        if (v != QS_HEAP_MAP_TOMB && h->blocks[v - 1u].addr == addr) {
+            h->block_index[slot] = index + 1u;
+            return;
+        }
+        slot = (slot + 1u) & mask;
+    }
+}
+
 static int qs_heap_push_block(QsHeap *h, uint32_t addr, uint32_t size) {
     if (h->block_count == h->block_cap) {
         uint32_t cap = h->block_cap == 0u ? 64u : h->block_cap * 2u;
@@ -22,6 +158,10 @@ static int qs_heap_push_block(QsHeap *h, uint32_t addr, uint32_t size) {
     h->blocks[h->block_count].addr = addr;
     h->blocks[h->block_count].size = size;
     h->block_count++;
+    if (qs_heap_map_add(h, addr, h->block_count - 1u) != QS_OK) {
+        h->block_count--;
+        return QS_ERR_NOMEM;
+    }
     return QS_OK;
 }
 
@@ -128,6 +268,7 @@ void qs_heap_destroy(QsHeap *h) {
         return;
     }
     free(h->blocks);
+    free(h->block_index);
     free(h->free_list);
     memset(h, 0, sizeof *h);
 }
@@ -207,16 +348,28 @@ int qs_heap_free(QsHeap *h, uint32_t addr) {
     if (addr == 0u) {
         return QS_OK;
     }
-    for (i = 0; i < h->block_count; i++) {
-        if (h->blocks[i].addr == addr) {
+    {
+        uint32_t idx;
+        if (!qs_heap_map_find(h, addr, &idx)) {
+            return QS_OK;
+        }
+        i = idx;
+        {
             uint32_t size = h->blocks[i].size;
-            h->blocks[i] = h->blocks[h->block_count - 1u];
+            uint32_t last = h->block_count - 1u;
+            if (i != last) {
+                uint32_t last_addr = h->blocks[last].addr;
+                qs_heap_map_remove(h, addr);
+                h->blocks[i] = h->blocks[last];
+                qs_heap_map_update(h, last_addr, i);
+            } else {
+                qs_heap_map_remove(h, addr);
+            }
             h->block_count--;
             h->free_calls++;
             return qs_heap_push_free(h, addr, size);
         }
     }
-    return QS_OK;
 }
 
 uint32_t qs_heap_live_bytes(const QsHeap *h) {

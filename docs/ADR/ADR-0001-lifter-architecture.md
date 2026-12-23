@@ -274,6 +274,9 @@ slice 5 adds `qs_angle_try_dynamic_window`/`qs_host_angle_try_dynamic_window`
 (native-window `eglCreateWindowSurface` path with software fallback) and routes
 SDL2 queued audio through `qs_audio_device` (`sdl_audio_backend`,
 `qs_host_sdl_audio_device_open`).
+**Current update (2026-12-22):** see `Real-game update (2026-12-22, HEAD
+599737b)` at the end of this file for the lifted real-game boot, touch and
+software-GLES evidence; the 2026-12-21 paragraph below is historical.
 The C runtime bridge registers **924 import names / 825 of 1,138 real names
 (72.5%)**. Verification: CTest **16/16** (`qs_gles_tests` 691 checks,
 `qs_audio_tests` 206 checks, `qs_phase6_tests` 688 checks, `qs_host_tests` 59
@@ -287,3 +290,27 @@ real ANGLE→D3D11/HW GPU rendering, real WASAPI/miniaudio/MP3 output, Media
 Foundation H.264/AAC decode, real game save-format/hook activation, Windows
 runs of the slice 4–5 modules, lifted real-binary C frame. Next: backend
 integration and M6–M9 bring-up (see `AGENTS.md` §11, §13 NA-13 and §14).
+
+
+## Real-game update (2026-12-22, HEAD `599737b`)
+
+- The authorized local IPA (`local_inputs/game.ipa`, `cryptid == 0`) lifts to a
+  native Windows executable under `local_run/builder_real`; the exe boots 8
+  frames through `qs_host_run` with no guest fault, `initializers=898`,
+  `foundation_missing=0`, and touch reaching `MainGLView`.
+- `runtime/c/qs_foundation.c` now attaches the root view to the key window and
+  implements `NSArray -countByEnumeratingWithState:objects:count:`;
+  `runtime/c/qs_softgles.c` copies client-side indices and renders point/line
+  modes, producing 720 visible pixels (a line) in bound FBO 1. This is not yet
+  a real game logo/menu/gameplay frame; the current exe links 183/183 observed
+  programs (`link_fail=0`; the old 32/52 count was stale).
+- **2026-12-23 startup finding:** the state machine at `0x3de2c4` increments
+  from state 0 to 31 once per host frame via a TBH table at `0x3de346`; state
+  31 (`0x3df506`) waits about 3 s on guest `_time()` (`0x3ddf54`, stub
+  `0xcba718`), then state 32 runs completion and returns 1; caller `0x411824`
+  runs post-init `0x5ac74/0x66530/0x5aed8`. `runtime/c/qs_host.c` fixed a
+  frame time-delta bug so guest time advances with `QS_HOST_FRAME_MS` (dev
+  CTest 18/18); real lifted exe rebuild after this fix is pending.
+- Latest local verification: dev preset CTest 18/18, builder pytest 11 passed /
+  5 skipped, clean-room 908 files / 0 violations. Phase 6 tasks 5–6/M6–M9
+  remain open (no guessed save format or hook VA).

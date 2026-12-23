@@ -58,6 +58,12 @@ int qs_dispatch_call(QsDispatch *d, QsCpu *cpu, uint32_t va);
 typedef int (*QsImportFn)(void *user, QsCpu *cpu, QsGuestMemory *mem);
 
 #define QS_REDIRECT 1
+/* Cooperative guest-thread yield: the import finished at LR and control
+ * returns to the host loop so the thread can resume later. */
+#define QS_YIELD 2
+/* Cooperative guest-thread block: the import did not complete and must be
+ * retried at the same PC later (registers r0-r3 are preserved). */
+#define QS_BLOCKED 3
 
 #define QS_IMPORT_NAME_MAX 96u
 #define QS_IMPORT_LOG_MAX 32u
@@ -78,6 +84,8 @@ typedef struct QsImportBridge {
     QsImportEntry *entries;
     uint32_t count;
     uint32_t cap;
+    uint32_t *slots;
+    uint32_t slot_cap;
     uint32_t calls;
     uint32_t missing_calls;
     char missing[QS_IMPORT_NAME_MAX];
@@ -94,6 +102,11 @@ int qs_import_find(const QsImportBridge *b, const char *name);
  * return QS_ERR_NOT_FOUND (never a silent success). */
 int qs_import_call(QsImportBridge *b, QsGuestMemory *mem, QsCpu *cpu,
                    const char *symbol, uint32_t site);
+/* Invoke a cached import index directly (no name lookup). symbol is used only
+ * for tracing/missing diagnostics. */
+int qs_import_call_index(QsImportBridge *b, QsGuestMemory *mem, QsCpu *cpu,
+                         int idx, const char *symbol, uint32_t site,
+                         uint32_t target);
 /* Resolve a guest import stub VA to its symbol and dispatch it. */
 int qs_stub_call(const QsLoadedImage *img, QsImportBridge *b,
                  QsGuestMemory *mem, QsCpu *cpu, uint32_t stub_va,

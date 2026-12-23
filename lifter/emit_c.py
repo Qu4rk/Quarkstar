@@ -1110,11 +1110,17 @@ def emit_fn(instrs: list[dict]) -> str:
         elif op == "b":
             if i["cond"] == 0xE:
                 if i["target"] in labels:
-                    stmts = [f"goto L_{i['target']};"]
+                    stmts = []
+                    if i["target"] <= i["addr"]:
+                        stmts.append(f"if (qs_preempt(cpu, {i['addr']}u)) return;")
+                    stmts.append(f"goto L_{i['target']};")
                 else:
                     stmts = [f"cpu->r[15] = {i['target']}u;", "return;"]
             elif i["target"] in labels:
-                stmts = [f"if ({_cond_c(i['cond'])}) goto L_{i['target']};"]
+                stmts = []
+                if i["target"] <= i["addr"]:
+                    stmts.append(f"if (qs_preempt(cpu, {i['addr']}u)) return;")
+                stmts.append(f"if ({_cond_c(i['cond'])}) goto L_{i['target']};")
             else:
                 stmts = [
                     f"if ({_cond_c(i['cond'])}) {{ "
@@ -1122,18 +1128,19 @@ def emit_fn(instrs: list[dict]) -> str:
                 ]
         elif op == "b_uncond":
             if i["target"] in labels:
-                stmts = [f"goto L_{i['target']};"]
+                stmts = []
+                if i["target"] <= i["addr"]:
+                    stmts.append(f"if (qs_preempt(cpu, {i['addr']}u)) return;")
+                stmts.append(f"goto L_{i['target']};")
             else:
                 stmts = [f"cpu->r[15] = {i['target']}u;", "return;"]
         elif op in ("cbz", "cbnz"):
             test = "==" if op == "cbz" else "!="
             if i["target"] in labels:
-                stmts = [f"if (cpu->r[{i['rn']}] {test} 0u) goto L_{i['target']};"]
-            else:
-                stmts = [
-                    f"if (cpu->r[{i['rn']}] {test} 0u) {{ "
-                    f"cpu->r[15] = {i['target']}u; return; }}"
-                ]
+                stmts = []
+                if i["target"] <= i["addr"]:
+                    stmts.append(f"if (qs_preempt(cpu, {i['addr']}u)) return;")
+                stmts.append(f"if (cpu->r[{i['rn']}] {test} 0u) goto L_{i['target']};")
         elif op in ("tbb", "tbh"):
             rn = i["rn"]
             rm = i["rm"]
@@ -1142,8 +1149,9 @@ def emit_fn(instrs: list[dict]) -> str:
                 table = f"qs_ld8({base} + cpu->r[{rm}])"
             else:
                 table = f"qs_ld16({base} + (cpu->r[{rm}] << 1))"
+            pre = "if (qs_preempt(cpu, " + str(i['addr']) + "u)) return; " if any(label <= i['addr'] for label in labels) else ""
             stmts = [
-                "{ uint32_t target = "
+                pre + "{ uint32_t target = "
                 f"{i['addr']}u + 4u + ((uint32_t){table} << 1); "
                 "cpu->r[15] = target;"
             ]
@@ -1180,6 +1188,7 @@ _PROLOGUE = r"""#include <stdint.h>
 
 typedef struct { uint32_t r[16]; uint8_t n, z, c, v, ge, q; uint32_t fpscr; uint8_t vfp[256]; uint32_t excl_addr; uint8_t excl_valid; } QsCpu;
 static uint8_t mem[ARENA];
+static int qs_preempt(QsCpu *c, uint32_t resume_pc) { (void)c; (void)resume_pc; return 0; }
 
 static void qs_nz(QsCpu *c, uint32_t x) {
     c->n = (uint8_t)((x >> 31) & 1u);

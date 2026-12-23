@@ -89,4 +89,11 @@ void qs_objc_bridge_set_cfstring_range(QsObjcBridge *br, uint32_t va,
 uint32_t qs_objc_bridge_arg(const QsObjcBridge *br, const QsCpu *cpu,
                             int kind, int index);
 
+/* Copy a stack/global block into the guest heap (as __Block_copy does) so a
+ * host callback may hold it past the caller's stack frame. Returns the copied
+ * block address (or the original for global/heap blocks), 0 on failure. */
+uint32_t qs_objc_bridge_block_copy(QsObjcBridge *br, uint32_t block);
+/* Release a block previously copied with qs_objc_bridge_block_copy. */
+void qs_objc_bridge_block_release(QsObjcBridge *br, uint32_t block);
+
 #endif

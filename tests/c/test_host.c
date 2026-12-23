@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "qs_host.h"
+#include "qs_threads.h"
 
 static int checks = 0;
 static int failures = 0;
@@ -87,6 +88,16 @@ static void finish_fn(QsCpu *cpu) {
 static void block_fn(QsCpu *cpu) {
     block_calls++;
     cpu->r[0] = 0x77u;
+    cpu->r[15] = 0u;
+}
+
+static int thread_start_calls = 0;
+static uint32_t thread_start_arg = 0u;
+
+static void thread_start_fn(QsCpu *cpu) {
+    thread_start_calls++;
+    thread_start_arg = cpu->r[0];
+    cpu->r[0] = cpu->r[0] + 1u;
     cpu->r[15] = 0u;
 }
 
@@ -376,6 +387,31 @@ int main(void) {
     CHECK(strstr(qs_gcd_deadlock_info(&h.gcd), "current serial queue") !=
           NULL);
     h.gcd.current_queue = 0u;
+
+    /* Cooperative guest thread scheduler: create a thread, pump it through
+     * qs_host_frame and verify yield accounting. */
+    qs_threads_reset(&h.mem);
+    {
+        uint32_t tid = 0u;
+        QsGuestThread *t;
+        CHECK(qs_threads_create(&h.mem, 0x1600u, 0x41u, &tid) == QS_OK);
+        CHECK(tid >= 0x1002u && qs_threads_count() == 1);
+        t = qs_threads_at(0);
+        CHECK(t != NULL && t->cpu.r[15] == 0x1600u &&
+              t->cpu.r[0] == 0x41u && t->stack_base == QS_THREAD_STACK_BASE);
+        CHECK(qs_dispatch_register(&h.dispatch, 0x1600u, thread_start_fn) ==
+              QS_OK);
+        qs_threads_set_current((int)tid);
+        CHECK(qs_threads_usleep(&t->cpu, 2500u) == 1);
+        CHECK(qs_threads_last_yield_us() == 2500u);
+        qs_threads_set_current(0);
+        CHECK(qs_threads_usleep(&t->cpu, 1000u) == 0);
+        CHECK(qs_threads_active() == 1);
+        memset(&fs, 0, sizeof fs);
+        CHECK(qs_host_frame(&h, 7u, &fs) == QS_OK);
+        CHECK(thread_start_calls == 1 && thread_start_arg == 0x41u);
+        CHECK(qs_threads_active() == 0);
+    }
 
     qs_host_destroy(&h);
     CHECK(ma.shutdown_calls == 1u);

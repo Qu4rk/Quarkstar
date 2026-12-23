@@ -88,14 +88,14 @@ static void test_textures(void) {
         "e4e4e4e400fce0831b1b1b1b0e70e0ff00000000a2455f7a"
         "aaaaaaaaffff0080";
     static const char pvrtc8_expect[] =
-        "946b88dd867753df758955e2609e5ff86b943ffa7c825cf47f7f9ff98a75c3e9"
-        "8a3584e98b6b3ded6a942af050cf2ffb75ca1ffc869051f76f6f9ff6653ac1ee"
-        "7f007ff68f5f27fb5f9f00ff3fff00ff7fff00ff8f9f47fa5f5f9ff43f00bff2"
-        "8a3584e98b6b3ded6a942af050cf2ffb75ca1ffc869051f76f6f9ff6653ac1ee"
-        "946b88dd9e604cd0a95610c39e604cd07f7f63007f7f71007f7f7f007f7f7100"
-        "9ea08cd08e9152bb7d8118a58e9152bb7f7f75007f7f7a007f7f7f007f7f7a00"
-        "a9d690c37dc158a552ad21887dc158a57f7f87007f7f83007f7f7f007f7f8300"
-        "9ea08cd08e9152bb7d8118a58e9152bb7f7f75007f7f7a007f7f7f007f7f7a00";
+        "946b88dd826c5ef07f9f2ffb75ca1ffc946b88dd9ea08cd0a9d690c39ea08cd0"
+        "9e604cd08b6b3ded6f9f17fd50cf2ffb9e604cd08e9152bb7dc158a58e9152bb"
+        "a95610c3946a1cea5f9f00ff2bd43ffaa95610c37d8118a552ad21887d8118a5"
+        "9e604cd08b6b3ded6f9f17fd50cf2ffb9e604cd08e9152bb7dc158a58e9152bb"
+        "6b943ffa7c9244f47f5f4ff98a3584e97f7f63007f7f75007f7f87007f7f7500"
+        "758a1ffc869051f76f5f77f6653ac1ee7f7f71007f7f7a007f7f83007f7f7a00"
+        "7f7f00ff8f8f5ffa5f5f9ff43f3ffff27f7f7f007f7f7f007f7f7f007f7f7f00"
+        "758a1ffc869051f76f5f77f6653ac1ee7f7f71007f7f7a007f7f83007f7f7a00";
     static const char pvrtc4_in[] = "e4e4e4e400fce083";
     static const char pvrtc4_expect[] =
         "ff0000ff9f5f00ff5f9f00ff00ff00ffff0000ff9f5f00ff5f9f00ff00ff00ffff"
@@ -103,12 +103,16 @@ static void test_textures(void) {
     uint8_t src[64], out[1024], expect[1024], zero4[32];
     int n;
 
-    CHECK(qs_texture_format_count() == 8u);
+    CHECK(qs_texture_format_count() == 10u);
+    CHECK(qs_texture_format_supported(QS_TEX_PVRTC1_2_RGB) == 1);
+    CHECK(qs_texture_format_supported(QS_TEX_PVRTC1_2_RGBA) == 1);
     CHECK(qs_texture_format_supported(QS_TEX_PVRTC1_4_RGB) == 1);
     CHECK(qs_texture_format_supported(QS_TEX_ETC1_RGB8) == 1);
     CHECK(qs_texture_format_supported(QS_TEX_ATC_RGBA) == 1);
     CHECK(qs_texture_format_supported(QS_TEX_DXT5) == 1);
     CHECK(qs_texture_format_supported(0x1908u) == 0);
+    CHECK(qs_texture_decoded_size(QS_TEX_PVRTC1_2_RGBA, 16u, 8u) == 512u);
+    CHECK(qs_texture_decoded_size(QS_TEX_PVRTC1_2_RGB, 512u, 512u) == 1048576u);
     CHECK(qs_texture_decoded_size(QS_TEX_PVRTC1_4_RGB, 8u, 8u) == 256u);
     CHECK(qs_texture_decoded_size(QS_TEX_PVRTC1_4_RGB, 4u, 4u) == 64u);
     CHECK(qs_texture_decoded_size(0x1908u, 8u, 8u) == 0u);
@@ -129,6 +133,90 @@ static void test_textures(void) {
     CHECK(qs_texture_transcode(QS_TEX_PVRTC1_4_RGBA, src, 8u, 4u, 4u, out,
                                sizeof out) == QS_OK);
     CHECK(memcmp(out, expect, 64u) == 0);
+    /* PVRTC1 2bpp: format ids 0x8C01 (RGB) and 0x8C03 (RGBA). */
+    {
+        static const char f2_in[] =
+            "f013adf7950dfb71a9a7a32ac7e60476aaa19eaa73e9ad62c3bc34f71fe88c3c";
+        static const char f2_expect[] =
+            "d66b86bfa38083bad68a619f9d9065ae397f7fee65877bce498795d8938289be"
+            "588eabc37c83adbd9179b7c0af5ec1d29a72d3bf8881c7b69179b7c08b7ca9c0"
+            "88929cb733b5b4d783a186a7d99651577fb0719697a3708c83a186a7d87e6e86"
+            "88929cb79c819fbc8c83b1c8d64fa7e6a268c2e27c86c1c9798db7c67693adc1"
+            "919d95a22ed4bdd014ebc6e577c48a845dd991945ed0989d5fc79fa65fbda5b0"
+            "60b3abb961aab2c21cc1d6d47a8db6d79279b4eb6397bfd562a0b8cc61aab2c2"
+            "88929cb733b5b4d758ac99c397a3708c68b47cac29bba6e643b2a3d133b5b4d7"
+            "4caab4c97693adc1798db7c67c86c1c9a268c2e27c86c1c96797bec47693adc1"
+            "d66b86bfa38083ba7d8881c2788a73c3738e66c4788a73c37d8881c2608899ca"
+            "588eabc3a96fa2c6d64caadf7b8cc9acd62dceff7b8cc9ac6895c0ae8b7ca9c0"
+            "836997bb6d5e8bc47f6175d1a47c59cf90774bd6856861d68d6772d0936683ca"
+            "a66694cad44fa5e6c34cb8da9789c38dbc55dcbf9789c38db15db7c5a066a6bf"
+            "984688aaae527addd08865ff9f574fee630042ee7b2252e19c4865dfb65a7be5"
+            "d25a98ffbc4da5ccc743bfd2c561c699ce8cce66c07abc77d42dccffab549ca5"
+            "836997bb936683ca8d6772d0856861d67f6950dc856861d6a9756cd0d37578d6"
+            "a66694ca8274a7a8b15db7c5bd4dcbcea884d48f9789c38dba54b8cf8274a7a8";
+        n = from_hex(f2_in, src, sizeof src);
+        CHECK(n == 32);
+        n = from_hex(f2_expect, expect, sizeof expect);
+        CHECK(n == 512);
+        memset(out, 0xAA, sizeof out);
+        CHECK(qs_texture_transcode(QS_TEX_PVRTC1_2_RGBA, src, 32u, 16u, 8u,
+                                   out, sizeof out) == QS_OK);
+        CHECK(memcmp(out, expect, 512u) == 0);
+        memset(out, 0xAA, sizeof out);
+        CHECK(qs_texture_transcode(QS_TEX_PVRTC1_2_RGB, src, 32u, 16u, 8u,
+                                   out, sizeof out) == QS_OK);
+        CHECK(memcmp(out, expect, 512u) == 0);
+        /* Short input, short output, non-power-of-two word grid, NULL src. */
+        CHECK(qs_texture_transcode(QS_TEX_PVRTC1_2_RGBA, src, 16u, 16u, 8u,
+                                   out, sizeof out) == QS_ERR_RANGE);
+        CHECK(qs_texture_transcode(QS_TEX_PVRTC1_2_RGBA, src, 32u, 16u, 8u,
+                                   out, 511u) == QS_ERR_RANGE);
+        CHECK(qs_texture_transcode(QS_TEX_PVRTC1_2_RGBA, src, 32u, 24u, 8u,
+                                   out, sizeof out) == QS_ERR_ARG);
+        CHECK(qs_texture_transcode(QS_TEX_PVRTC1_2_RGBA, NULL, 32u, 16u, 8u,
+                                   out, sizeof out) == QS_ERR_ARG);
+    }
+    /* PVRTC1 2bpp reflected Morton word order: 16x8 image = 2x2 words.
+     * Storage order is (X,Y) = (0,0), (0,1), (1,0), (1,1); words 0..3
+     * carry pure red, green, blue, white opaque Color A and M=0 all-A
+     * modulation. The sample centers (4,2), (4,6), (12,2), (12,6) must
+     * equal the four word colors in Morton order. */
+    {
+        static const uint64_t words[4] = {
+            0xFC00FC0000000000ull, /* (0,0) red */
+            0x83E083E000000000ull, /* (0,1) green */
+            0x801F801E00000000ull, /* (1,0) blue (A 4-bit, B 5-bit) */
+            0xFFFFFFFE00000000ull  /* (1,1) white */
+        };
+        uint32_t wi;
+        for (wi = 0u; wi < 4u; wi++) {
+            uint64_t wv = words[wi];
+            uint32_t bi;
+            for (bi = 0u; bi < 8u; bi++) {
+                src[wi * 8u + bi] = (uint8_t)((wv >> (8u * bi)) & 0xFFu);
+            }
+        }
+        memset(out, 0, sizeof out);
+        CHECK(qs_texture_transcode(QS_TEX_PVRTC1_2_RGBA, src, 32u, 16u, 8u,
+                                   out, sizeof out) == QS_OK);
+        /* offsets: (y*16 + x)*4 */
+        CHECK(out[(2u * 16u + 4u) * 4u] == 255u &&
+              out[(2u * 16u + 4u) * 4u + 1u] == 0u &&
+              out[(2u * 16u + 4u) * 4u + 2u] == 0u &&
+              out[(2u * 16u + 4u) * 4u + 3u] == 255u);
+        CHECK(out[(2u * 16u + 12u) * 4u] == 0u &&
+              out[(2u * 16u + 12u) * 4u + 1u] == 0u &&
+              out[(2u * 16u + 12u) * 4u + 2u] == 255u &&
+              out[(2u * 16u + 12u) * 4u + 3u] == 255u);
+        CHECK(out[(6u * 16u + 4u) * 4u] == 0u &&
+              out[(6u * 16u + 4u) * 4u + 1u] == 255u &&
+              out[(6u * 16u + 4u) * 4u + 2u] == 0u &&
+              out[(6u * 16u + 4u) * 4u + 3u] == 255u);
+        CHECK(out[(6u * 16u + 12u) * 4u] == 255u &&
+              out[(6u * 16u + 12u) * 4u + 1u] == 255u &&
+              out[(6u * 16u + 12u) * 4u + 2u] == 255u &&
+              out[(6u * 16u + 12u) * 4u + 3u] == 255u);
+    }
     /* Argument and range errors. */
     CHECK(qs_texture_transcode(QS_TEX_PVRTC1_4_RGB, NULL, 8u, 4u, 4u, out,
                                sizeof out) == QS_ERR_ARG);
@@ -181,7 +269,7 @@ static void test_textures(void) {
     CHECK(out[0] == 0u && out[3] == 0u);
     CHECK(qs_texture_format_info(0u) != NULL &&
           qs_texture_format_info(0u)->name != NULL);
-    CHECK(qs_texture_format_info(8u) == NULL);
+    CHECK(qs_texture_format_info(10u) == NULL);
 }
 
 /* ------------------------------------------------------------------ */

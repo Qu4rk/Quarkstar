@@ -1503,6 +1503,60 @@ static int gles_link_program(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         p->log_len = log_len;
         if (!ok) {
             g->program_link_failures++;
+            if (getenv("QS_TRACE_SHADER_FAIL") != NULL) {
+                fprintf(stderr, "QS_LINK_FAIL prog=%u attached=%u log=[%.*s]\n",
+                        (unsigned)p->name, (unsigned)p->attached_count,
+                        (int)(log_len < sizeof log ? log_len : sizeof log - 1u),
+                        log);
+                for (i = 0u; i < p->attached_count; i++) {
+                    QsGlShader *fs = find_shader(g, p->attached[i]);
+                    if (fs != NULL) {
+                        fprintf(stderr, "QS_LINK_SHADER prog=%u id=%u type=%u compiled=%d ok=%d len=%u log=[%.*s]\n",
+                                (unsigned)p->name, (unsigned)fs->name,
+                                (unsigned)fs->type, fs->compiled, fs->compile_ok,
+                                (unsigned)fs->source_len,
+                                (int)(fs->log_len < sizeof fs->log ? fs->log_len : sizeof fs->log - 1u),
+                                fs->log);
+                        if (getenv("QS_DUMP_SHADER_SRC") != NULL &&
+                            fs->source != NULL) {
+                            fprintf(stderr, "QS_SHADER_SRC_BEGIN prog=%u id=%u type=%u\n%.*s\nQS_SHADER_SRC_END\n",
+                                    (unsigned)p->name, (unsigned)fs->name,
+                                    (unsigned)fs->type, (int)fs->source_len,
+                                    (const char *)fs->source);
+                        }
+                    }
+                }
+                fflush(stderr);
+            }
+        } else {
+            const char *dp_env = getenv("QS_DUMP_PROGS");
+            int dump_it = 0;
+            if (dp_env != NULL) {
+                const char *dp = dp_env;
+                while (*dp != '\0') {
+                    char *de = NULL;
+                    unsigned long dv = strtoul(dp, &de, 0);
+                    if (de == dp) break;
+                    if (dv == (unsigned long)p->name) {
+                        dump_it = 1;
+                        break;
+                    }
+                    dp = de;
+                    while (*dp == ',' || *dp == ' ') dp++;
+                }
+            }
+            if (dump_it) {
+                for (i = 0u; i < p->attached_count; i++) {
+                    QsGlShader *fs = find_shader(g, p->attached[i]);
+                    if (fs != NULL && fs->source != NULL) {
+                        fprintf(stderr, "QS_SHADER_SRC_BEGIN prog=%u id=%u type=%u\n%.*s\nQS_SHADER_SRC_END\n",
+                                (unsigned)p->name, (unsigned)fs->name,
+                                (unsigned)fs->type, (int)fs->source_len,
+                                (const char *)fs->source);
+                    }
+                }
+                fflush(stderr);
+            }
         }
     }
     cpu->r[0] = 0u;
@@ -1586,7 +1640,7 @@ static int gles_get_program_iv(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         break;
     case GL_ACTIVE_UNIFORMS:
         val = (p != NULL && p->glsl != NULL)
-                  ? qs_glsl_uniform_count(p->glsl)
+                  ? qs_glsl_active_uniform_count(p->glsl)
                   : 1u;
         break;
     case GL_ACTIVE_ATTRIBUTES:
@@ -1597,8 +1651,8 @@ static int gles_get_program_iv(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     case GL_ACTIVE_UNIFORM_MAX_LENGTH:
         if (p != NULL && p->glsl != NULL) {
             uint32_t k, best = 1u;
-            for (k = 0u; k < qs_glsl_uniform_count(p->glsl); k++) {
-                const char *nm = qs_glsl_uniform_name(p->glsl, k);
+            for (k = 0u; k < qs_glsl_active_uniform_count(p->glsl); k++) {
+                const char *nm = qs_glsl_active_uniform_name(p->glsl, k);
                 uint32_t l = nm != NULL ? (uint32_t)strlen(nm) + 1u : 1u;
                 if (l > best) {
                     best = l;
@@ -1762,12 +1816,16 @@ static int active_info(QsGles *g, QsCpu *cpu, QsGuestMemory *mem,
 
     if (p != NULL && p->glsl != NULL) {
         const char *gn = NULL;
+        uint32_t attr_size = 1u;
         if (is_uniform) {
-            if (index >= qs_glsl_uniform_count(p->glsl)) {
+            if (index >= qs_glsl_active_uniform_count(p->glsl)) {
                 gn = NULL;
             } else {
-                gn = qs_glsl_uniform_name(p->glsl, index);
-                type = glsl_gl_type(qs_glsl_uniform_type(p->glsl, index));
+                gn = qs_glsl_active_uniform_name(p->glsl, index);
+                type = glsl_gl_type(qs_glsl_active_uniform_type(p->glsl,
+                                                                index));
+                attr_size = (uint32_t)qs_glsl_active_uniform_size(p->glsl,
+                                                                  index);
             }
         } else {
             if (index >= qs_glsl_attrib_count(p->glsl)) {
@@ -1795,7 +1853,7 @@ static int active_info(QsGles *g, QsCpu *cpu, QsGuestMemory *mem,
                 (void)qs_mem_write8(mem, name_ptr + copy, 0u);
             }
             put32(mem, length_ptr, gl);
-            put32(mem, size_ptr, 1u);
+            put32(mem, size_ptr, attr_size);
             put32(mem, type_ptr, type);
         }
         cpu->r[0] = 0u;
@@ -2887,6 +2945,14 @@ static int gles_clear(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     (void)mem;
     g->import_calls++;
     g->clear_calls++;
+    if (getenv("QS_TRACE_DRAWS") != NULL) {
+        fprintf(stderr, "QS_CLEAR n=%u mask=0x%x fb=%u c=%d,%d,%d,%d\n",
+                (unsigned)g->clear_calls, (unsigned)cpu->r[0],
+                (unsigned)g->bound_framebuffer,
+                (int)(g->clear_color[0] * 255.0f), (int)(g->clear_color[1] * 255.0f),
+                (int)(g->clear_color[2] * 255.0f), (int)(g->clear_color[3] * 255.0f));
+        fflush(stderr);
+    }
     if (g->real_active && g->real.clear != NULL) {
         g->real.clear(cpu->r[0]);
     } else if (g->soft != NULL) {
@@ -3056,6 +3122,19 @@ static int gles_draw_elements(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     g->import_calls++;
     g->draw_calls++;
     g->draw_elements_calls++;
+    if (getenv("QS_TRACE_DRAWS") != NULL) {
+        QsGlProgram *dp = find_program(g, g->current_program);
+        fprintf(stderr, "QS_DRAW_ELEM n=%u mode=0x%x count=%u prog=%u linked=%d glsl=%d bound_fb=%u type=0x%x indices=0x%08x vp=%d,%d,%d,%d sc=%d,%d,%d,%d cc=%d,%d,%d,%d\n",
+                (unsigned)g->draw_calls, (unsigned)cpu->r[0], (unsigned)cpu->r[1],
+                (unsigned)g->current_program, dp != NULL ? dp->link_ok : -1,
+                dp != NULL && dp->glsl != NULL, (unsigned)g->bound_framebuffer,
+                (unsigned)cpu->r[2], (unsigned)cpu->r[3],
+                (int)g->viewport[0], (int)g->viewport[1], (int)g->viewport[2], (int)g->viewport[3],
+                (int)g->scissor[0], (int)g->scissor[1], (int)g->scissor[2], (int)g->scissor[3],
+                (int)(g->clear_color[0] * 255.0f), (int)(g->clear_color[1] * 255.0f),
+                (int)(g->clear_color[2] * 255.0f), (int)(g->clear_color[3] * 255.0f));
+        fflush(stderr);
+    }
     if (g->real_active && g->real.draw_elements != NULL) {
         int32_t count = (int32_t)cpu->r[1];
         uint32_t type = cpu->r[2];
@@ -3448,6 +3527,16 @@ static int gles_uniform_vec(void *user, QsCpu *cpu, QsGuestMemory *mem,
     g->import_calls++;
     g->uniform_calls++;
     p = find_program(g, g->current_program);
+    if (getenv("QS_TRACE_DRAW") != NULL && p != NULL && p->name == 100u) {
+        uint32_t bv0 = 0u, bv1 = 0u, bv2 = 0u, bv3 = 0u;
+        (void)qs_mem_read32(mem, cpu->r[2], &bv0);
+        (void)qs_mem_read32(mem, cpu->r[2] + 4u, &bv1);
+        (void)qs_mem_read32(mem, cpu->r[2] + 8u, &bv2);
+        (void)qs_mem_read32(mem, cpu->r[2] + 12u, &bv3);
+        fprintf(stderr, "QSVEC prog=%u loc=%u count=%u comps=%u ptr=0x%08x f=%.3f,%.3f,%.3f,%.3f\n",
+                p->name, cpu->r[0], cpu->r[1], comps, cpu->r[2],
+                (double)getf(bv0), (double)getf(bv1), (double)getf(bv2), (double)getf(bv3));
+    }
     store_uniform_elems(p, cpu->r[0], cpu->r[1], comps, mem, cpu->r[2],
                         is_int);
     if (g->real_active && cpu->r[2] != 0u && cpu->r[1] != 0u) {
@@ -3531,6 +3620,17 @@ static int gles_uniform_matrix(void *user, QsCpu *cpu, QsGuestMemory *mem,
     g->import_calls++;
     g->uniform_calls++;
     p = find_program(g, g->current_program);
+    if (getenv("QS_TRACE_DRAW") != NULL) {
+        int mi;
+        fprintf(stderr, "QSUNI prog=%u pc=%u loc=%u count=%u tr=%u ptr=0x%08x f=",
+                p != NULL ? p->name : 0u, g->current_program, loc, count, transpose, ptr);
+        for (mi = 0; mi < (int)(n * n); mi++) {
+            uint32_t bv = 0u;
+            (void)qs_mem_read32(mem, ptr + (uint32_t)mi * 4u, &bv);
+            fprintf(stderr, "%s%.3f", mi ? "," : "", (double)getf(bv));
+        }
+        fprintf(stderr, "\n");
+    }
     for (k = 0u; k < count; k++) {
         float *slot = uniform_slot(p, loc + k);
         if (slot == NULL) {
@@ -3545,6 +3645,49 @@ static int gles_uniform_matrix(void *user, QsCpu *cpu, QsGuestMemory *mem,
                     QS_OK) {
                     slot[r * n + c] = getf(bits);
                 }
+            }
+        }
+    }
+    if (getenv("QS_TRACE_ZERO_MAT") != NULL && p != NULL && p->uniform_values != NULL) {
+        float *s0 = uniform_slot(p, loc);
+        if (s0 != NULL) {
+            int nz = 0;
+            for (k = 0u; k < 16u; k++) {
+                if (s0[k] != 0.0f) { nz++; }
+            }
+            if (nz < 4) {
+                static int qzm_once = 0;
+                if (!qzm_once && cpu->r[4] == 0x60227240u) {
+                    uint32_t si, wi, nv;
+                    uint32_t nbase = 0x82738f20u;
+                    qzm_once = 1;
+                    fprintf(stderr, "QZMNODE base=0x%08x\n", (unsigned)nbase);
+                    for (wi = 0u; wi < 840u; wi += 4u) {
+                        uint32_t wv = 0u;
+                        if (qs_mem_read32(mem, nbase + wi, &wv) != QS_OK) wv = 0xdeadbeefu;
+                        if (wv != 0u) {
+                            float fv; memcpy(&fv, &wv, 4);
+                            fprintf(stderr, "QZMNODE +%u = 0x%08x (%.6g)\n", (unsigned)wi, (unsigned)wv, (double)fv);
+                        }
+                    }
+                    nv = 0u; (void)nv;
+                    for (si = 0u; si < 12u; si++) {
+                        fprintf(stderr, "QZMSLOT %u addr=0x%08x:", (unsigned)si, (unsigned)(cpu->r[4] + 2896u + si * 64u));
+                        for (wi = 0u; wi < 16u; wi++) {
+                            uint32_t wv = 0u;
+                            (void)qs_mem_read32(mem, cpu->r[4] + 2896u + si * 64u + wi * 4u, &wv);
+                            fprintf(stderr, " %08x", (unsigned)wv);
+                        }
+                        fprintf(stderr, "\n");
+                    }
+                }
+                fprintf(stderr, "QSZEROMAT prog=%u loc=%u count=%u lr=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x ptr=0x%08x vals=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+                        (unsigned)p->name, (unsigned)loc, (unsigned)count,
+                        (unsigned)cpu->r[14], (unsigned)cpu->r[3], (unsigned)cpu->r[4], (unsigned)cpu->r[5], (unsigned)ptr,
+                        (double)s0[0], (double)s0[1], (double)s0[2], (double)s0[3],
+                        (double)s0[4], (double)s0[5], (double)s0[6], (double)s0[7],
+                        (double)s0[8], (double)s0[9], (double)s0[10], (double)s0[11],
+                        (double)s0[12], (double)s0[13], (double)s0[14], (double)s0[15]);
             }
         }
     }

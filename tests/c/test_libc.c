@@ -1,6 +1,7 @@
 /* Synthetic tests for the C runtime guest libc / Darwin / POSIX shim layer.
  * No game data. */
 #include "qs_libc.h"
+#include "qs_threads.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -414,6 +415,83 @@ int main(void) {
     qs_cpu_reset(&cpu);
     CHECK(call(&ib, &mem, &cpu, "_pthread_mutex_lock") == QS_OK &&
           cpu.r[0] == 0u);
+
+    /* Cooperative guest mutex / condition / join semantics. */
+    qs_threads_reset(&mem);
+    {
+        const uint32_t maddr = 0x21300u, caddr = 0x21340u;
+        uint32_t tid = 0u, val = 0u;
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = maddr;
+        cpu.r[1] = 0u;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_mutex_init") == QS_OK &&
+              cpu.r[0] == 0u);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = maddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_mutex_lock") == QS_OK &&
+              cpu.r[0] == 0u);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = caddr;
+        cpu.r[1] = maddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_cond_wait") == QS_BLOCKED &&
+              cpu.r[0] == caddr);
+        qs_threads_set_current(0x1002);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = maddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_mutex_lock") == QS_OK &&
+              cpu.r[0] == 0u);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = caddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_cond_signal") == QS_OK &&
+              cpu.r[0] == 0u);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = maddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_mutex_unlock") == QS_OK &&
+              cpu.r[0] == 0u);
+        qs_threads_set_current(0);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = caddr;
+        cpu.r[1] = maddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_cond_wait") == QS_OK &&
+              cpu.r[0] == 0u);
+        qs_threads_set_current(0x1002);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = maddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_mutex_lock") == QS_BLOCKED &&
+              cpu.r[0] == maddr);
+        qs_threads_set_current(0);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = maddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_mutex_unlock") == QS_OK &&
+              cpu.r[0] == 0u);
+        qs_threads_set_current(0x1002);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = maddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_mutex_lock") == QS_OK &&
+              cpu.r[0] == 0u);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = maddr;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_mutex_unlock") == QS_OK &&
+              cpu.r[0] == 0u);
+        qs_threads_set_current(0);
+        qs_threads_reset(&mem);
+        CHECK(qs_threads_create(&mem, 0x1001u, 0x42u, &tid) == QS_OK);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = tid;
+        cpu.r[1] = 0x21400u;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_join") == QS_BLOCKED &&
+              cpu.r[0] == tid);
+        qs_threads_at(0)->finished = 1;
+        qs_threads_at(0)->exit_value = 0x55u;
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = tid;
+        cpu.r[1] = 0x21400u;
+        CHECK(call(&ib, &mem, &cpu, "_pthread_join") == QS_OK &&
+              cpu.r[0] == 0u);
+        CHECK(qs_mem_read32(&mem, 0x21400u, &val) == QS_OK &&
+              val == 0x55u);
+        qs_threads_reset(&mem);
+    }
 
     qs_cpu_reset(&cpu);
     CHECK(call(&ib, &mem, &cpu, "___error") == QS_OK);

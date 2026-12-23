@@ -28,6 +28,7 @@ add_library(qs_runtime STATIC
     runtime/c/qs_libc.c
     runtime/c/qs_libc_extra.c
     runtime/c/qs_platform_extra.c
+    runtime/c/qs_threads.c
     runtime/c/qs_gcd.c
     runtime/c/qs_services.c
     runtime/c/qs_gles.c

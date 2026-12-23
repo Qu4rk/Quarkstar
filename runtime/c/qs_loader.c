@@ -257,24 +257,67 @@ int qs_mem_write(QsGuestMemory *mem, uint32_t addr, const void *src,
     return qs_mem_write_raw(mem, addr, (const uint8_t *)src, size);
 }
 
+static int qs_mem_fast_page(QsGuestMemory *mem, uint32_t addr,
+                            uint32_t need, uint32_t *page_out) {
+    uint32_t page, off;
+    uint8_t prot;
+    if (mem == NULL || mem->pages == NULL || mem->page_prot == NULL) {
+        return QS_ERR_ARG;
+    }
+    page = addr >> QS_GUEST_PAGE_SHIFT;
+    off = addr & (QS_GUEST_PAGE_SIZE - 1u);
+    prot = mem->page_prot[page];
+    if (prot == 0u) {
+        snprintf(mem->error, sizeof mem->error, "unmapped page 0x%08x",
+                 (unsigned)(page << QS_GUEST_PAGE_SHIFT));
+        return QS_ERR_UNMAPPED;
+    }
+    if ((prot & need) != need) {
+        snprintf(mem->error, sizeof mem->error,
+                 "permission fault at 0x%08x (need %u, page has %u)",
+                 (unsigned)addr, (unsigned)need, (unsigned)prot);
+        return QS_ERR_PERM;
+    }
+    (void)off;
+    *page_out = page;
+    return QS_OK;
+}
+
 int qs_mem_read8(QsGuestMemory *mem, uint32_t addr, uint32_t *value) {
-    uint8_t b = 0;
+    uint32_t page;
     int st;
     if (value == NULL) {
         return QS_ERR_ARG;
     }
-    st = qs_mem_read(mem, addr, &b, 1u);
-    if (st == QS_OK) {
-        *value = (uint32_t)b;
+    st = qs_mem_fast_page(mem, addr, QS_PROT_READ, &page);
+    if (st != QS_OK) {
+        return st;
     }
-    return st;
+    *value = mem->pages[page] != NULL
+                 ? (uint32_t)mem->pages[page][addr & (QS_GUEST_PAGE_SIZE - 1u)]
+                 : 0u;
+    return QS_OK;
 }
 
 int qs_mem_read16(QsGuestMemory *mem, uint32_t addr, uint32_t *value) {
+    uint32_t page, off = addr & (QS_GUEST_PAGE_SIZE - 1u);
     uint8_t b[2];
     int st;
     if (value == NULL) {
         return QS_ERR_ARG;
+    }
+    if (off <= QS_GUEST_PAGE_SIZE - 2u) {
+        st = qs_mem_fast_page(mem, addr, QS_PROT_READ, &page);
+        if (st != QS_OK) {
+            return st;
+        }
+        if (mem->pages[page] != NULL) {
+            const uint8_t *p = mem->pages[page] + off;
+            *value = (uint32_t)p[0] | ((uint32_t)p[1] << 8);
+        } else {
+            *value = 0u;
+        }
+        return QS_OK;
     }
     st = qs_mem_read(mem, addr, b, 2u);
     if (st == QS_OK) {
@@ -284,10 +327,23 @@ int qs_mem_read16(QsGuestMemory *mem, uint32_t addr, uint32_t *value) {
 }
 
 int qs_mem_read32(QsGuestMemory *mem, uint32_t addr, uint32_t *value) {
+    uint32_t page, off = addr & (QS_GUEST_PAGE_SIZE - 1u);
     uint8_t b[4];
     int st;
     if (value == NULL) {
         return QS_ERR_ARG;
+    }
+    if (off <= QS_GUEST_PAGE_SIZE - 4u) {
+        st = qs_mem_fast_page(mem, addr, QS_PROT_READ, &page);
+        if (st != QS_OK) {
+            return st;
+        }
+        if (mem->pages[page] != NULL) {
+            *value = qs_le32(mem->pages[page] + off);
+        } else {
+            *value = 0u;
+        }
+        return QS_OK;
     }
     st = qs_mem_read(mem, addr, b, 4u);
     if (st == QS_OK) {
@@ -297,19 +353,93 @@ int qs_mem_read32(QsGuestMemory *mem, uint32_t addr, uint32_t *value) {
 }
 
 int qs_mem_write8(QsGuestMemory *mem, uint32_t addr, uint32_t value) {
-    uint8_t b = (uint8_t)(value & 0xFFu);
-    return qs_mem_write(mem, addr, &b, 1u);
+    uint32_t page;
+    int st;
+    {
+        static int watch_init = 0;
+        static uint32_t watch_lo = 0u, watch_hi = 0u;
+        if (!watch_init) {
+            const char *we = getenv("QS_WATCH_ADDR");
+            watch_init = 1;
+            if (we != NULL && we[0] != '\0') {
+                watch_lo = (uint32_t)strtoul(we, NULL, 0);
+                watch_hi = watch_lo + 64u;
+            }
+        }
+        if (watch_lo != 0u && addr >= watch_lo && addr < watch_hi) {
+            fprintf(stderr, "QS_WATCH8 W addr=0x%08x val=0x%02x\n",
+                    (unsigned)addr, (unsigned)(value & 0xffu));
+        }
+    }
+    st = qs_mem_fast_page(mem, addr, QS_PROT_WRITE, &page);
+    if (st != QS_OK) {
+        return st;
+    }
+    st = qs_page_ensure(mem, page);
+    if (st != QS_OK) {
+        return st;
+    }
+    mem->pages[page][addr & (QS_GUEST_PAGE_SIZE - 1u)] = (uint8_t)(value & 0xFFu);
+    return QS_OK;
 }
 
 int qs_mem_write16(QsGuestMemory *mem, uint32_t addr, uint32_t value) {
+    uint32_t page, off = addr & (QS_GUEST_PAGE_SIZE - 1u);
     uint8_t b[2];
+    int st;
+    if (off <= QS_GUEST_PAGE_SIZE - 2u) {
+        st = qs_mem_fast_page(mem, addr, QS_PROT_WRITE, &page);
+        if (st != QS_OK) {
+            return st;
+        }
+        st = qs_page_ensure(mem, page);
+        if (st != QS_OK) {
+            return st;
+        }
+        mem->pages[page][off] = (uint8_t)(value & 0xFFu);
+        mem->pages[page][off + 1u] = (uint8_t)((value >> 8) & 0xFFu);
+        return QS_OK;
+    }
     b[0] = (uint8_t)(value & 0xFFu);
     b[1] = (uint8_t)((value >> 8) & 0xFFu);
     return qs_mem_write(mem, addr, b, 2u);
 }
 
 int qs_mem_write32(QsGuestMemory *mem, uint32_t addr, uint32_t value) {
+    uint32_t page, off = addr & (QS_GUEST_PAGE_SIZE - 1u);
     uint8_t b[4];
+    int st;
+    {
+        static int watch_init = 0;
+        static uint32_t watch_lo = 0u, watch_hi = 0u;
+        if (!watch_init) {
+            const char *we = getenv("QS_WATCH_ADDR");
+            watch_init = 1;
+            if (we != NULL && we[0] != '\0') {
+                watch_lo = (uint32_t)strtoul(we, NULL, 0);
+                watch_hi = watch_lo + 64u;
+            }
+        }
+        if (watch_lo != 0u && addr >= watch_lo && addr < watch_hi) {
+            fprintf(stderr, "QS_WATCH W addr=0x%08x val=0x%08x\n",
+                    (unsigned)addr, (unsigned)value);
+        }
+    }
+    if (off <= QS_GUEST_PAGE_SIZE - 4u) {
+        st = qs_mem_fast_page(mem, addr, QS_PROT_WRITE, &page);
+        if (st != QS_OK) {
+            return st;
+        }
+        st = qs_page_ensure(mem, page);
+        if (st != QS_OK) {
+            return st;
+        }
+        mem->pages[page][off] = (uint8_t)(value & 0xFFu);
+        mem->pages[page][off + 1u] = (uint8_t)((value >> 8) & 0xFFu);
+        mem->pages[page][off + 2u] = (uint8_t)((value >> 16) & 0xFFu);
+        mem->pages[page][off + 3u] = (uint8_t)((value >> 24) & 0xFFu);
+        return QS_OK;
+    }
     b[0] = (uint8_t)(value & 0xFFu);
     b[1] = (uint8_t)((value >> 8) & 0xFFu);
     b[2] = (uint8_t)((value >> 16) & 0xFFu);

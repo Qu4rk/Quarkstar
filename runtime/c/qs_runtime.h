@@ -25,6 +25,11 @@ extern uint8_t qs_arena[QS_ARENA_SIZE];
 void qs_cpu_reset(QsCpu *cpu);
 uint32_t qs_fpscr_read(const QsCpu *c);
 void qs_fpscr_write(QsCpu *c, uint32_t w);
+/* Cooperative preemption for long internal guest loops. Disabled when
+ * interval is 0. When the counter expires, qs_preempt records the resume PC
+ * in r15 and returns 1 so the lifted function returns to the host loop. */
+void qs_preempt_set(uint32_t interval);
+int qs_preempt(QsCpu *c, uint32_t resume_pc);
 void qs_nz(QsCpu *c, uint32_t x);
 uint32_t qs_add(QsCpu *c, uint32_t a, uint32_t b, uint32_t cin);
 uint32_t qs_ld32(uint32_t addr);

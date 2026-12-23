@@ -109,3 +109,21 @@ offline startup, save/reload 10/10). These run in Phase 6+.
   verified trace/evidence record. `qs_save` now bridges export/import to the
   runtime VFS. Input/adaptation rubric ~96%, saves ~96% (game save-format
   integration pending).
+
+
+## Real-game update (2026-12-22, HEAD `599737b`)
+
+- Root view attachment (`runtime/c/qs_foundation.c`) puts `MainGLView` in the
+  key window; a synthetic host touch at `(240,160)` delivered began/ended
+  (`touches_delivered=2`, target `0x60224f48`) with no missing selector and no
+  fault. Fast enumeration
+  (`countByEnumeratingWithState:objects:count:`) is implemented.
+- Real game menu/gameplay progression, real save writes/format and evidence-
+  backed hook VA activation are still unobserved; A1–A12 acceptance remains
+  synthetic/host-side coverage. Do not guess VAs or formats. Phase 6 is not
+  complete; Phase 7 is blocked.
+- **2026-12-23 update:** startup state machine (`0x3de2c4`) reaches state 31,
+  which waits ~3 s on guest `_time()`; host frame time-delta bug fixed in
+  `runtime/c/qs_host.c` so guest time follows `QS_HOST_FRAME_MS` (dev CTest
+  18/18). Real lifted exe rebuild after the fix and the state-32 post-init
+  run are pending. Current exe links 183/183 programs (old 32/52 count stale).

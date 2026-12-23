@@ -37,14 +37,20 @@ typedef struct QsCxxStream {
     uint8_t *buf;
     uint32_t len;
     uint32_t cap;
+    uint32_t is_file;
+    uint32_t file_open;
+    uint32_t file_mode;
+    char file_path[256];
 } QsCxxStream;
 
 struct QsSjLjManager;
+struct QsVfs;
 
 typedef struct QsCxx {
     QsGuestMemory *mem; /* borrowed */
     QsHeap *heap;       /* borrowed; supplies operator new/delete and reps */
     struct QsSjLjManager *sjlj; /* optional exception manager */
+    struct QsVfs *vfs;  /* optional VFS backing for file streams */
     uint32_t alloc_calls;
     uint32_t free_calls;
     QsCxxAtexitEntry *atexit_entries;
@@ -63,6 +69,7 @@ void qs_cxx_init(QsCxx *cx, QsGuestMemory *mem, QsHeap *heap);
 void qs_cxx_destroy(QsCxx *cx);
 /* Bind the guest SJLJ manager used by __cxa_throw/begin_catch/end_catch. */
 void qs_cxx_set_sjlj(QsCxx *cx, struct QsSjLjManager *m);
+void qs_cxx_set_vfs(QsCxx *cx, struct QsVfs *vfs);
 
 /* Register the C++/libstdc++ import shims on import bridge b. */
 int qs_cxx_register(QsImportBridge *b, QsCxx *cx);

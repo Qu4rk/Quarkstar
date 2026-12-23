@@ -93,6 +93,17 @@ typedef struct QsRunLoopSource {
     char mode[64];
 } QsRunLoopSource;
 
+typedef struct QsPendingCallback {
+    uint32_t target;
+    uint32_t selector;
+    uint32_t arg0;
+    uint32_t arg1;
+    int is_block; /* target = block, selector = invoke fn, arg0/arg1 = args */
+} QsPendingCallback;
+
+#define QS_FOUNDATION_MAX_PENDING 16u
+#define QS_FOUNDATION_MAX_BLOCK_COPIES 8u
+
 typedef struct QsFoundation {
     QsObjcBridge *bridge;
     QsObjcRegistry *reg;
@@ -124,6 +135,11 @@ typedef struct QsFoundation {
     uint32_t image_text_va;
     uint32_t dyld_name_va;
     uint32_t uuid_counter;
+    uint32_t gk_local_player;
+    QsPendingCallback pending[QS_FOUNDATION_MAX_PENDING];
+    uint32_t pending_count;
+    uint32_t block_copies[QS_FOUNDATION_MAX_BLOCK_COPIES];
+    uint32_t block_copy_count;
     uint32_t cfstring_va;
     uint32_t cfstring_size;
     uint32_t import_calls;
