@@ -23,7 +23,7 @@
 | Reference rendering | Real assets loaded and the Python reference GL loop reached **29 draws and 27 presents**; the lifted software-GLES run writes **720 pixels** (a line draw) into bound FBO 1 and touch reaches `MainGLView` |
 | C runtime and tooling | Latest local Windows check: **18 / 18 dev CTest suites**, builder Python **11 passed / 5 skipped**, clean-room **908 files / 0 violations**; earlier baseline recorded **425 Python tests** and **9 Rust tests** |
 
-The earlier Windows test run covered Phase 5 on a Windows 11 Arm64 VM using x64 emulation. Current native state, open Phase 6 gates and resume commands are in the [native x64 handoff](docs/dev/BUILD.md#windows-x86-laptop-handoff-primary-continuation) and the [engineering ledger](AGENTS.md). The last recorded green GitHub Actions run is [run 50771759885](https://github.com/Qu4rk/Quarkstar/actions/runs/50771759885) on an earlier tree; commit `599737b` is the latest pushed HEAD.
+The earlier Windows test run covered Phase 5 on a Windows 11 Arm64 VM using x64 emulation. Current native state, open Phase 6 gates and resume commands are in the [native x64 handoff](docs/dev/BUILD.md#windows-x86-laptop-handoff-primary-continuation) and the [engineering ledger](AGENTS.md). The last recorded green GitHub Actions run is [run 50771759885](https://github.com/Qu4rk/Quarkstar/actions/runs/50771759885) on an earlier tree; commit `c746c9f` (2026-12-23 follow-up on top of `599737b`) is the latest pushed code commit.
 
 ## How it works
 

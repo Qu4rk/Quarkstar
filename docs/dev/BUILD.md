@@ -228,9 +228,9 @@ real-game bring-up changes are committed/pushed on 2026-12-23.
 
 ## Windows x86 laptop handoff (primary continuation)
 
-**Current native state (2026-12-23, prior pushed HEAD `599737b` plus follow-up push):** branch `main`,
-`origin/main` matches `599737b` (`Render real-game line draws and attach root view
-for touch`). The local ignored authorized IPA is validated (`local_inputs/game.ipa`,
+**Current native state (2026-12-23, pushed HEAD `c746c9f`):** branch `main`,
+`origin/main` matches `c746c9f` (2026-12-23 follow-up `Advance real-game startup
+diagnostics and fix host frame time delta`, on top of `599737b`). The local ignored authorized IPA is validated (`local_inputs/game.ipa`,
 `com.gameloft.gangstar4` v1.6.1, executable SHA-256
 `071dc23adfa06b55371dd689da74a6f5b80279e0dbc4b32cf985e732c4ef9d50`,
 `cryptid == 0`). The lifted real-game executable is built at
