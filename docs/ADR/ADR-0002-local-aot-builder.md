@@ -125,10 +125,16 @@ The clean-VM Spike 5 run is recorded in §Spike 5 evidence above (observed
   `MainGLView`, and a 720-pixel line in FBO 1 via software GLES. `lift.py`
   screenshots capture the bound framebuffer and supports `QS_HOST_FRAME_MS` and
   `QS_HOST_DUMP_STATE`.
-- Latest local checks (2026-12-23): dev CTest 18/18 after the `qs_host_frame`
-  time-delta fix, builder pytest 11 passed / 5 skipped, clean-room 908 files /
-  0 violations. Current exe links 183/183 programs (old 32/52 count stale);
-  startup state machine at `0x3de2c4` reaches state 31 and waits ~3 s on guest
-  `_time()`, fixed host time delta makes guest time follow `QS_HOST_FRAME_MS`
-  (real lifted exe rebuild after the fix pending). Real game menu/gameplay,
-  saves, hook VA activation and M6–M9 remain open; no game data is tracked.
+- Latest local checks (2026-12-23): dev CTest 18/18 on the working tree,
+  builder pytest 11 passed / 5 skipped, clean-room 960 files / 0 violations
+  after the 2026-12-23 doc edits (908 before). Current exe links 183/183 programs (old 32/52
+  count stale); startup state machine at `0x3de2c4` reaches state 32 at frame
+  65 in 72/180-frame runs after the host time-delta fix and the real exe
+  rebuild (`status=0`, no fault, 72 draws / 72 presents). SNS LOGIN request
+  (queued at frame 65 by `ClientSNSInterface::login`) stays state 0/INACTIVE
+  through frame 72 with no GameKit callbacks; static decode points to the
+  `[helper+1]` gate in SNS update `0x6a4ca0` on the global helper at
+  `0xED9358` (not yet confirmed at runtime). Env-gated SNS/startup diagnostics
+  in `runtime/c` are uncommitted with this working tree. Real game
+  menu/gameplay, saves, hook VA activation and M6–M9 remain open; no game data
+  is tracked.

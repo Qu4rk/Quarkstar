@@ -1,5 +1,6 @@
 /* Quarkstar guest libstdc++ C++ import shim implementation. */
 #include "qs_cxx.h"
+#include "qs_exec.h"
 #include "qs_sjlj.h"
 #include "qs_threads.h"
 #include "qs_vfs.h"
@@ -2559,6 +2560,8 @@ static int stream_heap_alloc(QsCxx *cx, uint32_t size, uint32_t *out) {
     return *out != 0u ? QS_OK : (err != 0 ? err : QS_ERR_NOMEM);
 }
 
+#define QS_CXX_IOS_OFF 0x80u
+
 static QsCxxStream *stream_find(QsCxx *cx, uint32_t ptr) {
     uint32_t i;
     if (ptr == 0u) {
@@ -2566,7 +2569,7 @@ static QsCxxStream *stream_find(QsCxx *cx, uint32_t ptr) {
     }
     for (i = 0u; i < cx->stream_count; i++) {
         uint32_t base = cx->streams[i].base;
-        if (ptr == base) {
+        if (ptr == base || ptr == base + QS_CXX_IOS_OFF) {
             return &cx->streams[i];
         }
         if (ptr > base && ptr <= base + 16u && ((ptr - base) & 3u) == 0u) {
@@ -2707,14 +2710,115 @@ static int get_empty_rep(QsCxx *cx, uint32_t *data_out) {
     return QS_OK;
 }
 
-static int get_fake_vtable(QsCxx *cx, uint32_t *vtable_out) {
-    uint32_t base = 0u;
-    uint8_t zeros[64];
-    int st;
-    if (cx->fake_sstream_vtable != 0u) {
-        *vtable_out = cx->fake_sstream_vtable;
-        return QS_OK;
+static int stream_append_guest(QsCxx *cx, uint32_t ptr, uint32_t src,
+                               uint32_t count);
+
+/* ---- libstdc++ stream virtual-call thunks ------------------------------ */
+/* Guest inline libstdc++ headers call virtual methods on basic_filebuf /
+ * basic_streambuf subobjects directly (for example pubsetbuf -> setbuf at
+ * vtable slot 3 with this = ofstream+8). The libstdc++.6 vtable normally lives
+ * in the system dylib, so the fake guest vtable points each slot at a small
+ * registered host thunk (a 4-byte bx lr guest cell plus a dispatch entry).
+ * Slot order follows libstdc++ basic_streambuf: 0/1 dtor, 2 imbue, 3 setbuf,
+ * 4 seekoff, 5 seekpos, 6 sync, 7 showmanyc, 8 xsgetn, 9 underflow, 10 uflow,
+ * 11 pbackfail, 12 xsputn, 13 overflow. */
+#define QS_CXX_VCALL_SLOTS 14u
+
+static QsCxx *g_cxx_vcall = NULL;
+
+static void cxx_vcall_ret(QsCpu *cpu) {
+    cpu->r[15] = cpu->r[14] & ~1u;
+}
+
+static void cxx_vcall_ret_zero(QsCpu *cpu) {
+    cpu->r[0] = 0u;
+    cpu->r[15] = cpu->r[14] & ~1u;
+}
+
+static void cxx_vcall_ret_eof(QsCpu *cpu) {
+    cpu->r[0] = 0xFFFFFFFFu;
+    cpu->r[15] = cpu->r[14] & ~1u;
+}
+
+static void cxx_vcall_seekfail(QsCpu *cpu) {
+    if (g_cxx_vcall != NULL) {
+        (void)qs_mem_write32(g_cxx_vcall->mem, cpu->r[0], 0xFFFFFFFFu);
+        (void)qs_mem_write32(g_cxx_vcall->mem, cpu->r[0] + 4u, 0xFFFFFFFFu);
+        (void)qs_mem_write32(g_cxx_vcall->mem, cpu->r[0] + 8u, 0u);
     }
+    cpu->r[15] = cpu->r[14] & ~1u;
+}
+
+static void cxx_vcall_xsputn(QsCpu *cpu) {
+    uint32_t n = cpu->r[2];
+    if (g_cxx_vcall != NULL && n > 0u && n <= 0x10000000u) {
+        (void)stream_append_guest(g_cxx_vcall, cpu->r[0], cpu->r[1], n);
+    }
+    cpu->r[0] = n;
+    cpu->r[15] = cpu->r[14] & ~1u;
+}
+
+static void cxx_vcall_overflow(QsCpu *cpu) {
+    uint32_t ch = cpu->r[1];
+    if (ch != 0xFFFFFFFFu && g_cxx_vcall != NULL) {
+        QsCxxStream *s = stream_find(g_cxx_vcall, cpu->r[0]);
+        if (s != NULL) {
+            uint8_t b = (uint8_t)(ch & 0xFFu);
+            (void)stream_append(g_cxx_vcall, s, &b, 1u);
+        }
+        cpu->r[0] = ch;
+    } else {
+        cpu->r[0] = 0u;
+    }
+    cpu->r[15] = cpu->r[14] & ~1u;
+}
+
+static int make_vcall_thunk(QsCxx *cx, QsFn fn, uint32_t *out) {
+    static const uint8_t bx_lr[4] = {0x70u, 0x47u, 0x00u, 0x00u};
+    uint32_t va = 0u;
+    int st;
+    if (out == NULL || fn == NULL) {
+        return QS_ERR_ARG;
+    }
+    st = stream_heap_alloc(cx, 4u, &va);
+    if (st != QS_OK) {
+        return st;
+    }
+    st = qs_mem_write(cx->mem, va, bx_lr, 4u);
+    if (st != QS_OK) {
+        return st;
+    }
+    if (cx->dispatch != NULL) {
+        st = qs_dispatch_register(cx->dispatch, va, fn);
+        if (st != QS_OK) {
+            return st;
+        }
+    }
+    *out = va | 1u;
+    return QS_OK;
+}
+
+static const QsFn cxx_vcall_slots[QS_CXX_VCALL_SLOTS] = {
+    cxx_vcall_ret,      /* 0: ~basic_streambuf (complete) */
+    cxx_vcall_ret,      /* 1: ~basic_streambuf (deleting) */
+    cxx_vcall_ret,      /* 2: imbue */
+    cxx_vcall_ret,      /* 3: setbuf (r0 = this stays the return value) */
+    cxx_vcall_seekfail, /* 4: seekoff */
+    cxx_vcall_seekfail, /* 5: seekpos */
+    cxx_vcall_ret_zero, /* 6: sync */
+    cxx_vcall_ret_zero, /* 7: showmanyc */
+    cxx_vcall_ret_zero, /* 8: xsgetn */
+    cxx_vcall_ret_eof,  /* 9: underflow */
+    cxx_vcall_ret_eof,  /* 10: uflow */
+    cxx_vcall_ret_eof,  /* 11: pbackfail */
+    cxx_vcall_xsputn,   /* 12: xsputn */
+    cxx_vcall_overflow  /* 13: overflow */
+};
+
+static int build_fake_vtable(QsCxx *cx, int32_t vbase_off, uint32_t *out) {
+    uint32_t base = 0u, vt = 0u, thunk = 0u, i;
+    uint8_t zeros[128];
+    int st;
     st = stream_heap_alloc(cx, (uint32_t)sizeof zeros, &base);
     if (st != QS_OK) {
         return st;
@@ -2724,32 +2828,120 @@ static int get_fake_vtable(QsCxx *cx, uint32_t *vtable_out) {
     if (st != QS_OK) {
         return st;
     }
-    cx->fake_sstream_vtable = base + 16u;
-    *vtable_out = cx->fake_sstream_vtable;
+    vt = base + 16u;
+    /* Itanium ABI: virtual-base offset slot at vptr-12.  Guest inline
+       libstdc++ code reads it to reach the virtual basic_ios subobject. */
+    st = qs_mem_write32(cx->mem, vt - 12u, (uint32_t)vbase_off);
+    if (st != QS_OK) {
+        return st;
+    }
+    for (i = 0u; i < QS_CXX_VCALL_SLOTS; i++) {
+        st = make_vcall_thunk(cx, cxx_vcall_slots[i], &thunk);
+        if (st != QS_OK) {
+            return st;
+        }
+        st = qs_mem_write32(cx->mem, vt + 4u * i, thunk);
+        if (st != QS_OK) {
+            return st;
+        }
+    }
+    *out = vt;
+    return QS_OK;
+}
+
+static int get_fake_vtable(QsCxx *cx, uint32_t *vtable_out) {
+    int st;
+    if (cx->fake_sstream_vtable != 0u) {
+        *vtable_out = cx->fake_sstream_vtable;
+        return QS_OK;
+    }
+    st = build_fake_vtable(cx, 0, &cx->fake_sstream_vtable);
+    if (st == QS_OK) {
+        *vtable_out = cx->fake_sstream_vtable;
+    }
+    return st;
+}
+
+static int get_sstream_vtables(QsCxx *cx, uint32_t *primary_out,
+                               uint32_t *ostream_out) {
+    int st;
+    if (cx->fake_sstream_vt_ios == 0u) {
+        st = build_fake_vtable(cx, (int32_t)QS_CXX_IOS_OFF,
+                               &cx->fake_sstream_vt_ios);
+        if (st != QS_OK) {
+            return st;
+        }
+    }
+    if (cx->fake_sstream_vt_ostream == 0u) {
+        st = build_fake_vtable(cx, (int32_t)(QS_CXX_IOS_OFF - 8u),
+                               &cx->fake_sstream_vt_ostream);
+        if (st != QS_OK) {
+            return st;
+        }
+    }
+    *primary_out = cx->fake_sstream_vt_ios;
+    *ostream_out = cx->fake_sstream_vt_ostream;
     return QS_OK;
 }
 
 static int init_sstream_guest(QsCxx *cx, uint32_t base) {
-    uint32_t vt = 0u, empty = 0u;
-    int st = get_fake_vtable(cx, &vt);
+    uint32_t vtp = 0u, vto = 0u, empty = 0u, ios = base + QS_CXX_IOS_OFF;
+    int st = get_sstream_vtables(cx, &vtp, &vto);
     if (st == QS_OK) {
         st = get_empty_rep(cx, &empty);
     }
     if (st != QS_OK) {
         return st;
     }
-    st = cxx_wr32(cx, base, vt);
+    /* Subobject vptrs: primary (istream/ostream at base) maps to basic_ios at
+       base+0x80; the ostream subobject of basic_stringstream sits at base+8
+       and its vtable carries a -8 vbase offset so both reach the same
+       basic_ios.  base+4 and base+0x0c carry the shared thunk vtable for
+       stringbuf virtual calls. */
+    st = cxx_wr32(cx, base, vtp);
     if (st == QS_OK) {
-        st = cxx_wr32(cx, base + 4u, vt);
+        st = cxx_wr32(cx, base + 4u, vtp);
     }
     if (st == QS_OK) {
-        st = cxx_wr32(cx, base + 8u, vt);
+        st = cxx_wr32(cx, base + 8u, vto);
     }
     if (st == QS_OK) {
-        st = cxx_wr8(cx, base + 0x14u, 0u);
+        st = cxx_wr32(cx, base + 0x0cu, vtp);
     }
     if (st == QS_OK) {
         st = cxx_wr32(cx, base + 0x30u, empty);
+    }
+    if (st != QS_OK) {
+        return st;
+    }
+    /* basic_ios / ios_base block at base+0x80 (libstdc++ layout offsets). */
+    st = cxx_wr32(cx, ios + 0u, vtp);
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, ios + 4u, 0u);          /* precision */
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, ios + 8u, 0u);          /* width */
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, ios + 0x0cu, 0x1002u);  /* skipws | dec */
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, ios + 0x10u, 0u);       /* exceptions */
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, ios + 0x14u, 0u);       /* iostate */
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, ios + 0x70u, 0u);       /* tie */
+    }
+    if (st == QS_OK) {
+        st = cxx_wr8(cx, ios + 0x74u, 0x20u);     /* fill */
+    }
+    if (st == QS_OK) {
+        st = cxx_wr8(cx, ios + 0x75u, 1u);        /* fill_init */
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, ios + 0x78u, 0u);       /* streambuf */
     }
     return st;
 }
@@ -2830,7 +3022,7 @@ static int stream_or_state(QsCxx *cx, uint32_t ptr, uint32_t bits) {
     if (s == NULL) {
         return QS_OK;
     }
-    base = s->base;
+    base = s->base + QS_CXX_IOS_OFF;
     st = qs_mem_read8(cx->mem, base + 0x14u, &v);
     if (st != QS_OK) {
         return st;
@@ -3039,7 +3231,7 @@ static int shim_basic_ios_clear(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     if (s == NULL) {
         return QS_OK;
     }
-    return cxx_wr8(cx, s->base + 0x14u, cpu->r[1] & 0xFFu);
+    return cxx_wr8(cx, s->base + QS_CXX_IOS_OFF + 0x14u, cpu->r[1] & 0xFFu);
 }
 
 static int stream_guest_string(QsCxx *cx, uint32_t ptr, uint32_t *obj_out) {
@@ -3118,13 +3310,22 @@ static int stream_append_guest(QsCxx *cx, uint32_t ptr, uint32_t src,
     return st;
 }
 
-static int stream_append_number(QsCxx *cx, QsCpu *cpu, const char *text) {
-    QsCxxStream *s = stream_find(cx, cpu->r[0]);
-    if (s == NULL) {
+static int stream_append_text(QsCxx *cx, uint32_t ptr, const char *text) {
+    QsCxxStream *s = stream_find(cx, ptr);
+    uint32_t len = (uint32_t)strlen(text);
+    int st;
+    if (s == NULL || len == 0u) {
         return QS_OK;
     }
-    return stream_append(cx, s, (const uint8_t *)text,
-                         (uint32_t)strlen(text));
+    st = stream_append(cx, s, (const uint8_t *)text, len);
+    if (st == QS_OK && s->is_file == 0u) {
+        (void)str_append_buf(cx, s->base + 0x30u, (const uint8_t *)text, len);
+    }
+    return st;
+}
+
+static int stream_append_number(QsCxx *cx, QsCpu *cpu, const char *text) {
+    return stream_append_text(cx, cpu->r[0], text);
 }
 
 static int shim_ostream_insert(void *user, QsCpu *cpu, QsGuestMemory *mem) {
@@ -3156,10 +3357,65 @@ static int shim_ostream_uint(void *user, QsCpu *cpu, QsGuestMemory *mem) {
 }
 
 static int shim_ostream_ulong(void *user, QsCpu *cpu, QsGuestMemory *mem) {
-    char tmp[24];
+    QsCxx *cx = (QsCxx *)user;
+    QsCxxStream *s = stream_find(cx, cpu->r[0]);
+    uint32_t value = cpu->r[1], flags = 0u, width = 0u, ios;
+    uint32_t fillv = 0x20u;
+    char digits[32], prefix[4];
+    char out[1024];
+    const char *basefmt = "%u";
+    size_t plen = 0u, dlen, total, pad, pos = 0u;
     (void)mem;
-    snprintf(tmp, sizeof tmp, "%u", (unsigned)cpu->r[1]);
-    return stream_append_number((QsCxx *)user, cpu, tmp);
+    if (s == NULL) {
+        return QS_OK;
+    }
+    ios = s->base + QS_CXX_IOS_OFF;
+    (void)qs_mem_read32(cx->mem, ios + 0x0cu, &flags);
+    (void)qs_mem_read32(cx->mem, ios + 8u, &width);
+    (void)qs_mem_read8(cx->mem, ios + 0x74u, &fillv);
+    if ((flags & 0x4au) == 0x8u) {
+        basefmt = (flags & 0x4000u) != 0u ? "%X" : "%x";
+        if ((flags & 0x200u) != 0u && value != 0u) {
+            plen = 2u;
+            prefix[0] = '0';
+            prefix[1] = (flags & 0x4000u) != 0u ? 'X' : 'x';
+        }
+    } else if ((flags & 0x4au) == 0x40u) {
+        basefmt = "%o";
+        if ((flags & 0x200u) != 0u && value != 0u) {
+            plen = 1u;
+            prefix[0] = '0';
+        }
+    }
+    snprintf(digits, sizeof digits, basefmt, (unsigned)value);
+    dlen = strlen(digits);
+    total = plen + dlen;
+    if (width > total && width <= 256u) {
+        pad = (size_t)width - total;
+    } else {
+        pad = 0u;
+    }
+    if (pad != 0u && (flags & 0x20u) == 0u) {
+        while (pos < pad && pos + 1u < sizeof out) {
+            out[pos++] = (char)(fillv & 0xFFu);
+        }
+    }
+    if (pos + plen < sizeof out) {
+        memcpy(out + pos, prefix, plen);
+        pos += plen;
+    }
+    if (pos + dlen < sizeof out) {
+        memcpy(out + pos, digits, dlen);
+        pos += dlen;
+    }
+    if (pad != 0u && (flags & 0x20u) != 0u) {
+        while (pos < total + pad && pos + 1u < sizeof out) {
+            out[pos++] = (char)(fillv & 0xFFu);
+        }
+    }
+    out[pos] = '\0';
+    (void)qs_mem_write32(cx->mem, ios + 8u, 0u);
+    return stream_append_text(cx, cpu->r[0], out);
 }
 
 static int shim_ostream_long(void *user, QsCpu *cpu, QsGuestMemory *mem) {
@@ -4155,6 +4411,13 @@ void qs_cxx_set_sjlj(QsCxx *cx, struct QsSjLjManager *m) {
 void qs_cxx_set_vfs(QsCxx *cx, struct QsVfs *vfs) {
     if (cx != NULL) {
         cx->vfs = vfs;
+    }
+}
+
+void qs_cxx_set_dispatch(QsCxx *cx, struct QsDispatch *d) {
+    if (cx != NULL) {
+        cx->dispatch = d;
+        g_cxx_vcall = cx;
     }
 }
 

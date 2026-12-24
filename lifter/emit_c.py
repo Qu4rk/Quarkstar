@@ -396,7 +396,9 @@ def _emit_instr(i: dict) -> str:
     if op == "vmrs":
         rt = i["rt"]
         if rt == 15:
-            return "/* vmrs apsr_nzcv, fpscr: flags synchronized */"
+            return ("{ uint32_t w = cpu->fpscr; cpu->n = (uint8_t)((w >> 31) & 1u); "
+                    "cpu->z = (uint8_t)((w >> 30) & 1u); cpu->c = (uint8_t)((w >> 29) & 1u); "
+                    "cpu->v = (uint8_t)((w >> 28) & 1u); }")
         return f"cpu->r[{rt}] = qs_fpscr_read(cpu);"
     if op == "vmsr":
         rt = i["rt"]
@@ -1206,15 +1208,13 @@ static uint32_t qs_add(QsCpu *c, uint32_t a, uint32_t b, uint32_t cin) {
 }
 
 #define QS_FPSCR_CTRL_MASK 0x07FF9F9Fu
+#define QS_FPSCR_NZCV_MASK 0xF0000000u
 static uint32_t qs_fpscr_read(const QsCpu *c) {
-    return (c->fpscr & QS_FPSCR_CTRL_MASK) | ((uint32_t)(c->n & 1u) << 31) |
-           ((uint32_t)(c->z & 1u) << 30) | ((uint32_t)(c->c & 1u) << 29) |
-           ((uint32_t)(c->v & 1u) << 28) | ((uint32_t)(c->q & 1u) << 27);
+    return (c->fpscr & (QS_FPSCR_CTRL_MASK | QS_FPSCR_NZCV_MASK)) |
+           ((uint32_t)(c->q & 1u) << 27);
 }
 static void qs_fpscr_write(QsCpu *c, uint32_t w) {
-    c->fpscr = w & QS_FPSCR_CTRL_MASK;
-    c->n = (uint8_t)((w >> 31) & 1u); c->z = (uint8_t)((w >> 30) & 1u);
-    c->c = (uint8_t)((w >> 29) & 1u); c->v = (uint8_t)((w >> 28) & 1u);
+    c->fpscr = w & (QS_FPSCR_CTRL_MASK | QS_FPSCR_NZCV_MASK);
     c->q = (uint8_t)((w >> 27) & 1u);
 }
 
@@ -2319,18 +2319,22 @@ static void qs_ws(QsCpu *c, uint32_t n, float f) { memcpy(&c->vfp[n * 4], &f, 4)
 static double qs_d(QsCpu *c, uint32_t n) { double d; memcpy(&d, &c->vfp[n * 8], 8); return d; }
 static void qs_wd(QsCpu *c, uint32_t n, double d) { memcpy(&c->vfp[n * 8], &d, 8); }
 
+static void qs_fpscr_set_nzcv(QsCpu *c, uint32_t bits) {
+    c->fpscr = (c->fpscr & ~QS_FPSCR_NZCV_MASK) | (bits & QS_FPSCR_NZCV_MASK);
+}
+
 static void qs_vcmpf(QsCpu *c, float a, float b) {
-    if (a != a || b != b) { c->n = 0; c->z = 0; c->c = 1; c->v = 1; }
-    else if (a == b)      { c->n = 0; c->z = 1; c->c = 1; c->v = 0; }
-    else if (a > b)       { c->n = 0; c->z = 0; c->c = 1; c->v = 0; }
-    else                  { c->n = 1; c->z = 0; c->c = 0; c->v = 0; }
+    if (a != a || b != b) qs_fpscr_set_nzcv(c, 0x30000000u);
+    else if (a == b)      qs_fpscr_set_nzcv(c, 0x60000000u);
+    else if (a > b)       qs_fpscr_set_nzcv(c, 0x20000000u);
+    else                  qs_fpscr_set_nzcv(c, 0x80000000u);
 }
 
 static void qs_vcmpd(QsCpu *c, double a, double b) {
-    if (a != a || b != b) { c->n = 0; c->z = 0; c->c = 1; c->v = 1; }
-    else if (a == b)      { c->n = 0; c->z = 1; c->c = 1; c->v = 0; }
-    else if (a > b)       { c->n = 0; c->z = 0; c->c = 1; c->v = 0; }
-    else                  { c->n = 1; c->z = 0; c->c = 0; c->v = 0; }
+    if (a != a || b != b) qs_fpscr_set_nzcv(c, 0x30000000u);
+    else if (a == b)      qs_fpscr_set_nzcv(c, 0x60000000u);
+    else if (a > b)       qs_fpscr_set_nzcv(c, 0x20000000u);
+    else                  qs_fpscr_set_nzcv(c, 0x80000000u);
 }
 
 static float qs_vf_frombits(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }

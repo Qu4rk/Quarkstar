@@ -76,6 +76,8 @@ typedef struct QsHostObject {
     float touch_x, touch_y, touch_prev_x, touch_prev_y;
     uint64_t timer_due_ms;
     uint64_t timer_interval_ms;
+    int timer_repeats;
+    int timer_scheduled;
 } QsHostObject;
 
 typedef struct QsDefaultsEntry {
@@ -131,6 +133,8 @@ typedef struct QsFoundation {
     uint32_t notification_center;
     uint32_t user_defaults;
     uint32_t accelerometer;
+    uint32_t as_identifier_manager;
+    uint32_t ad_client;
     uint32_t current_context;
     uint32_t image_text_va;
     uint32_t dyld_name_va;

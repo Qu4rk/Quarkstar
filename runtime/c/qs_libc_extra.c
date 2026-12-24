@@ -1096,6 +1096,76 @@ static int lcx_do_format(QsLibc *lc, QsCpu *cpu, uint32_t dst, uint32_t size,
         fmtbuf[0] = '\0';
         if (lcx_cstr(lc, fmt_addr, fmtbuf, sizeof fmtbuf) == QS_OK) {
             fprintf(stderr, "[GFMT] %s\n", fmtbuf);
+            if (strstr(fmtbuf, "canBeMade") != NULL ||
+                strstr(fmtbuf, "SNS_REQUEST") != NULL ||
+                strstr(fmtbuf, "call_method") != NULL ||
+                strstr(fmtbuf, "tag loader") != NULL) {
+                fprintf(stderr,
+                        "[GFMTLR] lr=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x "
+                        "r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x\n",
+                        (unsigned)cpu->r[14], (unsigned)cpu->r[0],
+                        (unsigned)cpu->r[1], (unsigned)cpu->r[2],
+                        (unsigned)cpu->r[3], (unsigned)cpu->r[4],
+                        (unsigned)cpu->r[5], (unsigned)cpu->r[6],
+                        (unsigned)cpu->r[7]);
+            }
+            {
+                static uint32_t qs_sns_this = 0u;
+                static unsigned long qs_sns_calls = 0ul;
+                if (strstr(fmtbuf, "canBeMade") != NULL) {
+                    qs_sns_this = cpu->r[6];
+                    qs_sns_calls = 0ul;
+                    fprintf(stderr, "[QS_SNS_PTR] r6=0x%08x r4=0x%08x\n",
+                            (unsigned)qs_sns_this, (unsigned)cpu->r[4]);
+                } else if (qs_sns_this != 0u) {
+                    qs_sns_calls++;
+                    if (qs_sns_calls <= 3ul || (qs_sns_calls % 50ul) == 0ul) {
+                        uint32_t head = 0u, node;
+                        int ok = qs_mem_read32(lc->mem, qs_sns_this + 0x1cu,
+                                               &head) == QS_OK;
+                        fprintf(stderr,
+                                "[QS_SNS_DUMP] call=%lu this=0x%08x ok=%d head=0x%08x fmt=%.24s\n",
+                                qs_sns_calls, (unsigned)qs_sns_this, ok,
+                                (unsigned)head, fmtbuf);
+                        if (ok) {
+                            unsigned k;
+                            node = head;
+                            for (k = 0u;
+                                 k < 8u && node != 0u &&
+                                 node != qs_sns_this + 0x1cu;
+                                 k++) {
+                                uint32_t next = 0u, prev = 0u, val = 0u, w[8];
+                                uint32_t f14 = 0u, fc8 = 0u;
+                                unsigned j;
+                                (void)qs_mem_read32(lc->mem, node, &next);
+                                (void)qs_mem_read32(lc->mem, node + 4u, &prev);
+                                (void)qs_mem_read32(lc->mem, node + 8u, &val);
+                                memset(w, 0, sizeof w);
+                                if (val != 0u) {
+                                    for (j = 0u; j < 8u; j++) {
+                                        (void)qs_mem_read32(lc->mem, val + j * 4u,
+                                                            &w[j]);
+                                    }
+                                    (void)qs_mem_read32(lc->mem, val + 0x14u,
+                                                        &f14);
+                                    (void)qs_mem_read32(lc->mem, val + 0xc8u,
+                                                        &fc8);
+                                }
+                                fprintf(stderr,
+                                        "[QS_SNS_NODE] k=%u node=0x%08x next=0x%08x prev=0x%08x val=0x%08x w=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x f14=%08x fc8=%08x\n",
+                                        k, (unsigned)node, (unsigned)next,
+                                        (unsigned)prev, (unsigned)val,
+                                        (unsigned)w[0], (unsigned)w[1],
+                                        (unsigned)w[2], (unsigned)w[3],
+                                        (unsigned)w[4], (unsigned)w[5],
+                                        (unsigned)w[6], (unsigned)w[7],
+                                        (unsigned)f14, (unsigned)fc8);
+                                node = next;
+                            }
+                        }
+                    }
+                }
+            }
             fflush(stderr);
         }
     }

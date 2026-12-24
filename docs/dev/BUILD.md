@@ -130,11 +130,15 @@ Notes for the next session:
   `qs_gcd_tests`, `qs_services_tests`, `qs_import_surface_tests`, `qs_host_tests`,
   `qs_gles_tests`, `qs_audio_tests`, `qs_phase6_tests`, `qs_softgles_tests`,
   `qs_host_sdl_tests`, `qs_video_tests`).
-- **Current verified state (2026-12-23, prior HEAD `599737b` plus follow-up):**
-  dev preset CTest **18/18** after the `qs_host_frame` time-delta fix; builder
-  pytest **11 passed, 5 skipped**; clean-room **908 files / 0 violations**.
-  Real game boots 8 frames with touch target `MainGLView` and a 720-pixel line
-  in FBO 1; the real lifted exe rebuild after the time-delta fix is pending.
+- **Current verified state (2026-12-23, working tree on pushed HEAD `5bf2de0`):**
+  dev preset CTest **18/18** (re-run on the working tree after the diagnostic
+  edits, 7.24 s); builder pytest **11 passed, 5 skipped** (not rerun in the
+  latest pass); clean-room **960 files / 0 violations** after the 2026-12-23
+  doc edits (908 before). The real lifted exe was rebuilt after the `qs_host_frame` time-delta
+  fix; 72/180-frame runs reach startup state 32 at frame 65 with `status=0`, no
+  fault, 72 draws / 72 presents, 183/183 programs linked, touch target
+  `MainGLView`, and a 720-pixel line in FBO 1. SNS LOGIN is queued at frame 65
+  but stays state 0 (INACTIVE) through frame 72; no GameKit callbacks follow.
   See "Windows x86 laptop handoff" below for exact evidence, commands and open
   M6–M9 gates. Release preset and full Python/Rust suites were not rerun in
   the latest pass.
@@ -228,15 +232,19 @@ real-game bring-up changes are committed/pushed on 2026-12-23.
 
 ## Windows x86 laptop handoff (primary continuation)
 
-**Current native state (2026-12-23, pushed HEAD `c746c9f`):** branch `main`,
-`origin/main` matches `c746c9f` (2026-12-23 follow-up `Advance real-game startup
-diagnostics and fix host frame time delta`, on top of `599737b`). The local ignored authorized IPA is validated (`local_inputs/game.ipa`,
-`com.gameloft.gangstar4` v1.6.1, executable SHA-256
+**Current native state (2026-12-23, pushed HEAD `5bf2de0`):** branch `main`,
+local HEAD = `origin/main` = `5bf2de0` (`Update pushed commit references in
+context docs`, on top of `c746c9f` `Advance real-game startup diagnostics and
+fix host frame time delta`, on top of `599737b`). The working tree has
+uncommitted SNS/startup diagnostic edits in `AGENTS.md` and
+`runtime/c/{qs_gles.c,qs_host.c,qs_libc_extra.c,qs_runtime.c}` (not committed
+or pushed). The local ignored authorized IPA is validated
+(`local_inputs/game.ipa`, `com.gameloft.gangstar4` v1.6.1, executable SHA-256
 `071dc23adfa06b55371dd689da74a6f5b80279e0dbc4b32cf985e732c4ef9d50`,
 `cryptid == 0`). The lifted real-game executable is built at
 `local_run/builder_real/instances/0bfd66c7361736889d0f6bcfa0f7f2540a01fe4e7a9aeae9d97f5cd1bd35e4b7/bin/QuarkstarFixture.exe`
-(local ignored). This 2026-12-23 update is committed/pushed; the rebuild of
-this exe after the host time-delta fix is pending.
+(local ignored). The exe was rebuilt after the host time-delta fix
+(`local_run/tmp/rebuild_diag2.log` -> `"ok": true`; 410,944 B).
 
 **Observed real-game evidence (2026-12-22):** 3-frame software-GLES run with
 `QS_HOST_TOUCH=3,240,160`: `status=0 returned=1`, `initializers=898`,
@@ -264,29 +272,74 @@ seconds; after that state 32 runs the completion block and returns 1, and the
 caller `0x411824` runs post-init `0x5ac74/0x66530/0x5aed8` and sets its init
 byte. `qs_host_frame` previously read `prev_ms` after overwriting `h->now_ms`,
 so guest time advanced only 16 ms per frame even with `QS_HOST_FRAME_MS`; this
-was fixed on 2026-12-23 (capture previous host time first). Dev CTest passes
-18/18 after the fix. The real lifted executable rebuild after this fix was
-interrupted, and state 32/post-init has not yet run in a real session.
+was fixed on 2026-12-23 (capture previous host time first). The real lifted
+exe was rebuilt after the fix: 72-frame runs at `QS_HOST_FRAME_MS=500` now
+reach state 32 at frame 65 and stay there (`local_run/tmp/trace72b.log`,
+`local_run/tmp/snsdump.log`), and a 180-frame run keeps state 32
+(`local_run/tmp/long180.log`, `gles_draws=342`, all-black screenshot, no save
+writes).
 
-**Verified checks (latest pass):** Windows dev preset CTest **18/18** passed
-(release preset not rerun); builder `tests/builder/test_builder_mvp.py` pytest
-**11 passed, 5 skipped**; clean-room
-`python scripts/check_clean_room.py --worktree --staged --history` → **908
+**2026-12-23 SNS login stall trace:** the 72-frame run prints
+`ClientSNSInterface::login(CLIENT_SNS_GAME_CENTER) canBeMade = 1` at frame
+64→65 (`r6=0x80511508` = SNS manager, `r4=5`) and queues a LOGIN request
+(`val=0xc4d12658`, 204 bytes; fields `+4=0` state, `+8=0x12`, `+0x10=5`,
+`+0x1c=0x80`, `+0xc8=2`). In the SNS request list (`manager+0x1c`) the INIT
+request (`val=0x80512218`) is present at frame 1 end with state `+4 = 2` and
+gone by frame 2 (its `INACTIVE -> PROCESSING` line prints once at line 5124);
+the LOGIN request is present from frame 65 through frame 72 with state `+4 =
+0` unchanged. `QS_TRACE_CLS=GK` records 0 `QS_CLS_CALL` / `QS_BLOCK_INVOKE`
+after `canBeMade`, and the logs have 0 `SNS_REQUEST_TYPE_LOGIN` lines (the
+older Dec-22 `local_run/tmp/gkplayer110.log` did show LOGIN/UID/USER_DATA and
+`+GKPlayer loadPlayersForIdentifiers:withCompletionHandler:`). Static decode:
+`0x6a65a4` (login path) allocates and hooks the request; SNS update `0x6a4ca0`
+is called from `0x558424` sites `0x558dfc`/`0x558e30` (`0x558424` ←
+`0x47fb3c` ← per-frame `0x2866c`). For a request with `[req+4] == 0`, update
+`0x6a4ca0` lazily gets/creates the 88-byte global helper at `0xED9358`
+(`0x6b0f14(obj, 2)`) and jumps to the epilogue if byte `[helper+1] != 0`;
+otherwise it prints the transition, sets `[req+4]=1`, calls no-op `0x71833c`,
+and dispatches a provider virtual call. `0x6a4ecc` (called at update entry)
+also uses the `0xED9358` helper and iterates a map at `0xF02D80`. Diagnostic
+support added: `[GFMTLR]` (lr + r0–r7 for selected format strings) in
+`qs_libc_extra.c`, `QS_SNS_PTR` per-frame list dump in `qs_host.c`, and
+`[QS_SNS_PTR]`/`[QS_SNS_DUMP]`/`[QS_SNS_NODE]` after `canBeMade` in
+`qs_libc_extra.c`. Next probe: dump the `0xED9358` helper bytes and confirm
+whether SNS update runs after frame 65; no VAs/offsets/save formats are
+guessed.
+
+**2026-12-24 callback-isolation fix and real frame:** the frame-20 crash
+(`no lifted function for pc 0x00000006`) came from `host_libc_invoke` running a
+`qsort`/`bsearch` comparator (`0xbab400`) with the guest caller's LR
+(`0xbab3e1`) intact: after `bx lr`, the nested `qs_host_run` continued the rest
+of the frame callback re-entrantly, overwrote the outer saved LR at
+`0x6fffef4c`, and returned to pc 6. `host_libc_invoke` now sets LR=0 and
+saves/restores host callback state. Rebuilt dev + real lifted exe. A 45-frame
+software-GLES run (`QS_HOST_FRAME_MS=250`, `QS_HOST_SOFT_GLES=1`) completes
+with `status=0`, reaches state 32, draws 1272 calls, links 183/183 programs,
+has FBO 1 `480x320 nonzero=109632/153600`, and writes real VFS cache files
+(`/var/mobile/Library/Caches/gv3/{Sessions,Device,Stream,Priority,Token,Timer,Batched}.bin`,
+`Bi.trk`). Screenshot `local_run/tmp/shot45.ppm` / `shot45.png` shows the real
+3D desert/car scene with the gyroscope prompt. A 50-frame touch run delivered
+8 touches to `MainGLView` (`0x60224f48`) but did not change the prompt frame.
+
+**Verified checks (latest pass):** Windows dev preset CTest **18/18** passed on
+the working tree after the 2026-12-24 callback-isolation fix; builder
+`python -m unittest tests.builder.test_builder_mvp -q` **Ran 16 tests OK
+(skipped=5)**; clean-room
+`python scripts/check_clean_room.py --worktree --staged --history` → **960
 files / 0 violations**. Earlier native baseline recorded full Python 425 tests,
-Rust 9 tests, both presets 18/18; those full suites were not rerun for the
-latest UI/render changes.
+Rust 9 tests, both presets 18/18; release preset and full Python/Rust suites
+were not rerun for this fix.
 
-**What is still open (Phase 6 not complete; Phase 7 blocked):** actual game
-logo/menu/gameplay frame (only the 720-pixel line is visible), interactive UI
-progression beyond basic touch delivery, real save file writes/format, real
-hook VA activation, and M6–M9. Next step: rebuild the real lifted exe after
-the time-delta fix and run 50+ frames with `QS_HOST_FRAME_MS=250` and
-`QS_FRAME_DIAG=1` to pass state 31's 3-second wait and observe state 32
-post-init. Do not guess VAs, offsets, codecs, save formats
-or API behavior. The env-gated experimental real ANGLE hidden-window path was
-tried and reverted: with real ANGLE active the guest faulted during startup
-(`addr=0x10 pc=0x00a32f00`, and `addr=0x2e504664 pc=0x00acbd9c` when real
-extensions were masked). SDL2 is absent locally.
+**What is still open (Phase 6 not complete; Phase 7 blocked):** interactive
+menu/gameplay progression past the gyroscope prompt, real save-slot
+writes/format on host disk, SNS LOGIN progression, evidence-backed hook VA
+activation, and M6–M9. Next step: trace the prompt's touch handling/state on
+`MainGLView` without guessing VAs/offsets, then continue to the menu/gameplay;
+then verify save-slot persistence and SNS login. Do not guess VAs, offsets,
+codecs, save formats or API behavior. The env-gated experimental real ANGLE
+hidden-window path was tried and reverted: with real ANGLE active the guest
+faulted during startup (`addr=0x10 pc=0x00a32f00`, and `addr=0x2e504664
+pc=0x00acbd9c` when real extensions were masked). SDL2 is absent locally.
 
 **Recent real-game changes in `599737b`:** `runtime/c/qs_foundation.c` attaches
 the root view controller view to the key window and implements

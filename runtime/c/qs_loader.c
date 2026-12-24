@@ -247,6 +247,32 @@ int qs_mem_write(QsGuestMemory *mem, uint32_t addr, const void *src,
     if (size > 0u && src == NULL) {
         return QS_ERR_ARG;
     }
+    {
+        static int watch_init = 0;
+        static uint32_t watch_lo = 0u, watch_hi = 0u;
+        if (!watch_init) {
+            const char *we = getenv("QS_WATCH_ADDR");
+            const char *wl = getenv("QS_WATCH_LEN");
+            uint32_t len = wl != NULL && wl[0] != '\0'
+                               ? (uint32_t)strtoul(wl, NULL, 0)
+                               : 64u;
+            watch_init = 1;
+            if (we != NULL && we[0] != '\0') {
+                watch_lo = (uint32_t)strtoul(we, NULL, 0);
+                watch_hi = watch_lo + (len != 0u ? len : 1u);
+            }
+        }
+        if (watch_lo != 0u && addr < watch_hi && addr + size > watch_lo) {
+            const uint8_t *wb = (const uint8_t *)src;
+            uint32_t i, wn = size < 16u ? size : 16u;
+            fprintf(stderr, "QS_WBULK W addr=0x%08x size=%u data=",
+                    (unsigned)addr, (unsigned)size);
+            for (i = 0u; i < wn; i++) {
+                fprintf(stderr, "%02x", (unsigned)wb[i]);
+            }
+            fprintf(stderr, "\n");
+        }
+    }
     st = qs_mem_check(mem, addr, size, QS_PROT_WRITE);
     if (st != QS_OK) {
         return st;
@@ -360,10 +386,14 @@ int qs_mem_write8(QsGuestMemory *mem, uint32_t addr, uint32_t value) {
         static uint32_t watch_lo = 0u, watch_hi = 0u;
         if (!watch_init) {
             const char *we = getenv("QS_WATCH_ADDR");
+            const char *wl = getenv("QS_WATCH_LEN");
+            uint32_t len = wl != NULL && wl[0] != '\0'
+                               ? (uint32_t)strtoul(wl, NULL, 0)
+                               : 64u;
             watch_init = 1;
             if (we != NULL && we[0] != '\0') {
                 watch_lo = (uint32_t)strtoul(we, NULL, 0);
-                watch_hi = watch_lo + 64u;
+                watch_hi = watch_lo + (len != 0u ? len : 1u);
             }
         }
         if (watch_lo != 0u && addr >= watch_lo && addr < watch_hi) {
@@ -414,10 +444,14 @@ int qs_mem_write32(QsGuestMemory *mem, uint32_t addr, uint32_t value) {
         static uint32_t watch_lo = 0u, watch_hi = 0u;
         if (!watch_init) {
             const char *we = getenv("QS_WATCH_ADDR");
+            const char *wl = getenv("QS_WATCH_LEN");
+            uint32_t len = wl != NULL && wl[0] != '\0'
+                               ? (uint32_t)strtoul(wl, NULL, 0)
+                               : 64u;
             watch_init = 1;
             if (we != NULL && we[0] != '\0') {
                 watch_lo = (uint32_t)strtoul(we, NULL, 0);
-                watch_hi = watch_lo + 64u;
+                watch_hi = watch_lo + (len != 0u ? len : 1u);
             }
         }
         if (watch_lo != 0u && addr >= watch_lo && addr < watch_hi) {

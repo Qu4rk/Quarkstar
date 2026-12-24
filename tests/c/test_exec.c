@@ -57,16 +57,16 @@ static void test_fpscr_and_guest_memory(void) {
 
     qs_cpu_reset(&c);
     CHECK(qs_fpscr_read(&c) == 0u);
-    c.fpscr = 0x01C00000u;
-    c.n = 1;
+    c.fpscr = 0x81C00000u;
     c.q = 1;
     CHECK(qs_fpscr_read(&c) == 0x89C00000u);
     qs_fpscr_write(&c, 0x70000000u);
-    CHECK(c.n == 0 && c.z == 1 && c.c == 1 && c.v == 1 && c.q == 0);
-    CHECK(c.fpscr == 0x00000000u);
+    CHECK(c.n == 0 && c.z == 0 && c.c == 0 && c.v == 0 && c.q == 0);
+    CHECK(c.fpscr == 0x70000000u);
+    CHECK(qs_fpscr_read(&c) == 0x70000000u);
     qs_fpscr_write(&c, 0xFFFFFFFFu);
-    CHECK(c.fpscr == 0x07FF9F9Fu);
-    CHECK(c.n == 1 && c.z == 1 && c.c == 1 && c.v == 1 && c.q == 1);
+    CHECK(c.fpscr == 0xF7FF9F9Fu);
+    CHECK(c.n == 0 && c.z == 0 && c.c == 0 && c.v == 0 && c.q == 1);
     CHECK(qs_fpscr_read(&c) == 0xFFFF9F9Fu);
 
     CHECK(qs_mem_init(&mem) == QS_OK);
@@ -2201,10 +2201,17 @@ static void test_cxx_shims(void) {
                      base1, 0u, 0u, 0u) == base1);
         CHECK(qs_mem_read32(&mem, base1, &v) == QS_OK && v != 0u);
         {
-            uint32_t vt = v, v4 = 0u, v8 = 0u, empty = 0u;
+            uint32_t vt = v, v4 = 0u, v8 = 0u, empty = 0u, vboff = 0u;
             CHECK(qs_mem_read32(&mem, base1 + 4u, &v4) == QS_OK && v4 == vt);
-            CHECK(qs_mem_read32(&mem, base1 + 8u, &v8) == QS_OK && v8 == vt);
-            CHECK(qs_mem_read8(&mem, base1 + 0x14u, &v) == QS_OK &&
+            CHECK(qs_mem_read32(&mem, base1 + 8u, &v8) == QS_OK &&
+                  v8 != 0u && v8 != vt);
+            CHECK(qs_mem_read32(&mem, v8 - 12u, &vboff) == QS_OK &&
+                  vboff == 0x78u);
+            CHECK(qs_mem_read32(&mem, base1 + 0x80u + 8u, &v) == QS_OK &&
+                  v == 0u);
+            CHECK(qs_mem_read32(&mem, base1 + 0x80u + 0x0cu, &v) == QS_OK &&
+                  v == 0x1002u);
+            CHECK(qs_mem_read8(&mem, base1 + 0x80u + 0x14u, &v) == QS_OK &&
                   v == 0u);
             CHECK(qs_mem_read32(&mem, base1 + 0x30u, &empty) == QS_OK &&
                   empty != 0u);
@@ -2253,11 +2260,11 @@ static void test_cxx_shims(void) {
         CHECK(cxx_r0(&br, &mem, &cpu,
                      "__ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate",
                      base1 + 16u, 6u, 0u, 0u) == base1 + 16u);
-        CHECK(qs_mem_read8(&mem, base1 + 0x14u, &v) == QS_OK && v == 6u);
+        CHECK(qs_mem_read8(&mem, base1 + 0x94u, &v) == QS_OK && v == 6u);
         CHECK(cxx_r0(&br, &mem, &cpu,
                      "__ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate",
                      base1, 0u, 0u, 0u) == base1);
-        CHECK(qs_mem_read8(&mem, base1 + 0x14u, &v) == QS_OK && v == 0u);
+        CHECK(qs_mem_read8(&mem, base1 + 0x94u, &v) == QS_OK && v == 0u);
         CHECK(cxx_r0(&br, &mem, &cpu,
                      "__ZNKSt9basic_iosIcSt11char_traitsIcEE5widenEc",
                      base1, 0x1FFu, 0u, 0u) == 0xFFu);
@@ -2323,7 +2330,7 @@ static void test_cxx_shims(void) {
                      "__ZSt7getlineIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7_RSbIS4_S5_T1_ES4_",
                      base2 + 4u, s5, (uint32_t)'\n', 0u) == base2 + 4u);
         cxx_expect_str(&mem, s5, "line2");
-        CHECK(qs_mem_read8(&mem, base2 + 0x14u, &v) == QS_OK && v == 2u);
+        CHECK(qs_mem_read8(&mem, base2 + 0x94u, &v) == QS_OK && v == 2u);
         CHECK(cxx_dtor(&br, &mem, &cpu, s3) == QS_OK);
         CHECK(cxx_dtor(&br, &mem, &cpu, s4) == QS_OK);
         CHECK(cxx_dtor(&br, &mem, &cpu, s5) == QS_OK);
@@ -2336,7 +2343,7 @@ static void test_cxx_shims(void) {
         CHECK(cxx_r0(&br, &mem, &cpu, "__ZNSirsERi", base3,
                      out, 0u, 0u) == base3);
         CHECK(qs_mem_read32(&mem, out, &v) == QS_OK && v == 0u);
-        CHECK(qs_mem_read8(&mem, base3 + 0x14u, &v) == QS_OK && v == 6u);
+        CHECK(qs_mem_read8(&mem, base3 + 0x94u, &v) == QS_OK && v == 6u);
         CHECK(cxx_r0(&br, &mem, &cpu,
                      "__ZNSt18basic_stringstreamIcSt11char_traitsIcESaIcEED1Ev",
                      base1, 0u, 0u, 0u) == base1);
@@ -2357,6 +2364,66 @@ static void test_cxx_shims(void) {
                      base3, 0u, 0u, 0u) == base3);
     }
 
+    qs_cxx_destroy(&cx);
+    qs_import_destroy(&br);
+    qs_heap_destroy(&heap);
+    qs_mem_destroy(&mem);
+}
+
+/* Fake fstream vtables must hold callable guest thunks for libstdc++ stream
+ * virtual calls made inline by guest code (pubsetbuf -> setbuf at slot 3). */
+static void test_cxx_stream_vtable(void) {
+    QsGuestMemory mem;
+    QsHeap heap;
+    QsCxx cx;
+    QsImportBridge br;
+    QsDispatch disp;
+    QsCpu cpu;
+    uint32_t v = 0u, vt = 0u, target = 0u, base = 0x24000u;
+
+    CHECK(qs_mem_init(&mem) == QS_OK);
+    CHECK(qs_mem_map(&mem, 0x20000u, 0x20000u, NULL, 0u,
+                     QS_PROT_READ | QS_PROT_WRITE, "cxxvt") == QS_OK);
+    CHECK(qs_heap_init(&heap, &mem, 0x60000000u, 0x100000u) == QS_OK);
+    qs_cxx_init(&cx, &mem, &heap);
+    CHECK(qs_import_init(&br) == QS_OK);
+    CHECK(qs_dispatch_init(&disp) == QS_OK);
+    qs_cxx_set_dispatch(&cx, &disp);
+    CHECK(cx.dispatch == &disp);
+    CHECK(qs_cxx_register(&br, &cx) == QS_OK);
+    wstr(&mem, 0x21800u, "WV");
+
+    /* Construct an ofstream: slot 3 setbuf and slot 12 xsputn must resolve. */
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = base;
+    CHECK(qs_import_call(&br, &mem, &cpu,
+                         "__ZNSt14basic_ofstreamIcSt11char_traitsIcEEC1Ev", 0u) ==
+          QS_OK);
+    CHECK(qs_mem_read32(&mem, base + 8u, &vt) == QS_OK && vt != 0u);
+    CHECK(qs_mem_read32(&mem, vt + 12u, &target) == QS_OK && target != 0u);
+    CHECK(qs_dispatch_find(&disp, target) != NULL);
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = base + 8u; /* this = basic_filebuf subobject */
+    cpu.r[14] = 0x24010u;
+    CHECK(qs_dispatch_call(&disp, &cpu, target) == QS_OK);
+    CHECK(cpu.r[15] == 0x24010u && cpu.r[0] == base + 8u);
+
+    /* xsputn (slot 12) appends the guest bytes to the registered stream. */
+    CHECK(qs_mem_read32(&mem, vt + 48u, &target) == QS_OK && target != 0u);
+    CHECK(qs_dispatch_find(&disp, target) != NULL);
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = base + 8u;
+    cpu.r[1] = 0x21800u;
+    cpu.r[2] = 2u;
+    cpu.r[14] = 0x24020u;
+    CHECK(qs_dispatch_call(&disp, &cpu, target) == QS_OK);
+    CHECK(cpu.r[15] == 0x24020u && cpu.r[0] == 2u);
+    CHECK(cx.stream_count >= 1u);
+    CHECK(cx.streams[0].len == 2u && cx.streams[0].buf != NULL &&
+          cx.streams[0].buf[0] == 'W' && cx.streams[0].buf[1] == 'V');
+    (void)v;
+
+    qs_dispatch_destroy(&disp);
     qs_cxx_destroy(&cx);
     qs_import_destroy(&br);
     qs_heap_destroy(&heap);
@@ -2560,6 +2627,7 @@ static void test_lsda_and_guest_sjlj(void) {
 
 int main(void) {
     test_cxx_shims();
+    test_cxx_stream_vtable();
     test_fpscr_and_guest_memory();
     test_sjlj();
     test_lsda_and_guest_sjlj();

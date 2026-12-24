@@ -206,10 +206,19 @@ int main(int argc, char **argv) {
     qs_wd(&c, 1, -2.5);
     CHECK(qs_d(&c, 1) == -2.5);
 
+    c.fpscr = 0x01C00000u;
+    c.n = 1; c.z = 0; c.c = 1; c.v = 0;
     qs_vcmpf(&c, 1.0f, 1.0f);
-    CHECK(c.n == 0 && c.z == 1 && c.c == 1 && c.v == 0);
+    CHECK(c.fpscr == 0x61C00000u);
+    CHECK(c.n == 1 && c.z == 0 && c.c == 1 && c.v == 0);
+    CHECK(qs_fpscr_read(&c) == 0x61C00000u);
     qs_vcmpf(&c, float_from_bits(0x7fc00000u), 1.0f);
-    CHECK(c.n == 0 && c.z == 0 && c.c == 1 && c.v == 1);
+    CHECK(c.fpscr == 0x31C00000u);
+    CHECK(c.n == 1 && c.z == 0 && c.c == 1 && c.v == 0);
+    qs_vcmpd(&c, 2.0, 1.0);
+    CHECK(c.fpscr == 0x21C00000u);
+    qs_vcmpd(&c, 1.0, 2.0);
+    CHECK(c.fpscr == 0x81C00000u);
 
     if (argc > 1) {
         static QsSymbol syms[8];

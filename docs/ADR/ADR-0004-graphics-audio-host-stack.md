@@ -287,12 +287,17 @@ in local temp/VM paths, not tracked.
   in the guest during startup (`addr=0x10 pc=0x00a32f00`; `addr=0x2e504664
   pc=0x00acbd9c` when real extensions were masked) and was reverted. SDL2 is
   absent locally. Real game logo/menu/gameplay frames and M6–M9 remain open.
-- Latest local verification: dev CTest 18/18, builder pytest 11 passed / 5
-  skipped, clean-room 908 files / 0 violations. Do not guess GL formats, saves,
-  or hook VAs.
+- Latest local verification: dev CTest 18/18 on the working tree, builder
+  pytest 11 passed / 5 skipped, clean-room 960 files / 0 violations after the
+  2026-12-23 doc edits (908 before). Do not guess GL formats, saves, or hook VAs.
 - **2026-12-23 update:** `QS_FRAME_DIAG` shows startup state at `0xeecf80`
   climbs to 31; state 31 waits ~3 s on guest `_time()` (`0x3ddf54`); camera
   eye stays zero and view matrix is identity-like (`viewnz=4`) with follow
   object bail flag `+0x174=1`. Host `qs_host_frame` time-delta bug fixed so
-  guest time advances with `QS_HOST_FRAME_MS`; dev CTest 18/18. Real lifted
-  exe rebuild after the fix and state-32 post-init run are pending.
+  guest time advances with `QS_HOST_FRAME_MS`; the real lifted exe was rebuilt
+  and 72-frame runs now reach state 32 at frame 65 (`gles_draws=72`, 72
+  presents, 183/183 programs/links), with the screenshot still showing only
+  the 720-pixel line in FBO 1. SNS tracing shows the LOGIN request queued at
+  frame 65 stays INACTIVE through frame 72 with no GameKit callbacks (static
+  decode points to the SNS update gate on global helper `0xED9358`; not yet
+  confirmed at runtime), so the game does not progress to the main menu yet.

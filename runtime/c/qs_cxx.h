@@ -45,6 +45,7 @@ typedef struct QsCxxStream {
 
 struct QsSjLjManager;
 struct QsVfs;
+struct QsDispatch;
 
 typedef struct QsCxx {
     QsGuestMemory *mem; /* borrowed */
@@ -61,7 +62,10 @@ typedef struct QsCxx {
     uint32_t stream_count;
     uint32_t stream_cap;
     uint32_t fake_sstream_vtable;
+    uint32_t fake_sstream_vt_ios;    /* vbase offset -> base+QS_CXX_IOS_OFF */
+    uint32_t fake_sstream_vt_ostream; /* vbase offset -8 from base+8 subobject */
     uint32_t empty_rep_data;
+    struct QsDispatch *dispatch; /* optional: registers virtual-call thunks */
     char error[128];
 } QsCxx;
 
@@ -70,6 +74,9 @@ void qs_cxx_destroy(QsCxx *cx);
 /* Bind the guest SJLJ manager used by __cxa_throw/begin_catch/end_catch. */
 void qs_cxx_set_sjlj(QsCxx *cx, struct QsSjLjManager *m);
 void qs_cxx_set_vfs(QsCxx *cx, struct QsVfs *vfs);
+/* Bind the guest dispatch so fake stream vtables can point at host vcall
+ * thunks registered as guest functions. */
+void qs_cxx_set_dispatch(QsCxx *cx, struct QsDispatch *d);
 
 /* Register the C++/libstdc++ import shims on import bridge b. */
 int qs_cxx_register(QsImportBridge *b, QsCxx *cx);

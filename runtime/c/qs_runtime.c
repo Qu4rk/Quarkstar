@@ -16,6 +16,7 @@ static void qs_watch_store(const char *tag, uint32_t addr, uint32_t nhint, void 
 static void *qs_ret_addr(void);
 
 #define QS_FPSCR_CTRL_MASK 0x07FF9F9Fu
+#define QS_FPSCR_NZCV_MASK 0xF0000000u
 
 uint8_t qs_arena[QS_ARENA_SIZE];
 
@@ -47,21 +48,12 @@ static void qs_fault(uint32_t addr, int is_write) {
 void qs_cpu_reset(QsCpu *cpu) { memset(cpu, 0, sizeof *cpu); }
 
 uint32_t qs_fpscr_read(const QsCpu *c) {
-    uint32_t w = c->fpscr & QS_FPSCR_CTRL_MASK;
-    w |= (uint32_t)(c->n & 1u) << 31;
-    w |= (uint32_t)(c->z & 1u) << 30;
-    w |= (uint32_t)(c->c & 1u) << 29;
-    w |= (uint32_t)(c->v & 1u) << 28;
-    w |= (uint32_t)(c->q & 1u) << 27;
-    return w;
+    return (c->fpscr & (QS_FPSCR_CTRL_MASK | QS_FPSCR_NZCV_MASK)) |
+           ((uint32_t)(c->q & 1u) << 27);
 }
 
 void qs_fpscr_write(QsCpu *c, uint32_t w) {
-    c->fpscr = w & QS_FPSCR_CTRL_MASK;
-    c->n = (uint8_t)((w >> 31) & 1u);
-    c->z = (uint8_t)((w >> 30) & 1u);
-    c->c = (uint8_t)((w >> 29) & 1u);
-    c->v = (uint8_t)((w >> 28) & 1u);
+    c->fpscr = w & (QS_FPSCR_CTRL_MASK | QS_FPSCR_NZCV_MASK);
     c->q = (uint8_t)((w >> 27) & 1u);
 }
 
@@ -145,6 +137,7 @@ uint32_t qs_ld8s(uint32_t addr) {
 }
 
 void qs_st8(uint32_t addr, uint32_t v) {
+    qs_watch_store("st8", addr, 1u, qs_ret_addr(), v, 0u);
     if (qs_bound_memory != NULL) {
         if (qs_mem_write8(qs_bound_memory, addr, v) != QS_OK) qs_fault(addr, 1);
         return;
@@ -168,6 +161,7 @@ uint32_t qs_ld16s(uint32_t addr) {
 }
 
 void qs_st16(uint32_t addr, uint32_t v) {
+    qs_watch_store("st16", addr, 2u, qs_ret_addr(), v, 0u);
     if (qs_bound_memory != NULL) {
         if (qs_mem_write16(qs_bound_memory, addr, v) != QS_OK) qs_fault(addr, 1);
         return;
@@ -421,15 +415,23 @@ uint32_t qs_revsh(uint32_t v) {
     return (h & 0x8000u) ? (h | 0xffff0000u) : h;
 }
 
+extern volatile uint32_t qs_diag_pc;
+extern volatile uint32_t qs_diag_sp;
+extern QsCpu *volatile qs_diag_cpu;
+
 static int qs_watch_overlap(uint32_t addr, uint32_t nhint) {
     static int watch_init = 0;
     static uint32_t watch_lo = 0u, watch_hi = 0u;
     if (!watch_init) {
         const char *we = getenv("QS_WATCH_ADDR");
+        const char *wl = getenv("QS_WATCH_LEN");
+        uint32_t len = wl != NULL && wl[0] != '\0'
+                           ? (uint32_t)strtoul(wl, NULL, 0)
+                           : 64u;
         watch_init = 1;
         if (we != NULL && we[0] != '\0') {
             watch_lo = (uint32_t)strtoul(we, NULL, 0);
-            watch_hi = watch_lo + 64u;
+            watch_hi = watch_lo + (len != 0u ? len : 1u);
         }
     }
     return watch_lo != 0u && addr < watch_hi && addr + nhint > watch_lo;
@@ -437,8 +439,16 @@ static int qs_watch_overlap(uint32_t addr, uint32_t nhint) {
 
 static void qs_watch_store(const char *tag, uint32_t addr, uint32_t nhint, void *caller, uint32_t a, uint32_t b) {
     if (qs_watch_overlap(addr, nhint)) {
-        fprintf(stderr, "QS_WCALL tag=%s caller=%p addr=0x%08x a=%u b=%u\n",
-                tag, caller, (unsigned)addr, (unsigned)a, (unsigned)b);
+        unsigned long long off = 0ull;
+        if (caller != NULL) {
+            off = (unsigned long long)((uintptr_t)caller - (uintptr_t)&qs_st32);
+        }
+        fprintf(stderr, "QS_WCALL tag=%s pc=0x%08x esp=0x%08x sp=0x%08x lr=0x%08x r4=0x%08x caller=%p off=0x%llx addr=0x%08x a=%u b=%u\n",
+                tag, (unsigned)qs_diag_pc, (unsigned)qs_diag_sp,
+                qs_diag_cpu != NULL ? (unsigned)qs_diag_cpu->r[13] : 0u,
+                qs_diag_cpu != NULL ? (unsigned)qs_diag_cpu->r[14] : 0u,
+                qs_diag_cpu != NULL ? (unsigned)qs_diag_cpu->r[4] : 0u,
+                caller, off, (unsigned)addr, (unsigned)a, (unsigned)b);
     }
 }
 
@@ -1061,28 +1071,22 @@ void qs_wd(QsCpu *c, uint32_t n, double d) {
     memcpy(&c->vfp[off], &d, 8);
 }
 
+static void qs_fpscr_set_nzcv(QsCpu *c, uint32_t bits) {
+    c->fpscr = (c->fpscr & ~QS_FPSCR_NZCV_MASK) | (bits & QS_FPSCR_NZCV_MASK);
+}
+
 void qs_vcmpf(QsCpu *c, float a, float b) {
-    if (a != a || b != b) {
-        c->n = 0; c->z = 0; c->c = 1; c->v = 1;
-    } else if (a == b) {
-        c->n = 0; c->z = 1; c->c = 1; c->v = 0;
-    } else if (a > b) {
-        c->n = 0; c->z = 0; c->c = 1; c->v = 0;
-    } else {
-        c->n = 1; c->z = 0; c->c = 0; c->v = 0;
-    }
+    if (a != a || b != b) qs_fpscr_set_nzcv(c, 0x30000000u);
+    else if (a == b)      qs_fpscr_set_nzcv(c, 0x60000000u);
+    else if (a > b)       qs_fpscr_set_nzcv(c, 0x20000000u);
+    else                  qs_fpscr_set_nzcv(c, 0x80000000u);
 }
 
 void qs_vcmpd(QsCpu *c, double a, double b) {
-    if (a != a || b != b) {
-        c->n = 0; c->z = 0; c->c = 1; c->v = 1;
-    } else if (a == b) {
-        c->n = 0; c->z = 1; c->c = 1; c->v = 0;
-    } else if (a > b) {
-        c->n = 0; c->z = 0; c->c = 1; c->v = 0;
-    } else {
-        c->n = 1; c->z = 0; c->c = 0; c->v = 0;
-    }
+    if (a != a || b != b) qs_fpscr_set_nzcv(c, 0x30000000u);
+    else if (a == b)      qs_fpscr_set_nzcv(c, 0x60000000u);
+    else if (a > b)       qs_fpscr_set_nzcv(c, 0x20000000u);
+    else                  qs_fpscr_set_nzcv(c, 0x80000000u);
 }
 
 static float qs_vf_frombits(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }

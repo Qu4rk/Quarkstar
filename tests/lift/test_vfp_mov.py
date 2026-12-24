@@ -199,6 +199,15 @@ class VfpMovDifferentialTests(unittest.TestCase):
             ("bx", 14),
         ]
         self.check(prog, regs=regs)
+        expected = interpreter_state(prog, regs=regs)
+        got = compiled_state(prog, regs=regs)
+        self.assertEqual(expected[0][1], 0xA0000000)
+        self.assertEqual(expected[0][2], 0xA0000000)
+        self.assertEqual(expected[0][4], 0x30000000)
+        # vmsr writes FPSCR only; vmrs APSR_nzcv copies NZCV into APSR.
+        self.assertEqual(expected[1], (1, 0, 1, 0))
+        self.assertEqual(got[0], expected[0])
+        self.assertEqual(got[1], expected[1])
 
     def test_fpscr_control_bits_roundtrip(self) -> None:
         ctrl = 0x01C00000  # FZ (bit 24) and RMode=3 (bits 23:22)

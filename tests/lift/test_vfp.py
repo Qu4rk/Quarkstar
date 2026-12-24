@@ -172,22 +172,63 @@ class VfpDifferentialTests(unittest.TestCase):
         self.assertEqual(expected[2][0:8], struct.pack("<Q", 0x7FF8000000000000))
 
     def test_vcmp_flags_equal(self) -> None:
-        # equal -> Z=1, C=1
-        self.check([("vcmp_f32", 0, 1)], vfp=vfp_bytes(singles={0: 1.5, 1: 1.5}))
+        # equal -> Z=1, C=1 (copied to APSR by vmrs APSR_nzcv, fpscr)
+        self.check([("vcmp_f32", 0, 1), ("vmrs", 15)],
+                   vfp=vfp_bytes(singles={0: 1.5, 1: 1.5}))
 
     def test_vcmp_flags_less(self) -> None:
         # less -> N=1, C=0
-        self.check([("vcmp_f64", 0, 1)], vfp=vfp_bytes(doubles={0: 1.0, 1: 2.0}))
+        self.check([("vcmp_f64", 0, 1), ("vmrs", 15)],
+                   vfp=vfp_bytes(doubles={0: 1.0, 1: 2.0}))
 
     def test_vcmp_flags_nan_unordered(self) -> None:
         # NaN -> unordered: Z=0, C=1, V=1
         nan = f32_from_bits(0x7FC00001)
-        self.check([("vcmp_f32", 0, 1)], vfp=vfp_bytes(singles={0: nan, 1: 1.0}))
+        self.check([("vcmp_f32", 0, 1), ("vmrs", 15)],
+                   vfp=vfp_bytes(singles={0: nan, 1: 1.0}))
+
+    def test_vcmp_writes_fpscr_not_apsr(self) -> None:
+        data = thumb.encode([("vcmp_f32", 0, 1)])
+        cpu = interpret.QsCpu()
+        cpu.vfp[:] = vfp_bytes(singles={0: 2.0, 1: 2.0})
+        cpu.n, cpu.z, cpu.c, cpu.v = 1, 0, 1, 0
+        interpret.run(cpu, bytearray(ARENA), thumb.decode(data))
+        self.assertEqual((cpu.n, cpu.z, cpu.c, cpu.v), (1, 0, 1, 0))
+        self.assertEqual(cpu.fpscr & 0xF0000000, 0x60000000)
+
+    def test_vcmp_vmrs_separates_first_and_second_compare(self) -> None:
+        # Mirrors the range-sanitize sequence: compare 1, vmrs APSR_nzcv,
+        # compare 2, use the FIRST compare's condition flags (it ls), then
+        # vmrs APSR_nzcv to use the second compare's flags.
+        vfp = vfp_bytes(singles={0: 1.0, 1: 2.0, 2: 0.0})
+        prog = [
+            ("vcmp_f32", 0, 1),          # less: N=1,Z=0,C=0,V=0
+            ("vmrs", 15),                # APSR = first compare
+            ("vcmp_f32", 0, 2),          # greater: FPSCR = N=0,Z=0,C=1,V=0
+            ("b", "mi", "still_less"),   # must still see first compare N=1
+            ("movs", 3, 0),
+            ("b", "al", "done"),
+            ("label", "still_less"),
+            ("movs", 3, 1),
+            ("label", "done"),
+            ("vmrs", 15),                # APSR = second compare (C=1)
+            ("bx", 14),
+        ]
+        self.check(prog, vfp=vfp, regs={14: 0})
+        data = thumb.encode(prog)
+        cpu = interpret.QsCpu()
+        cpu.r[14] = 0
+        cpu.vfp[:] = vfp
+        interpret.run(cpu, bytearray(ARENA), thumb.decode(data))
+        self.assertEqual(cpu.r[3], 1)
+        self.assertEqual((cpu.n, cpu.z, cpu.c, cpu.v), (0, 0, 1, 0))
+        self.assertEqual(cpu.fpscr & 0xF0000000, 0x20000000)
 
     def test_fp_flag_to_branch(self) -> None:
-        # vcmp then conditional branch: r0 = 1 if s0 <= s1 else 2
+        # vcmp + vmrs APSR_nzcv then conditional branch: r0 = 1 if s0 <= s1 else 2
         prog = [
             ("vcmp_f32", 0, 1),
+            ("vmrs", 15),
             ("b", "gt", "greater"),
             ("movs", 0, 1),
             ("b", "al", "done"),

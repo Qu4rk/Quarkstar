@@ -698,6 +698,84 @@ static void test_textured_quad(void) {
     qs_mem_destroy(&mem);
 }
 
+static void test_alpha_texture_upload(void) {
+    QsGuestMemory mem;
+    QsHeap heap;
+    QsGles g;
+    QsImportBridge ib;
+    QsCpu cpu;
+    uint32_t tex = 0u;
+    const QsGlTexture *t;
+    CHECK(qs_mem_init(&mem) == QS_OK);
+    CHECK(qs_mem_map(&mem, 0x10000u, 0x30000u, NULL, 0u,
+                     QS_PROT_READ | QS_PROT_WRITE, "sg") == QS_OK);
+    CHECK(qs_heap_init(&heap, &mem, 0x60000000u, 0x100000u) == QS_OK);
+    qs_gles_init(&g, &mem, &heap);
+    CHECK(qs_gles_soft_init(&g, 4u, 4u) == QS_OK);
+    CHECK(qs_import_init(&ib) == QS_OK);
+    CHECK(qs_gles_register_imports(&ib, &g) == QS_OK);
+    qs_cpu_reset(&cpu);
+    {
+        uint8_t alpha[4] = {0u, 64u, 128u, 255u};
+        qs_mem_write(&mem, 0x25000u, alpha, sizeof alpha);
+        qs_mem_write(&mem, 0x25010u, "\xab", 1u);
+    }
+    CHECK(call4(&ib, &mem, &cpu, "_glGenTextures", 1u, 0x25100u, 0, 0) ==
+          QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x25100u, &tex) == QS_OK && tex != 0u);
+    CHECK(call4(&ib, &mem, &cpu, "_glBindTexture", 0x0DE1u, tex, 0, 0) ==
+          QS_OK);
+    {
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = 0x0DE1u;
+        cpu.r[1] = 0u;
+        cpu.r[2] = 0x1906u;
+        cpu.r[3] = 2u;
+        qs_mem_write32(&mem, TEST_SP, 2u);
+        qs_mem_write32(&mem, TEST_SP + 4u, 0u);
+        qs_mem_write32(&mem, TEST_SP + 8u, 0x1906u);
+        qs_mem_write32(&mem, TEST_SP + 12u, 0x1401u);
+        qs_mem_write32(&mem, TEST_SP + 16u, 0x25000u);
+        cpu.r[13] = TEST_SP;
+        CHECK(qs_import_call(&ib, &mem, &cpu, "_glTexImage2D", 0u) == QS_OK);
+    }
+    t = qs_gles_find_texture(&g, tex);
+    CHECK(t != NULL && t->rgba != NULL && t->rgba_len == 16u);
+    if (t != NULL && t->rgba != NULL) {
+        CHECK(t->format == 0x1906u && t->width == 2u && t->height == 2u);
+        CHECK(t->rgba[0] == 0u && t->rgba[1] == 0u && t->rgba[2] == 0u &&
+              t->rgba[3] == 0u);
+        CHECK(t->rgba[7] == 64u);
+        CHECK(t->rgba[11] == 128u);
+        CHECK(t->rgba[15] == 255u);
+    }
+    {
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = 0x0DE1u;
+        cpu.r[1] = 0u;
+        cpu.r[2] = 1u;
+        cpu.r[3] = 0u;
+        qs_mem_write32(&mem, TEST_SP, 1u);
+        qs_mem_write32(&mem, TEST_SP + 4u, 1u);
+        qs_mem_write32(&mem, TEST_SP + 8u, 0x1906u);
+        qs_mem_write32(&mem, TEST_SP + 12u, 0x1401u);
+        qs_mem_write32(&mem, TEST_SP + 16u, 0x25010u);
+        cpu.r[13] = TEST_SP;
+        CHECK(qs_import_call(&ib, &mem, &cpu, "_glTexSubImage2D", 0u) ==
+              QS_OK);
+    }
+    t = qs_gles_find_texture(&g, tex);
+    if (t != NULL && t->rgba != NULL) {
+        CHECK(t->rgba[7] == 0xABu);
+        CHECK(t->rgba[11] == 128u && t->rgba[15] == 255u);
+    }
+    qs_gles_soft_destroy(&g);
+    qs_gles_destroy(&g);
+    qs_import_destroy(&ib);
+    qs_heap_destroy(&heap);
+    qs_mem_destroy(&mem);
+}
+
 static void test_client_indices_and_line_loop(void) {
     QsGuestMemory mem;
     QsHeap heap;
@@ -880,6 +958,7 @@ int main(void) {
     test_clear_and_scissor();
     test_draw_arrays_and_elements();
     test_textured_quad();
+    test_alpha_texture_upload();
     test_client_indices_and_line_loop();
     test_long_identifier_macro_uniform();
     printf("qs_softgles_tests: %d checks, %d failure(s)\n", checks, failures);
