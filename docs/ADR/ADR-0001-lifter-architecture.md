@@ -309,8 +309,21 @@ integration and M6–M9 bring-up (see `AGENTS.md` §11, §13 NA-13 and §14).
   31 (`0x3df506`) waits about 3 s on guest `_time()` (`0x3ddf54`, stub
   `0xcba718`), then state 32 runs completion and returns 1; caller `0x411824`
   runs post-init `0x5ac74/0x66530/0x5aed8`. `runtime/c/qs_host.c` fixed a
-  frame time-delta bug so guest time advances with `QS_HOST_FRAME_MS` (dev
-  CTest 18/18); real lifted exe rebuild after this fix is pending.
-- Latest local verification: dev preset CTest 18/18, builder pytest 11 passed /
-  5 skipped, clean-room 908 files / 0 violations. Phase 6 tasks 5–6/M6–M9
-  remain open (no guessed save format or hook VA).
+  frame time-delta bug so guest time advances with `QS_HOST_FRAME_MS`; the
+  real lifted exe was rebuilt after the fix and 72/180-frame runs reach state
+  32 at frame 65 (`status=0`, no fault, 72 draws / 72 presents, 183/183
+  programs linked).
+- **2026-12-23 SNS trace:** `ClientSNSInterface::login(CLIENT_SNS_GAME_CENTER)
+  canBeMade = 1` at frame 64→65 queues a 204-byte LOGIN request in the SNS
+  manager list (`this=0x80511508`, list at `this+0x1c`); the request stays
+  state 0 (INACTIVE) through frame 72 with no GameKit calls/blocks, while the
+  earlier INIT request was processed and removed in frame 1. Static decode:
+  SNS update `0x6a4ca0` (called from `0x558424` ← `0x47fb3c` ← per-frame
+  `0x2866c`) skips the INACTIVE→PROCESSING transition when byte `[helper+1]`
+  of the global 88-byte helper at `0xED9358` is non-zero (not yet confirmed at
+  runtime; next probe dumps that helper). Env-gated diagnostics added in
+  `qs_libc_extra.c`/`qs_host.c`/`qs_runtime.c` are uncommitted.
+- Latest local verification: dev preset CTest 18/18 on the working tree,
+  builder pytest 11 passed / 5 skipped, clean-room 960 files / 0 violations
+  after the 2026-12-23 doc edits (908 before). Phase 6 tasks 5–6/M6–M9 remain open (no guessed
+  save format or hook VA).

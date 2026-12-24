@@ -39,28 +39,18 @@ class QsCpu:
 
 
 FPSCR_CTRL_MASK = 0x07FF9F9F
+FPSCR_NZCV_MASK = 0xF0000000
 
 
 def fpscr_read(cpu: QsCpu) -> int:
-    """Compose FPSCR from stored control/exception bits, NZCV, and QC."""
-    return (
-        (cpu.fpscr & FPSCR_CTRL_MASK)
-        | ((cpu.n & 1) << 31)
-        | ((cpu.z & 1) << 30)
-        | ((cpu.c & 1) << 29)
-        | ((cpu.v & 1) << 28)
-        | ((cpu.q & 1) << 27)
-    )
+    """Compose FPSCR from stored control/NZCV bits and the QC flag."""
+    return (cpu.fpscr & (FPSCR_CTRL_MASK | FPSCR_NZCV_MASK)) | ((cpu.q & 1) << 27)
 
 
 def fpscr_write(cpu: QsCpu, value: int) -> None:
-    """Write FPSCR: store control/exception bits and update NZCV/QC views."""
+    """Write FPSCR control/NZCV bits and QC; APSR flags are not changed."""
     w = value & 0xFFFFFFFF
-    cpu.fpscr = w & FPSCR_CTRL_MASK
-    cpu.n = (w >> 31) & 1
-    cpu.z = (w >> 30) & 1
-    cpu.c = (w >> 29) & 1
-    cpu.v = (w >> 28) & 1
+    cpu.fpscr = w & (FPSCR_CTRL_MASK | FPSCR_NZCV_MASK)
     cpu.q = (w >> 27) & 1
 
 
@@ -415,6 +405,9 @@ def _step(cpu: QsCpu, mem, i: dict):
             cpu.c = f.shift_carry_lsr(val, shift)
         _set_nz(cpu, r[i["rd"]])
     elif op == "add_hi":
+        # High-register ADD/CMP/MOV with Rm=PC use instruction address + 4
+        # directly (no word alignment; verified against real game code at
+        # 0xbe3306 and 0x4db132).
         src = ((i["addr"] + 4) & 0xFFFFFFFF) if i["rm"] == 15 else r[i["rm"]]
         r[i["rd"]] = (r[i["rd"]] + src) & 0xFFFFFFFF
     elif op == "cmp_hi":
@@ -764,7 +757,12 @@ def _step(cpu: QsCpu, mem, i: dict):
         r[i["rd"]] = val & 0xFFFFFFFF
     elif op == "vmrs":
         rt = i["rt"]
-        if rt != 15:
+        if rt == 15:
+            cpu.n = (cpu.fpscr >> 31) & 1
+            cpu.z = (cpu.fpscr >> 30) & 1
+            cpu.c = (cpu.fpscr >> 29) & 1
+            cpu.v = (cpu.fpscr >> 28) & 1
+        else:
             r[rt] = fpscr_read(cpu)
     elif op == "vmsr":
         fpscr_write(cpu, r[i["rt"]])
@@ -2297,19 +2295,16 @@ def _step(cpu: QsCpu, mem, i: dict):
 
 
 def _vcmp_flags(cpu: QsCpu, a: float, b: float) -> None:
-    """Set N/Z/C/V for a VFP compare (vcmp + vmrs APSR_nzcv, FPSCR semantics)."""
+    """Set FPSCR NZCV for a VFP compare; APSR flags are unchanged until vmrs."""
     if math.isnan(a) or math.isnan(b):
-        cpu.n = cpu.z = 0
-        cpu.c = cpu.v = 1
+        bits = 0x30000000  # N=0, Z=0, C=1, V=1
     elif a == b:
-        cpu.n = cpu.v = 0
-        cpu.z = cpu.c = 1
+        bits = 0x60000000  # N=0, Z=1, C=1, V=0
     elif a > b:
-        cpu.n = cpu.z = cpu.v = 0
-        cpu.c = 1
+        bits = 0x20000000  # N=0, Z=0, C=1, V=0
     else:
-        cpu.n = 1
-        cpu.z = cpu.c = cpu.v = 0
+        bits = 0x80000000  # N=1, Z=0, C=0, V=0
+    cpu.fpscr = (cpu.fpscr & ~FPSCR_NZCV_MASK) | bits
 
 
 def _f32(x: float) -> float:

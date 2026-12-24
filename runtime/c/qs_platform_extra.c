@@ -283,6 +283,18 @@ static int shim_random(void *u, QsCpu *cpu, QsGuestMemory *mem) {
     return QS_OK;
 }
 
+static int shim_kqueue(void *u, QsCpu *cpu, QsGuestMemory *mem) {
+    /* Virtual kqueue descriptor: the guest's Boost.Asio kqueue_reactor
+     * treats kqueue() failure as fatal (terminate path), and the host does
+     * not use kernel event queues.  Return a non-negative synthetic fd;
+     * _kevent is a no-event success shim. */
+    (void)u;
+    (void)cpu;
+    (void)mem;
+    cpu->r[0] = 0x2000u;
+    return QS_OK;
+}
+
 static int shim_pipe(void *u, QsCpu *cpu, QsGuestMemory *mem) {
     uint32_t fds[2];
     (void)u;
@@ -630,7 +642,7 @@ int qs_platform_register_extra(QsImportBridge *b, QsFoundation *f, QsLibc *lc) {
         {"_random", shim_random, NULL},
         {"_pipe", shim_pipe, NULL},
         {"_system", pe_ret_m1, NULL},
-        {"_kqueue", pe_ret_m1, NULL},
+        {"_kqueue", shim_kqueue, NULL},
         {"_kevent", pe_ret0, NULL},
         {"_alarm", pe_ret0, NULL},
         {"_dladdr", pe_ret0, NULL},

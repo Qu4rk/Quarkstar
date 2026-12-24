@@ -12,7 +12,7 @@
 typedef struct QsCpu {
     uint32_t r[16];
     uint8_t n, z, c, v, ge, q;
-    uint32_t fpscr; /* FPSCR control/exception bits (NZCV and QC live in flags) */
+    uint32_t fpscr; /* FPSCR control bits and NZCV flags (QC lives in q) */
     uint8_t vfp[256]; /* s0-s31 / d0-d31, little-endian */
     uint32_t excl_addr; /* guest exclusive-monitor reservation */
     uint8_t excl_valid;

@@ -750,10 +750,14 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
     {
         static int dbg_trace = -1;
         static int dbg_tris = 0;
+        const char *dbg_name_env = getenv("QS_TRACE_DRAW_NAME");
+        int dbg_name = dbg_name_env != NULL && dbg_name_env[0] != '\0'
+                           ? (uint32_t)strtoul(dbg_name_env, NULL, 0) == p->name
+                           : (p->name >= 100u);
         if (dbg_trace < 0) {
             dbg_trace = getenv("QS_TRACE_DRAW") != NULL ? 1 : 0;
         }
-        if (dbg_trace && p->name >= 100u && dbg_tris < 24) {
+        if (dbg_trace && dbg_name && dbg_tris < 96) {
             dbg_tris++;
             fprintf(stderr, "QSDRAW tri name=%u attrs=%u nv=%u idx=%u,%u,%u\n",
                     p->name, attr_count, nv, idx[0], idx[1], idx[2]);
@@ -778,7 +782,11 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
         ex.attrib_values = attrib4;
         ex.varyings = vvar[v];
         rc = qs_glsl_run_vertex(p->glsl, &ex, pos[v]);
-        if (getenv("QS_TRACE_DRAW") != NULL && p->name >= 100u) {
+        if (getenv("QS_TRACE_DRAW") != NULL &&
+            ((getenv("QS_TRACE_DRAW_NAME") != NULL &&
+              getenv("QS_TRACE_DRAW_NAME")[0] != '\0')
+                 ? (uint32_t)strtoul(getenv("QS_TRACE_DRAW_NAME"), NULL, 0) == p->name
+                 : p->name >= 100u)) {
             if (p->uniform_values != NULL) {
                 int ui;
                 fprintf(stderr, "QSDRAW U");
@@ -787,11 +795,41 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
                 }
                 fprintf(stderr, "\n");
             }
-            fprintf(stderr, "QSDRAW v=%d rc=%d attr_rc=%d a0=%.3f,%.3f,%.3f,%.3f a1=%.3f,%.3f,%.3f,%.3f pos=%.3f,%.3f,%.3f,%.3f\n",
+            fprintf(stderr, "QSDRAW v=%d rc=%d attr_rc=%d a0=%.3f,%.3f,%.3f,%.3f a1=%.3f,%.3f,%.3f,%.3f a2=%.3f,%.3f,%.3f,%.3f pos=%.3f,%.3f,%.3f,%.3f\n",
                     v, rc, attr_rc,
                     attrib4[0], attrib4[1], attrib4[2], attrib4[3],
                     attrib4[4], attrib4[5], attrib4[6], attrib4[7],
+                    attrib4[8], attrib4[9], attrib4[10], attrib4[11],
                     pos[v][0], pos[v][1], pos[v][2], pos[v][3]);
+            {
+                uint32_t ai;
+                for (ai = 0u; ai < attr_count && ai < 4u; ai++) {
+                    const QsGlAttribState *as = &g->attribs[ai];
+                    fprintf(stderr, "QSDRAW attr%u en=%d size=%d type=0x%x norm=%d stride=%u buf=%u ptr=0x%08x hasv=%d v=%.2f,%.2f,%.2f,%.2f\n",
+                            (unsigned)ai, as->enabled, as->size,
+                            (unsigned)as->type, as->normalized,
+                            (unsigned)as->stride, (unsigned)as->buffer,
+                            (unsigned)as->ptr, as->has_value,
+                            as->value[0], as->value[1], as->value[2], as->value[3]);
+                }
+                if (getenv("QS_TRACE_DRAW_NAME") != NULL && attr_count >= 3u &&
+                    g->attribs[2].buffer == 0u && g->attribs[2].ptr != 0u) {
+                    uint8_t raw[24];
+                    uint32_t stride = g->attribs[2].stride != 0u
+                                          ? g->attribs[2].stride
+                                          : 24u;
+                    uint32_t raw_addr = g->attribs[2].ptr + idx[v] * stride;
+                    uint32_t bi;
+                    if (stride <= sizeof raw &&
+                        qs_mem_read(g->mem, raw_addr, raw, stride) == QS_OK) {
+                        fprintf(stderr, "QSDRAW raw addr=0x%08x:", (unsigned)raw_addr);
+                        for (bi = 0u; bi < stride; bi++) {
+                            fprintf(stderr, " %02x", raw[bi]);
+                        }
+                        fprintf(stderr, "\n");
+                    }
+                }
+            }
         }
         if (rc != 0) {
             return;
@@ -815,7 +853,11 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
     }
     area = (sx[1] - sx[0]) * (sy[2] - sy[0]) -
            (sx[2] - sx[0]) * (sy[1] - sy[0]);
-    if (getenv("QS_TRACE_DRAW") != NULL && p->name >= 100u) {
+    if (getenv("QS_TRACE_DRAW") != NULL &&
+        ((getenv("QS_TRACE_DRAW_NAME") != NULL &&
+          getenv("QS_TRACE_DRAW_NAME")[0] != '\0')
+             ? (uint32_t)strtoul(getenv("QS_TRACE_DRAW_NAME"), NULL, 0) == p->name
+             : p->name >= 100u)) {
         fprintf(stderr, "QSDRAW screen s0=%.2f,%.2f,%.2f s1=%.2f,%.2f,%.2f s2=%.2f,%.2f,%.2f area=%.3f viewport=%.0f,%.0f,%.0f,%.0f cull=%d\n",
                 sx[0], sy[0], sz[0], sx[1], sy[1], sz[1],
                 sx[2], sy[2], sz[2], area, vx, vy, vw, vh, use_cull);

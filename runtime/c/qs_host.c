@@ -16,9 +16,31 @@ static void host_error(QsHost *h, const char *msg, uint32_t value) {
              (unsigned)value);
 }
 
-static uint32_t host_ring_pc[64];
-static uint32_t host_ring_lr[64];
+volatile uint32_t qs_diag_pc = 0u;
+volatile uint32_t qs_diag_sp = 0u;
+QsCpu *volatile qs_diag_cpu = NULL;
+#define HOST_RING_CAP 512u
+static uint32_t host_ring_pc[HOST_RING_CAP];
+static uint32_t host_ring_lr[HOST_RING_CAP];
+static uint32_t host_ring_sp[HOST_RING_CAP];
+static uint32_t host_ring_r[HOST_RING_CAP][4];
 static uint32_t host_ring_n;
+
+static void host_dump_dispatch_ring(const char *tag) {
+    uint32_t i;
+    uint32_t limit = host_ring_n < 160u ? host_ring_n : 160u;
+    for (i = 0u; i < limit; i++) {
+        uint32_t k = (host_ring_n - 1u - i) & (HOST_RING_CAP - 1u);
+        fprintf(stderr,
+                "%s n=%u pc=0x%08x lr=0x%08x sp=0x%08x r0=0x%08x r1=0x%08x "
+                "r2=0x%08x r3=0x%08x\n",
+                tag, (unsigned)i, (unsigned)host_ring_pc[k],
+                (unsigned)host_ring_lr[k], (unsigned)host_ring_sp[k],
+                (unsigned)host_ring_r[k][0], (unsigned)host_ring_r[k][1],
+                (unsigned)host_ring_r[k][2], (unsigned)host_ring_r[k][3]);
+    }
+    fflush(stderr);
+}
 
 static void host_fault(void *user, uint32_t addr, int is_write) {
     QsHost *h = (QsHost *)user;
@@ -27,8 +49,8 @@ static void host_fault(void *user, uint32_t addr, int is_write) {
         return;
     }
     fprintf(stderr, "QS_HOST_RING");
-    for (i = 0u; i < host_ring_n && i < 64u; i++) {
-        uint32_t k = (host_ring_n - 1u - i) & 63u;
+    for (i = 0u; i < host_ring_n && i < HOST_RING_CAP; i++) {
+        uint32_t k = (host_ring_n - 1u - i) & (HOST_RING_CAP - 1u);
         fprintf(stderr, " %08x", (unsigned)host_ring_pc[k]);
     }
     fprintf(stderr, "\n");
@@ -337,6 +359,12 @@ static int host_guest_call(void *user, uint32_t entry, const uint32_t *args,
     saved_returned = h->returned;
     saved_running = h->running_initializers;
     saved_stage = h->stage;
+    if (getenv("QS_TRACE_NEST") != NULL) {
+        fprintf(stderr, "QS_GUEST_CALL entry=0x%08x saved_sp=0x%08x saved_lr=0x%08x saved_pc=0x%08x\n",
+                (unsigned)(entry & ~1u), (unsigned)saved.r[13],
+                (unsigned)saved.r[14], (unsigned)saved.r[15]);
+        fflush(stderr);
+    }
     for (i = 0u; i < 16u; i++) {
         h->cpu.r[i] = 0u;
     }
@@ -369,22 +397,47 @@ static int host_libc_invoke(void *user, QsCpu *cpu, uint32_t entry,
                             uint32_t *result) {
     QsHost *h = (QsHost *)user;
     QsCpu saved;
+    int saved_returned, saved_running;
+    const char *saved_stage;
     uint32_t i, steps = 0u;
     int st;
     if (h == NULL || cpu == NULL || result == NULL) {
         return QS_ERR_ARG;
     }
     saved = h->cpu;
+    saved_returned = h->returned;
+    saved_running = h->running_initializers;
+    saved_stage = h->stage;
+    if (getenv("QS_TRACE_NEST") != NULL) {
+        fprintf(stderr, "QS_LIBC_INVOKE entry=0x%08x cpu_sp=0x%08x h_sp=0x%08x cpu_lr=0x%08x\n",
+                (unsigned)(entry & ~1u), (unsigned)cpu->r[13],
+                (unsigned)h->cpu.r[13], (unsigned)cpu->r[14]);
+        fflush(stderr);
+    }
     h->cpu = *cpu;
     for (i = 0u; i < nargs && i < 4u; i++) {
         h->cpu.r[i] = args[i];
     }
+    /* A libc callback (qsort/bsearch comparator) is a standalone guest call:
+     * LR must be a return sentinel so the callback's bx lr ends the nested run
+     * instead of returning into the guest caller and running it re-entrantly. */
+    h->cpu.r[14] = 0u;
+    h->returned = 0;
+    h->running_initializers = 1;
+    h->stage = "callback";
     st = qs_host_call(h, entry, 1000000u, &steps);
+    if (st == QS_OK && !h->returned) {
+        st = QS_ERR_TIMEOUT;
+        host_error(h, "libc callback did not return at", entry & ~1u);
+    }
     if (st == QS_OK) {
         *result = h->cpu.r[0];
         *cpu = h->cpu;
     }
     h->cpu = saved;
+    h->returned = saved_returned;
+    h->running_initializers = saved_running;
+    h->stage = saved_stage;
     return st;
 }
 
@@ -574,6 +627,7 @@ int qs_host_init(QsHost *h, const uint8_t *data, uint32_t size,
     qs_cxx_init(&h->cxx, &h->mem, &h->heap);
     qs_cxx_set_sjlj(&h->cxx, &h->sjlj);
     qs_cxx_set_vfs(&h->cxx, &h->vfs);
+    qs_cxx_set_dispatch(&h->cxx, &h->dispatch);
     h->cxx_initialized = 1;
 
     st = qs_libc_init(&h->libc, &h->mem, &h->heap, &h->vfs);
@@ -902,6 +956,61 @@ static const QsHostStubCache *host_find_stub(const QsHost *h, uint32_t pc) {
     return NULL;
 }
 
+static void qs_gate_dump_string(QsGuestMemory *mem, const char *tag,
+                                uint32_t slot_addr) {
+    uint32_t dp = 0u, len = 0u, cap = 0u, rc = 0u, v = 0u;
+    char buf[65];
+    unsigned i, n;
+    (void)qs_mem_read32(mem, slot_addr, &dp);
+    if (dp < 0x1000u) {
+        fprintf(stderr, "QS_GATE_STR tag=%s slot=%08x invalid data=%08x\n",
+                tag, (unsigned)slot_addr, (unsigned)dp);
+        return;
+    }
+    (void)qs_mem_read32(mem, dp - 12u, &len);
+    (void)qs_mem_read32(mem, dp - 8u, &cap);
+    (void)qs_mem_read32(mem, dp - 4u, &rc);
+    n = len < 64u ? (unsigned)len : 64u;
+    for (i = 0u; i < n; i++) {
+        if (qs_mem_read8(mem, dp + i, &v) == QS_OK && v >= 0x20u && v < 0x7fu) {
+            buf[i] = (char)v;
+        } else {
+            buf[i] = '.';
+        }
+    }
+    buf[n] = '\0';
+    fprintf(stderr,
+            "QS_GATE_STR tag=%s slot=%08x data=%08x rep=%08x len=%u cap=%u rc=%u str=\"%s\"\n",
+            tag, (unsigned)slot_addr, (unsigned)dp, (unsigned)(dp - 12u),
+            (unsigned)len, (unsigned)cap, (unsigned)rc, buf);
+}
+
+static void qs_gate_dump_global(QsGuestMemory *mem) {
+    uint32_t rep = 0u, len = 0u, cap = 0u, rc = 0u, v = 0u;
+    char buf[65];
+    unsigned i, n;
+    (void)qs_mem_read32(mem, 0x00e3c068u, &rep);
+    if (rep < 0x1000u) {
+        fprintf(stderr, "QS_GATE_GLOBAL rep=%08x invalid\n", (unsigned)rep);
+        return;
+    }
+    (void)qs_mem_read32(mem, rep, &len);
+    (void)qs_mem_read32(mem, rep + 4u, &cap);
+    (void)qs_mem_read32(mem, rep + 8u, &rc);
+    n = len < 64u ? (unsigned)len : 64u;
+    for (i = 0u; i < n; i++) {
+        if (qs_mem_read8(mem, rep + 12u + i, &v) == QS_OK && v >= 0x20u && v < 0x7fu) {
+            buf[i] = (char)v;
+        } else {
+            buf[i] = '.';
+        }
+    }
+    buf[n] = '\0';
+    fprintf(stderr,
+            "QS_GATE_GLOBAL slot=e3c068 rep=%08x len=%u cap=%u rc=%u str=\"%s\"\n",
+            (unsigned)rep, (unsigned)len, (unsigned)cap, (unsigned)rc, buf);
+}
+
 int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
     const char *trace = getenv("QS_TRACE_DISPATCH");
     const char *trace_from = getenv("QS_TRACE_FROM");
@@ -934,8 +1043,16 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
     unsigned long trace_r0 = trace_r0_env != NULL ? strtoul(trace_r0_env, NULL, 0) : 0ul;
     const char *trace_lr_env = getenv("QS_TRACE_LR");
     unsigned long trace_lr = trace_lr_env != NULL ? strtoul(trace_lr_env, NULL, 0) : 0ul;
+    const char *trace_after_env = getenv("QS_TRACE_AFTER_PC");
+    unsigned long trace_after_pc = trace_after_env != NULL ? strtoul(trace_after_env, NULL, 0) : 0ul;
+    const char *trace_after_n_env = getenv("QS_TRACE_AFTER_N");
+    unsigned long trace_after_n = trace_after_n_env != NULL ? strtoul(trace_after_n_env, NULL, 0) : 400ul;
+    int trace_after_on = 0;
+    unsigned long trace_after_count = 0ul;
     static uint32_t trace_pc_hits;
     static uint32_t trace_lr_hits;
+    int gate_diag = getenv("QS_GATE_DIAG") != NULL;
+    unsigned long gate_calls = 0ul;
     if (steps_out != NULL) {
         *steps_out = 0u;
     }
@@ -952,6 +1069,37 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
         uint32_t pc = h->cpu.r[15] & ~1u;
         int st;
         int trace_match = 0;
+        if (gate_diag) {
+            if (pc == 0x0047fb3cu) {
+                uint32_t f0c = 0u, w38 = 0u;
+                gate_calls++;
+                (void)qs_mem_read32(&h->mem, h->cpu.r[0] + 0x0cu, &f0c);
+                (void)qs_mem_read8(&h->mem, h->cpu.r[0] + 0x38u, &w38);
+                fprintf(stderr,
+                        "QS_GATE_ENTRY n=%lu dt=%u obj=%08x f0c=%08x b38=%u sp=%08x\n",
+                        gate_calls, (unsigned)h->cpu.r[1],
+                        (unsigned)h->cpu.r[0], (unsigned)f0c, (unsigned)w38,
+                        (unsigned)h->cpu.r[13]);
+            } else if (pc == 0x0047fbf2u || pc == 0x0047fc08u) {
+                uint32_t f0c = 0u, w38 = 0u;
+                (void)qs_mem_read32(&h->mem, h->cpu.r[10] + 0x0cu, &f0c);
+                (void)qs_mem_read8(&h->mem, h->cpu.r[10] + 0x38u, &w38);
+                fprintf(stderr,
+                        "QS_GATE_CHK1 pc=%08x n=%lu r0=%08x f0c=%08x b38=%u\n",
+                        (unsigned)pc, gate_calls, (unsigned)h->cpu.r[0],
+                        (unsigned)f0c, (unsigned)w38);
+                if (pc == 0x0047fc08u) qs_gate_dump_global(&h->mem);
+            } else if (pc == 0x0047fc26u || pc == 0x0047fc42u ||
+                       pc == 0x0047fc50u) {
+                fprintf(stderr, "QS_GATE_STAGE pc=%08x n=%lu r4=%08x\n",
+                        (unsigned)pc, gate_calls, (unsigned)h->cpu.r[4]);
+                qs_gate_dump_string(&h->mem, "s70", h->cpu.r[13] + 0x70u);
+                qs_gate_dump_string(&h->mem, "s74", h->cpu.r[13] + 0x74u);
+                qs_gate_dump_global(&h->mem);
+            } else if (pc == 0x0047fcdau) {
+                fprintf(stderr, "QS_GATE_SNS_RET n=%lu\n", gate_calls);
+            }
+        }
         {
             int ti;
             for (ti = 0; ti < trace_npcs; ti++) {
@@ -960,6 +1108,12 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
                     break;
                 }
             }
+        }
+        if (gate_diag &&
+            (pc == 0x0047fb3cu || pc == 0x0047fbf2u || pc == 0x0047fc08u ||
+             pc == 0x0047fc26u || pc == 0x0047fc42u || pc == 0x0047fc50u ||
+             pc == 0x0047fcdau)) {
+            fflush(stderr);
         }
         if (trace_a66 && pc == 0x00a66aa8u) {
             uint32_t o = h->cpu.r[0], vt = 0u, tgt = 0u;
@@ -971,10 +1125,75 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
             fflush(stderr);
         }
         if (trace_a66 && pc == 0x00b1480cu) {
+            uint32_t mw[16];
+            unsigned mi;
+            int mok = 1;
             fprintf(stderr, "QSB14 obj=0x%08x mode=%u out=0x%08x r3=0x%08x lr=0x%08x step=%u\n",
                     (unsigned)h->cpu.r[0], (unsigned)h->cpu.r[1], (unsigned)h->cpu.r[2],
                     (unsigned)h->cpu.r[3], (unsigned)h->cpu.r[14], (unsigned)steps);
+            for (mi = 0u; mi < 16u; mi++) {
+                if (qs_mem_read32(&h->mem, h->cpu.r[2] + mi * 4u, &mw[mi]) != QS_OK) {
+                    mok = 0;
+                    break;
+                }
+            }
+            if (mok) {
+                fprintf(stderr, "QSB14MAT");
+                for (mi = 0u; mi < 16u; mi++) {
+                    fprintf(stderr, " %08x", (unsigned)mw[mi]);
+                }
+                fprintf(stderr, "\n");
+            }
             fflush(stderr);
+        }
+        if (trace_after_pc != 0ul) {
+            if (!trace_after_on && (unsigned long)pc == trace_after_pc) {
+                trace_after_on = 1;
+                fprintf(stderr, "QS_TRACE_AFTER_BEGIN pc=0x%08x lr=0x%08x sp=0x%08x step=%u dispatch=%llu\n",
+                        (unsigned)pc, (unsigned)h->cpu.r[14], (unsigned)h->cpu.r[13],
+                        (unsigned)steps, (unsigned long long)h->dispatch_steps);
+                if (getenv("QS_TRACE_AFTER_DUMP") != NULL) {
+                    uint32_t base = h->cpu.r[4], i, w = 0u;
+                    for (i = 0u; i < 13u; i++) {
+                        fprintf(stderr, " r%u=0x%08x", (unsigned)i,
+                                (unsigned)h->cpu.r[i]);
+                    }
+                    fprintf(stderr, "\n");
+                    if (base >= 0x1000u && base < 0xf0000000u &&
+                        (base & 3u) == 0u) {
+                        fprintf(stderr, "QS_TRACE_AFTER_DUMP r4=0x%08x\n", (unsigned)base);
+                        for (i = 0u; i < 40u; i++) {
+                            if (qs_mem_read32(&h->mem, base + i * 4u, &w) != QS_OK) w = 0xdeadbeefu;
+                            fprintf(stderr, " +%03x=%08x", (unsigned)(i * 4u), (unsigned)w);
+                            if ((i % 8u) == 7u) fprintf(stderr, "\n");
+                        }
+                        {
+                            uint32_t p48 = 0u, p56 = 0u;
+                            (void)qs_mem_read32(&h->mem, base + 48u, &p48);
+                            (void)qs_mem_read32(&h->mem, base + 56u, &p56);
+                            fprintf(stderr, "QS_TRACE_AFTER_DUMP p48=0x%08x p56=0x%08x\n", (unsigned)p48, (unsigned)p56);
+                            if (p56 >= 0x1000u && p56 < 0xf0000000u && (p56 & 3u) == 0u) {
+                                for (i = 0u; i < 16u; i++) {
+                                    if (qs_mem_read32(&h->mem, p56 + i * 4u, &w) != QS_OK) w = 0xdeadbeefu;
+                                    fprintf(stderr, " p56+%02x=%08x", (unsigned)(i * 4u), (unsigned)w);
+                                    if ((i % 8u) == 7u) fprintf(stderr, "\n");
+                                }
+                            }
+                        }
+                    }
+                    fflush(stderr);
+                }
+            }
+            if (trace_after_on && trace_after_count < trace_after_n) {
+                trace_after_count++;
+                fprintf(stderr, "QS_TRACE_AFTER n=%lu step=%u pc=0x%08x r15=0x%08x lr=0x%08x sp=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x\n",
+                        trace_after_count, (unsigned)steps, (unsigned)pc,
+                        (unsigned)h->cpu.r[15], (unsigned)h->cpu.r[14],
+                        (unsigned)h->cpu.r[13], (unsigned)h->cpu.r[0],
+                        (unsigned)h->cpu.r[1], (unsigned)h->cpu.r[2],
+                        (unsigned)h->cpu.r[3]);
+                fflush(stderr);
+            }
         }
         if (trace_lr != 0ul && ((unsigned long)(h->cpu.r[14] & ~1u) == trace_lr) && trace_lr_hits < 16u) {
             trace_lr_hits++;
@@ -1003,10 +1222,70 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
                     fprintf(stderr, "\n");
                 }
             }
+            if (h->cpu.r[1] >= 0x10000u && h->cpu.r[1] < 0xf0000000u && (h->cpu.r[1] & 3u) == 0u) {
+                uint32_t fi;
+                fprintf(stderr, "QS_TRACE_F1");
+                for (fi = 0u; fi < 6u; fi++) {
+                    uint32_t fv = 0u;
+                    if (qs_mem_read32(&h->mem, h->cpu.r[1] + fi * 4u, &fv) != QS_OK) fv = 0xdeadbeefu;
+                    fprintf(stderr, " %08x", (unsigned)fv);
+                }
+                fprintf(stderr, "\n");
+            }
+            if (h->cpu.r[3] >= 0x10000u && h->cpu.r[3] < 0xf0000000u && (h->cpu.r[3] & 3u) == 0u) {
+                uint32_t fi;
+                fprintf(stderr, "QS_TRACE_F3");
+                for (fi = 0u; fi < 4u; fi++) {
+                    uint32_t fv = 0u;
+                    if (qs_mem_read32(&h->mem, h->cpu.r[3] + fi * 4u, &fv) != QS_OK) fv = 0xdeadbeefu;
+                    fprintf(stderr, " %08x", (unsigned)fv);
+                }
+                fprintf(stderr, "\n");
+            }
+            if (getenv("QS_TRACE_CHAIN") != NULL) {
+                uint32_t co = h->cpu.r[0];
+                int cl;
+                for (cl = 0; cl < 8; cl++) {
+                    uint32_t cv = 0u, cp = 0u, cm[6];
+                    int ci;
+                    if (co < 0x10000u || co >= 0xf0000000u || (co & 3u) != 0u) break;
+                    if (qs_mem_read32(&h->mem, co, &cv) != QS_OK) cv = 0xdeadbeefu;
+                    if (qs_mem_read32(&h->mem, co + 56u, &cp) != QS_OK) cp = 0xdeadbeefu;
+                    for (ci = 0; ci < 6; ci++) {
+                        if (qs_mem_read32(&h->mem, co + 112u + (uint32_t)ci * 4u, &cm[ci]) != QS_OK) cm[ci] = 0xdeadbeefu;
+                    }
+                    fprintf(stderr, "QS_CHAIN lvl=%d obj=0x%08x vt=0x%08x parent=0x%08x m=%08x,%08x,%08x,%08x,%08x,%08x\n",
+                            cl, (unsigned)co, (unsigned)cv, (unsigned)cp,
+                            (unsigned)cm[0], (unsigned)cm[1], (unsigned)cm[2],
+                            (unsigned)cm[3], (unsigned)cm[4], (unsigned)cm[5]);
+                    if (cp == 0u || cp == 0xdeadbeefu) break;
+                    co = cp;
+                }
+                {
+                    uint32_t gp = 0u, gm[6];
+                    int ci;
+                    if (qs_mem_read32(&h->mem, 0xe3e4b8u, &gp) == QS_OK && gp >= 0x10000u && gp < 0xf0000000u) {
+                        for (ci = 0; ci < 6; ci++) {
+                            if (qs_mem_read32(&h->mem, gp + (uint32_t)ci * 4u, &gm[ci]) != QS_OK) gm[ci] = 0xdeadbeefu;
+                        }
+                        fprintf(stderr, "QS_CHAIN_DEFAULT ptr=0x%08x m=%08x,%08x,%08x,%08x,%08x,%08x\n",
+                                (unsigned)gp, (unsigned)gm[0], (unsigned)gm[1], (unsigned)gm[2],
+                                (unsigned)gm[3], (unsigned)gm[4], (unsigned)gm[5]);
+                    }
+                }
+            }
             fflush(stderr);
         }
-        host_ring_pc[host_ring_n & 63u] = pc;
-        host_ring_lr[host_ring_n & 63u] = h->cpu.r[14];
+        qs_diag_cpu = &h->cpu;
+        qs_diag_pc = pc;
+        qs_diag_sp = h->cpu.r[13];
+        host_ring_pc[host_ring_n & (HOST_RING_CAP - 1u)] = pc;
+        host_ring_lr[host_ring_n & (HOST_RING_CAP - 1u)] = h->cpu.r[14];
+        host_ring_sp[host_ring_n & (HOST_RING_CAP - 1u)] = h->cpu.r[13];
+        host_ring_r[host_ring_n & (HOST_RING_CAP - 1u)][0] = h->cpu.r[0];
+        host_ring_r[host_ring_n & (HOST_RING_CAP - 1u)][1] = h->cpu.r[1];
+        host_ring_r[host_ring_n & (HOST_RING_CAP - 1u)][2] = h->cpu.r[2];
+        host_ring_r[host_ring_n & (HOST_RING_CAP - 1u)][3] = h->cpu.r[3];
         host_ring_n++;
         if (trace != NULL && trace[0] != '\0' &&
             (unsigned long)steps >= trace_min &&
@@ -1105,6 +1384,10 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
             continue;
         }
         if (st == QS_ERR_NOT_FOUND) {
+            if (getenv("QS_TRACE_RING") != NULL) {
+                fprintf(stderr, "QS_DISPATCH_RING_NOT_FOUND pc=0x%08x\n", (unsigned)pc);
+                host_dump_dispatch_ring("QS_RING");
+            }
             host_error(h, "no lifted function for pc", pc);
             if (steps_out != NULL) {
                 *steps_out = steps;
@@ -1280,8 +1563,10 @@ static int host_run_callback(QsHost *h) {
         }
     }
     if (trace_env != NULL) {
-        fprintf(stderr, "QS_CB_BEGIN target=0x%08x stage=%s\n",
-                (unsigned)target, h->stage != NULL ? h->stage : "?");
+        fprintf(stderr, "QS_CB_BEGIN target=0x%08x stage=%s sp=0x%08x saved_sp=0x%08x lr=0x%08x\n",
+                (unsigned)target, h->stage != NULL ? h->stage : "?",
+                (unsigned)h->cpu.r[13], (unsigned)saved.r[13],
+                (unsigned)h->cpu.r[14]);
         fflush(stderr);
     }
     h->cpu.r[14] = 0u;
@@ -1327,9 +1612,10 @@ static int host_run_callback(QsHost *h) {
         }
     }
     if (trace_env != NULL || chunks > 1 || st != QS_OK) {
-        fprintf(stderr, "QS_CB_DONE target=0x%08x st=%d chunks=%d steps=%llu pc=0x%08x\n",
+        fprintf(stderr, "QS_CB_DONE target=0x%08x st=%d chunks=%d steps=%llu pc=0x%08x sp=0x%08x saved_sp=0x%08x\n",
                 (unsigned)target, st, chunks, (unsigned long long)total,
-                (unsigned)h->cpu.r[15]);
+                (unsigned)h->cpu.r[15], (unsigned)h->cpu.r[13],
+                (unsigned)saved.r[13]);
         fflush(stderr);
     }
     h->cpu = saved;
@@ -1628,7 +1914,7 @@ int qs_host_frame(QsHost *h, uint64_t now_ms, QsHostFrameStats *stats_out) {
             uint32_t fvt = 0u, ff = 0u;
             if (qs_mem_read32(&h->mem, 0x85c0d268u, &fvt) == QS_OK && fvt == 0x00e48990u &&
                 qs_mem_read32(&h->mem, 0x85c0d268u + 0xf4u, &ff) == QS_OK) {
-                (void)qs_mem_write32(&h->mem, 0x85c0d268u + 0xf4u, ff | 8u);
+                (void)qs_mem_write32(&h->mem, 0x85c0d268u + 0xf4u, ff | 0x18u);
             }
         }
         (void)qs_mem_read32(&h->mem, mgr + 0u, &mvt);
@@ -1693,8 +1979,8 @@ int qs_host_frame(QsHost *h, uint64_t now_ms, QsHostFrameStats *stats_out) {
                         (void)qs_mem_read32(&h->mem, o48 + 0u, &o48vt);
                         (void)qs_mem_read32(&h->mem, o48 + 0xf4u, &o48f4);
                         if (getenv("QS_FORCE_ACTIVE") != NULL) {
-                            (void)qs_mem_write32(&h->mem, o48 + 0xf4u, o48f4 | 8u);
-                            o48f4 |= 8u;
+                            (void)qs_mem_write32(&h->mem, o48 + 0xf4u, o48f4 | 0x18u);
+                            o48f4 |= 0x18u;
                         }
                     }
                 }
@@ -1845,7 +2131,165 @@ int qs_host_frame(QsHost *h, uint64_t now_ms, QsHostFrameStats *stats_out) {
                 (unsigned)h->gles.program_creates,
                 (unsigned)h->foundation.object_count,
                 (unsigned)h->foundation.layout_count);
+        if (mc != 0u) {
+            uint32_t ctrl = 0u, cvt2 = 0u, ctgt2 = 0u, cf4 = 0u, cf5 = 0u;
+            uint32_t c18[3] = {0,0,0}, c24[3] = {0,0,0}, c30[3] = {0,0,0};
+            uint32_t v1a8[6] = {0,0,0,0,0,0};
+            unsigned ci;
+            (void)qs_mem_read32(&h->mem, mc + 0x360u, &ctrl);
+            if (ctrl >= 0x1000u && ctrl < 0xf0000000u) {
+                (void)qs_mem_read32(&h->mem, ctrl + 0u, &cvt2);
+                (void)qs_mem_read32(&h->mem, ctrl + 4u, &ctgt2);
+                for (ci = 0u; ci < 3u; ci++) {
+                    (void)qs_mem_read32(&h->mem, ctrl + 0x18u + ci * 4u, &c18[ci]);
+                    (void)qs_mem_read32(&h->mem, ctrl + 0x24u + ci * 4u, &c24[ci]);
+                    (void)qs_mem_read32(&h->mem, ctrl + 0x30u + ci * 4u, &c30[ci]);
+                }
+            }
+            (void)qs_mem_read32(&h->mem, mc + 0xf4u, &cf4);
+            (void)qs_mem_read32(&h->mem, mc + 0xf4u, &cf5);
+            cf5 = (cf5 >> 8) & 0xffu;
+            for (ci = 0u; ci < 6u; ci++) {
+                (void)qs_mem_read32(&h->mem, mc + 0x1a8u + ci * 4u, &v1a8[ci]);
+            }
+            fprintf(stderr, "QS_CDIAG f=%lu cam=%08x ctrl=%08x cvt=%08x ctgt=%08x f4=%08x bf5=%02x c18=%08x,%08x,%08x c24=%08x,%08x,%08x c30=%08x,%08x,%08x v1a8=%08x,%08x,%08x,%08x,%08x,%08x\n",
+                    fdiag_n, (unsigned)mc, (unsigned)ctrl, (unsigned)cvt2, (unsigned)ctgt2,
+                    (unsigned)cf4, (unsigned)cf5,
+                    (unsigned)c18[0], (unsigned)c18[1], (unsigned)c18[2],
+                    (unsigned)c24[0], (unsigned)c24[1], (unsigned)c24[2],
+                    (unsigned)c30[0], (unsigned)c30[1], (unsigned)c30[2],
+                    (unsigned)v1a8[0], (unsigned)v1a8[1], (unsigned)v1a8[2],
+                    (unsigned)v1a8[3], (unsigned)v1a8[4], (unsigned)v1a8[5]);
+            {
+                uint32_t me4 = 0u, me4vt = 0u, me4eye0 = 0u, me4eye1 = 0u, me4eye2 = 0u;
+                uint32_t me4ctrl = 0u, me4f5 = 0u, me4nz = 0u, vi;
+                (void)qs_mem_read32(&h->mem, 0x00ecd190u + 0xe4u, &me4);
+                if (me4 >= 0x1000u && me4 < 0xf0000000u) {
+                    (void)qs_mem_read32(&h->mem, me4 + 0u, &me4vt);
+                    (void)qs_mem_read32(&h->mem, me4 + 0x10cu, &me4eye0);
+                    (void)qs_mem_read32(&h->mem, me4 + 0x110u, &me4eye1);
+                    (void)qs_mem_read32(&h->mem, me4 + 0x114u, &me4eye2);
+                    (void)qs_mem_read32(&h->mem, me4 + 0x360u, &me4ctrl);
+                    (void)qs_mem_read32(&h->mem, me4 + 0xf4u, &me4f5);
+                    me4f5 = (me4f5 >> 8) & 0xffu;
+                    for (vi = 0u; vi < 16u; vi++) {
+                        uint32_t vv = 0u;
+                        (void)qs_mem_read32(&h->mem, me4 + 0x200u + vi * 4u, &vv);
+                        if (vv != 0u) me4nz++;
+                    }
+                }
+                fprintf(stderr, "QS_CDIAG2 f=%lu me4=%08x me4vt=%08x me4f5=%02x me4eye=%08x,%08x,%08x me4ctrl=%08x me4vnz=%u\n",
+                        fdiag_n, (unsigned)me4, (unsigned)me4vt, (unsigned)me4f5,
+                        (unsigned)me4eye0, (unsigned)me4eye1, (unsigned)me4eye2,
+                        (unsigned)me4ctrl, (unsigned)me4nz);
+            }
+            {
+                uint32_t ce8 = 0u, ce8vt = 0u, cnode = 0u, cnvt = 0u;
+                uint32_t cw[16] = {0}, cmw[16] = {0};
+                unsigned wi;
+                (void)qs_mem_read32(&h->mem, mc + 0xe8u, &ce8);
+                if (ce8 >= 0x1000u && ce8 < 0xf0000000u) {
+                    (void)qs_mem_read32(&h->mem, ce8 + 0u, &ce8vt);
+                    (void)qs_mem_read32(&h->mem, ce8 + 0x10u, &cnode);
+                    if (cnode >= 0x1000u && cnode < 0xf0000000u) {
+                        (void)qs_mem_read32(&h->mem, cnode + 0u, &cnvt);
+                        for (wi = 0u; wi < 16u; wi++) {
+                            (void)qs_mem_read32(&h->mem, cnode + wi * 4u, &cw[wi]);
+                        }
+                    }
+                }
+                for (wi = 0u; wi < 16u; wi++) {
+                    (void)qs_mem_read32(&h->mem, mc + 0x10u + wi * 4u, &cmw[wi]);
+                }
+                fprintf(stderr, "QS_CDIAG3 f=%lu mc=%08x ce8=%08x ce8vt=%08x cnode=%08x cnvt=%08x cnode0..15=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x cmat=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+                        fdiag_n, (unsigned)mc, (unsigned)ce8, (unsigned)ce8vt,
+                        (unsigned)cnode, (unsigned)cnvt,
+                        (unsigned)cw[0], (unsigned)cw[1], (unsigned)cw[2], (unsigned)cw[3],
+                        (unsigned)cw[4], (unsigned)cw[5], (unsigned)cw[6], (unsigned)cw[7],
+                        (unsigned)cw[8], (unsigned)cw[9], (unsigned)cw[10], (unsigned)cw[11],
+                        (unsigned)cw[12], (unsigned)cw[13], (unsigned)cw[14], (unsigned)cw[15],
+                        (unsigned)cmw[0], (unsigned)cmw[1], (unsigned)cmw[2], (unsigned)cmw[3],
+                        (unsigned)cmw[4], (unsigned)cmw[5], (unsigned)cmw[6], (unsigned)cmw[7],
+                        (unsigned)cmw[8], (unsigned)cmw[9], (unsigned)cmw[10], (unsigned)cmw[11],
+                        (unsigned)cmw[12], (unsigned)cmw[13], (unsigned)cmw[14], (unsigned)cmw[15]);
+            }
+        }
         fflush(stderr);
+    }
+    {
+        const char *hp = getenv("QS_DUMP_HELPER");
+        if (hp != NULL && hp[0] != '\0') {
+            uint32_t base = (uint32_t)strtoul(hp, NULL, 0);
+            uint32_t w[8];
+            unsigned j;
+            if (base == 0u) base = 0xED9358u;
+            memset(w, 0, sizeof w);
+            for (j = 0u; j < 8u; j++) {
+                (void)qs_mem_read32(&h->mem, base + j * 4u, &w[j]);
+            }
+            fprintf(stderr,
+                    "QS_HELP base=0x%08x b1=%02x w0..7=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+                    (unsigned)base, (unsigned)(w[0] >> 8),
+                    (unsigned)w[0], (unsigned)w[1], (unsigned)w[2],
+                    (unsigned)w[3], (unsigned)w[4], (unsigned)w[5],
+                    (unsigned)w[6], (unsigned)w[7]);
+            if (w[0] >= 0x60000000u && w[0] < 0xF0000000u) {
+                uint32_t pw[8];
+                memset(pw, 0, sizeof pw);
+                for (j = 0u; j < 8u; j++) {
+                    (void)qs_mem_read32(&h->mem, w[0] + j * 4u, &pw[j]);
+                }
+                fprintf(stderr,
+                        "QS_HELPO ptr=0x%08x bytes=%02x,%02x,%02x,%02x w0..7=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+                        (unsigned)w[0], (unsigned)(pw[0] & 0xffu),
+                        (unsigned)((pw[0] >> 8) & 0xffu),
+                        (unsigned)((pw[0] >> 16) & 0xffu),
+                        (unsigned)((pw[0] >> 24) & 0xffu),
+                        (unsigned)pw[0], (unsigned)pw[1], (unsigned)pw[2],
+                        (unsigned)pw[3], (unsigned)pw[4], (unsigned)pw[5],
+                        (unsigned)pw[6], (unsigned)pw[7]);
+            }
+            fflush(stderr);
+        }
+    }
+    {
+        const char *sp = getenv("QS_SNS_PTR");
+        if (sp != NULL && sp[0] != '\0') {
+            uint32_t sns = (uint32_t)strtoul(sp, NULL, 0);
+            uint32_t head = 0u, node = 0u;
+            unsigned n;
+            if (qs_mem_read32(&h->mem, sns + 0x1cu, &head) == QS_OK) {
+                fprintf(stderr, "QS_SNS ptr=0x%08x head=0x%08x\n",
+                        (unsigned)sns, (unsigned)head);
+                node = head;
+                for (n = 0u; n < 12u && node != 0u && node != sns + 0x1cu;
+                     n++) {
+                    uint32_t next = 0u, prev = 0u, val = 0u, w[10];
+                    uint32_t c8 = 0u;
+                    unsigned j;
+                    (void)qs_mem_read32(&h->mem, node, &next);
+                    (void)qs_mem_read32(&h->mem, node + 4u, &prev);
+                    (void)qs_mem_read32(&h->mem, node + 8u, &val);
+                    memset(w, 0, sizeof w);
+                    if (val != 0u) {
+                        for (j = 0u; j < 10u; j++) {
+                            (void)qs_mem_read32(&h->mem, val + j * 4u, &w[j]);
+                        }
+                        (void)qs_mem_read32(&h->mem, val + 0xc8u, &c8);
+                    }
+                    fprintf(stderr,
+                            "QS_SNSNODE n=%u node=0x%08x next=0x%08x prev=0x%08x "
+                            "val=0x%08x w0..9=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x c8=%08x\n",
+                            n, (unsigned)node, (unsigned)next, (unsigned)prev,
+                            (unsigned)val, (unsigned)w[0], (unsigned)w[1],
+                            (unsigned)w[2], (unsigned)w[3], (unsigned)w[4],
+                            (unsigned)w[5], (unsigned)w[6], (unsigned)w[7],
+                            (unsigned)w[8], (unsigned)w[9], (unsigned)c8);
+                    node = next;
+                }
+            }
+            fflush(stderr);
+        }
     }
     if (stats_out != NULL) {
         *stats_out = s;

@@ -2172,9 +2172,7 @@ static int handle_runloop(QsFoundation *f, QsObjcHostCall *call, int is_class) {
         QsHostObject *e = timer_from_receiver(f, timer);
         if (e != NULL) {
             e->flag = 1;
-            if (e->timer_interval_ms == 0u) {
-                e->timer_interval_ms = 16u;
-            }
+            e->timer_scheduled = 1;
             if (e->timer_due_ms == 0u) {
                 e->timer_due_ms = f->now_ms + e->timer_interval_ms;
             }
@@ -2630,6 +2628,10 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
         }
     }
     if (is_class && strcmp(sel, "sharedManager") == 0) {
+        if (strcmp(cls, "ASIdentifierManager") == 0) {
+            return ret_u32(call, shared_object(f, &f->as_identifier_manager,
+                                               "ASIdentifierManager"));
+        }
         call->handled = 1;
         call->cpu->r[0] = 0u;
         return QS_OK;
@@ -2958,6 +2960,45 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             strncmp(sel, "set", 3u) == 0) {
             call->handled = 1;
             return QS_OK;
+        }
+        return QS_ERR_NOT_FOUND;
+    }
+    if (strcmp(cls, "ASIdentifierManager") == 0) {
+        if (!is_class && strcmp(sel, "advertisingIdentifier") == 0) {
+            uint32_t obj = host_alloc_object(f, "NSUUID");
+            QsHostObject *e = qs_foundation_ensure_host(f, obj, "NSUUID");
+            if (e != NULL) {
+                e->kind = QS_HOST_UUID;
+                (void)set_object_bytes(
+                    e,
+                    (const uint8_t *)"00000000-0000-0000-0000-000000000000",
+                    36u);
+            }
+            return ret_u32(call, obj);
+        }
+        if (!is_class && strcmp(sel, "isAdvertisingTrackingEnabled") == 0) {
+            return ret_u32(call, 0u);
+        }
+        return QS_ERR_NOT_FOUND;
+    }
+    if (strcmp(cls, "ADClient") == 0) {
+        if (is_class && strcmp(sel, "sharedClient") == 0) {
+            return ret_u32(call, shared_object(f, &f->ad_client, "ADClient"));
+        }
+        if (!is_class &&
+            strcmp(sel, "determineAppInstallationAttributionWithCompletionHandler:") == 0) {
+            call->handled = 1;
+            call->cpu->r[0] = 0u;
+            return QS_OK;
+        }
+        return QS_ERR_NOT_FOUND;
+    }
+    if (strcmp(cls, "CTTelephonyNetworkInfo") == 0) {
+        if (!is_class &&
+            (strcmp(sel, "subscriberCellularProvider") == 0 ||
+             strcmp(sel, "currentRadioAccessTechnology") == 0 ||
+             strcmp(sel, "subscriberCellularProviderDidUpdateNotifier") == 0)) {
+            return ret_u32(call, 0u);
         }
         return QS_ERR_NOT_FOUND;
     }
@@ -3413,6 +3454,7 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
                          strcmp(sel, "displayLinkWithTarget:selector:") == 0)) {
             uint32_t obj = host_alloc_object(f, cls);
             QsHostObject *e = qs_foundation_ensure_host(f, obj, cls);
+            int scheduled = strncmp(sel, "scheduledTimer", 14) == 0;
             if (e != NULL) {
                 e->kind = QS_HOST_TIMER;
                 e->flag = 1;
@@ -3424,25 +3466,33 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
                                                    call->kind, 2);
                     e->selector_ptr = qs_objc_bridge_arg(
                         call->bridge, call->cpu, call->kind, 3);
+                    e->timer_repeats =
+                        qs_objc_bridge_arg(call->bridge, call->cpu,
+                                           call->kind, 5) != 0u;
                 } else {
                     e->target = call->cpu->r[2];
                     e->selector_ptr = call->cpu->r[3];
                     e->timer_interval_ms = 16u;
+                    e->timer_repeats = 1;
                 }
                 if (strcmp(cls, "NSTimer") == 0) {
                     double interval = f64_double_from_bits(call->cpu->r[2],
                                                            call->cpu->r[3]);
                     if (interval > 0.0 && interval < 3600.0) {
                         e->timer_interval_ms =
-                            (uint64_t)(interval * 1000.0);
+                            (uint64_t)(interval * 1000.0 + 0.5);
+                    } else if (interval <= 0.0) {
+                        /* NSTimer treats a non-positive interval as
+                         * "fire on the next run loop pass". */
+                        e->timer_interval_ms = 0u;
                     } else {
-                        e->timer_interval_ms = 16u;
+                        e->timer_interval_ms = 3600000u;
                     }
                 }
-                if (e->timer_interval_ms == 0u) {
-                    e->timer_interval_ms = 16u;
-                }
-                e->timer_due_ms = f->now_ms + e->timer_interval_ms;
+                e->timer_scheduled = scheduled ? 1 : 0;
+                e->timer_due_ms = scheduled
+                                      ? f->now_ms + e->timer_interval_ms
+                                      : 0u;
                 if (getenv("QS_TRACE_TIMERS") != NULL) {
                     char _s[QS_OBJC_MAX_SELECTOR];
                     _s[0] = '\0';
@@ -3489,9 +3539,7 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             QsHostObject *e = qs_foundation_ensure_host(f, call->receiver,
                                                         cls);
             if (e != NULL) {
-                if (e->timer_interval_ms == 0u) {
-                    e->timer_interval_ms = 16u;
-                }
+                e->timer_scheduled = 1;
                 if (e->timer_due_ms == 0u) {
                     e->timer_due_ms = f->now_ms + e->timer_interval_ms;
                 }
@@ -3503,7 +3551,8 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             QsHostObject *e = qs_foundation_ensure_host(f, call->receiver,
                                                         cls);
             if (e != NULL) {
-                e->timer_interval_ms = 16u;
+                uint32_t frames = call->cpu->r[2] != 0u ? call->cpu->r[2] : 1u;
+                e->timer_interval_ms = 16u * (uint64_t)frames;
             }
             call->handled = 1;
             return QS_OK;
@@ -4715,7 +4764,8 @@ int qs_foundation_pump_timers(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,
         char sel_name[QS_OBJC_MAX_SELECTOR];
         int idx;
         uint32_t imp;
-        if (e->kind != QS_HOST_TIMER || !e->flag || e->hidden) {
+        if (e->kind != QS_HOST_TIMER || !e->flag || !e->timer_scheduled ||
+            e->hidden) {
             continue;
         }
         if (e->timer_due_ms > now_ms) {
@@ -4724,10 +4774,17 @@ int qs_foundation_pump_timers(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,
         if (max_fires != 0u && fired >= max_fires) {
             break;
         }
-        if (e->timer_interval_ms == 0u) {
-            e->timer_interval_ms = 16u;
+        if (e->timer_repeats) {
+            e->timer_due_ms = now_ms +
+                              (e->timer_interval_ms != 0u
+                                   ? e->timer_interval_ms
+                                   : 1u);
+        } else {
+            /* A non-repeating timer invalidates itself as it fires. */
+            e->flag = 0;
+            e->timer_scheduled = 0;
+            e->timer_due_ms = 0u;
         }
-        e->timer_due_ms = now_ms + e->timer_interval_ms;
         f->timer_fires++;
         fired++;
         if (e->target == 0u || e->selector_ptr == 0u) {
@@ -5102,7 +5159,8 @@ int qs_foundation_init(QsFoundation *f, QsObjcBridge *br, QsObjcRegistry *reg,
         "UIResponder",   "UIEvent",           "UITouch",
         "CALayer",       "CAEAGLLayer",       "EAGLContext",
         "EAGLSharegroup", "SCNetworkReachability", "NSThread",
-        "GameDelegate",  "AppDelegate",       "GenericGLView"
+        "GameDelegate",  "AppDelegate",       "GenericGLView",
+        "ASIdentifierManager", "ADClient",     "CTTelephonyNetworkInfo"
     };
     size_t i;
     if (f == NULL || br == NULL || reg == NULL || mem == NULL || heap == NULL) {

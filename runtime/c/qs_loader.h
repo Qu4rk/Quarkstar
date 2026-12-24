@@ -21,7 +21,7 @@
 #define QS_PROT_WRITE 2u
 #define QS_PROT_EXEC 4u
 
-#define QS_MAX_REGIONS 32u
+#define QS_MAX_REGIONS 128u
 #define QS_MAX_SEGMENTS 32u
 #define QS_MAX_SECTIONS 64u
 #define QS_DYLD_NAME_NONE 0xFFFFFFFFu

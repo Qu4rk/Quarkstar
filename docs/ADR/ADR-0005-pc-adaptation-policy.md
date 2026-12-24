@@ -122,8 +122,13 @@ offline startup, save/reload 10/10). These run in Phase 6+.
   backed hook VA activation are still unobserved; A1–A12 acceptance remains
   synthetic/host-side coverage. Do not guess VAs or formats. Phase 6 is not
   complete; Phase 7 is blocked.
-- **2026-12-23 update:** startup state machine (`0x3de2c4`) reaches state 31,
-  which waits ~3 s on guest `_time()`; host frame time-delta bug fixed in
-  `runtime/c/qs_host.c` so guest time follows `QS_HOST_FRAME_MS` (dev CTest
-  18/18). Real lifted exe rebuild after the fix and the state-32 post-init
-  run are pending. Current exe links 183/183 programs (old 32/52 count stale).
+- **2026-12-23 update:** startup state machine (`0x3de2c4`) reaches state 32 at
+  frame 65 in rebuilt-exe 72/180-frame runs after the host frame time-delta fix
+  in `runtime/c/qs_host.c` (guest time follows `QS_HOST_FRAME_MS`; dev CTest
+  18/18 on the working tree). The SNS LOGIN request queued by
+  `ClientSNSInterface::login(CLIENT_SNS_GAME_CENTER)` at frame 65 stays state
+  0 (INACTIVE) through frame 72, so GameKit authentication blocks/callbacks do
+  not run; static decode points to the SNS update `0x6a4ca0` gate on the
+  global helper at `0xED9358` (not yet runtime-confirmed). Current exe links
+  183/183 programs (old 32/52 count stale); no real save writes or hook VA
+  activation observed yet; env-gated diagnostics are uncommitted.

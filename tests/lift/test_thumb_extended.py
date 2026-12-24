@@ -232,11 +232,29 @@ class ExtendedDifferentialTests(unittest.TestCase):
         )
 
     def test_high_register_pc_operand(self) -> None:
-        # add_hi/mov_hi with Rm=PC use instruction address + 4.
-        self.check(
-            [("add_hi", 0, 15), ("mov_hi", 1, 15), ("bx", 14)],
-            regs={0: 0x1000},
-        )
+        # add_hi/mov_hi/cmp_hi with Rm=PC use instruction address + 4 directly;
+        # unlike ADR/LDR literal, bit[1] is NOT cleared (verified against real
+        # game code at 0xbe3306 and 0x4db132).
+        prog = [("add_hi", 0, 15), ("mov_hi", 1, 15), ("cmp_hi", 2, 15), ("bx", 14)]
+        self.check(prog, regs={0: 0x1000, 2: 8})
+        regs, flags, _ = interpreter_state(prog, regs={0: 0x1000, 2: 8})
+        self.assertEqual(regs[0], 0x1004)
+        self.assertEqual(regs[1], 6)  # mov_hi at addr 2 -> PC = 2 + 4 = 6
+        self.assertEqual(flags[1], 1)  # cmp_hi at addr 4 -> PC = 8, 8-8==0 sets Z
+        # 2-mod-4 instruction addresses:
+        # 0: mov_hi(9,9), 2: add_hi(0,pc)->6, 4: mov_hi(1,pc)->8, 6: cmp_hi(2,pc)->10
+        prog2 = [
+            ("mov_hi", 9, 9),
+            ("add_hi", 0, 15),
+            ("mov_hi", 1, 15),
+            ("cmp_hi", 2, 15),
+            ("bx", 14),
+        ]
+        self.check(prog2, regs={0: 0x100, 2: 10})
+        regs2, flags2, _ = interpreter_state(prog2, regs={0: 0x100, 2: 10})
+        self.assertEqual(regs2[0], 0x106)
+        self.assertEqual(regs2[1], 8)
+        self.assertEqual(flags2[1], 1)
 
     def test_byte_and_halfword_memory(self) -> None:
         self.check(

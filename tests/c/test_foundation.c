@@ -833,14 +833,13 @@ int main(void) {
         CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
         timer = cpu.r[0];
         CHECK(timer != 0u);
+        /* +timerWithTimeInterval:... returns an unscheduled timer: it must
+         * not fire until it is added to a run loop. */
         CHECK(qs_foundation_pump_timers(&f, &cpu, 0u, 8u, &fired) == QS_OK);
         CHECK(fired == 0u);
-        CHECK(qs_foundation_pump_timers(&f, &cpu, 100u, 8u, &fired) ==
-              QS_REDIRECT);
-        CHECK(fired == 1u);
-        CHECK(cpu.r[15] == 0x40002u);
-        CHECK(cpu.r[0] == child);
-        CHECK(f.timer_fires == 1u);
+        CHECK(qs_foundation_pump_timers(&f, &cpu, 100u, 8u, &fired) == QS_OK);
+        CHECK(fired == 0u);
+        CHECK(f.timer_fires == 0u);
 
         /* NSRunLoop: current runloop, add/remove/contains timers, run counts,
          * and runMode:beforeDate: pumping a due timer into a guest redirect. */
@@ -875,6 +874,60 @@ int main(void) {
             CHECK(f.runloop_runs == 2u);
             CHECK(cpu.r[15] == 0x40002u && cpu.r[0] == child);
             CHECK(f.runloop_stopped == 0);
+            CHECK(f.timer_fires == 1u);
+            /* The timer was created with repeats = NO, so it invalidates
+             * itself when it fires and must not fire again. */
+            CHECK(qs_foundation_pump_timers(&f, &cpu, 400u, 8u, &fired) ==
+                  QS_OK && fired == 0u);
+            /* A repeating timer fires again after its interval elapses. */
+            sel_timer_cls = add_sel(&mem, 51, timer_sel);
+            qs_cpu_reset(&cpu);
+            {
+                double interval = 0.05;
+                uint64_t bits;
+                memcpy(&bits, &interval, sizeof bits);
+                cpu.r[0] = cls_va(&reg, "NSTimer");
+                cpu.r[1] = add_sel(&mem, 59,
+                    "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:");
+                cpu.r[2] = (uint32_t)bits;
+                cpu.r[3] = (uint32_t)(bits >> 32);
+                cpu.r[13] = 0x24000u;
+                w32(&mem, 0x24000u, child);
+                w32(&mem, 0x24004u, add_sel(&mem, 52, "timerFired:"));
+                w32(&mem, 0x24008u, 0u);
+                w32(&mem, 0x2400Cu, 1u);
+            }
+            CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
+            {
+                uint32_t repeat_timer = cpu.r[0];
+                CHECK(qs_foundation_pump_timers(&f, &cpu, 500u, 8u, &fired) ==
+                      QS_REDIRECT && fired == 1u);
+                CHECK(qs_foundation_pump_timers(&f, &cpu, 549u, 8u, &fired) ==
+                      QS_OK && fired == 0u);
+                CHECK(qs_foundation_pump_timers(&f, &cpu, 550u, 8u, &fired) ==
+                      QS_REDIRECT && fired == 1u);
+                CHECK(send0(&ob, &cpu, repeat_timer,
+                            add_sel(&mem, 60, "invalidate"),
+                            QS_OBJC_MSG_SEND) == QS_OK);
+            }
+            /* Interval 0 schedules the timer for the next run loop pass and
+             * a non-repeating scheduled timer fires only once. */
+            qs_cpu_reset(&cpu);
+            cpu.r[0] = cls_va(&reg, "NSTimer");
+            cpu.r[1] = add_sel(&mem, 59,
+                "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:");
+            cpu.r[2] = 0u;
+            cpu.r[3] = 0u;
+            cpu.r[13] = 0x24000u;
+            w32(&mem, 0x24000u, child);
+            w32(&mem, 0x24004u, add_sel(&mem, 52, "timerFired:"));
+            w32(&mem, 0x24008u, 0u);
+            w32(&mem, 0x2400Cu, 0u);
+            CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
+            CHECK(qs_foundation_pump_timers(&f, &cpu, 600u, 8u, &fired) ==
+                  QS_REDIRECT && fired == 1u);
+            CHECK(qs_foundation_pump_timers(&f, &cpu, 601u, 8u, &fired) ==
+                  QS_OK && fired == 0u);
             qs_cpu_reset(&cpu);
             cpu.r[0] = rl;
             CHECK(qs_import_call(&ib, &mem, &cpu, "_CFRunLoopAddSource",
@@ -969,6 +1022,58 @@ int main(void) {
             CHECK(pcb->selector == handler_invoke);
             CHECK(pcb->arg0 != 0u && pcb->arg1 == 0u);
         }
+    }
+
+    /* AdSupport / iAd / CoreTelephony minimal shims. */
+    {
+        uint32_t cls, mgr, uuid, adc, ct;
+        CHECK(qs_objc_ensure_host_class(&reg, &mem, &heap,
+                                        "ASIdentifierManager") == QS_OK);
+        cls = cls_va(&reg, "ASIdentifierManager");
+        CHECK(send0(&ob, &cpu, cls, add_sel(&mem, 70, "sharedManager"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        mgr = cpu.r[0];
+        CHECK(mgr != 0u);
+        CHECK(mgr == f.as_identifier_manager);
+        CHECK(send0(&ob, &cpu, mgr,
+                    add_sel(&mem, 71, "isAdvertisingTrackingEnabled"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 0u);
+        CHECK(send0(&ob, &cpu, mgr, add_sel(&mem, 72, "advertisingIdentifier"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        uuid = cpu.r[0];
+        CHECK(uuid != 0u);
+        CHECK(send0(&ob, &cpu, uuid, add_sel(&mem, 73, "UUIDString"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+        CHECK(strlen(buf) == 36u);
+        CHECK(send0(&ob, &cpu, cls, add_sel(&mem, 70, "sharedManager"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == mgr);
+        CHECK(qs_objc_ensure_host_class(&reg, &mem, &heap,
+                                        "ADClient") == QS_OK);
+        cls = cls_va(&reg, "ADClient");
+        CHECK(send0(&ob, &cpu, cls, add_sel(&mem, 74, "sharedClient"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        adc = cpu.r[0];
+        CHECK(adc != 0u);
+        CHECK(adc == f.ad_client);
+        CHECK(send0(&ob, &cpu, adc,
+                    add_sel(&mem, 77,
+                            "determineAppInstallationAttributionWithCompletionHandler:"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 0u);
+        CHECK(qs_objc_ensure_host_class(&reg, &mem, &heap,
+                                        "CTTelephonyNetworkInfo") == QS_OK);
+        cls = cls_va(&reg, "CTTelephonyNetworkInfo");
+        CHECK(send0(&ob, &cpu, cls, add_sel(&mem, 75, "new"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        ct = cpu.r[0];
+        CHECK(ct != 0u);
+        CHECK(send0(&ob, &cpu, ct,
+                    add_sel(&mem, 76, "subscriberCellularProvider"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 0u);
     }
 
     /* No game data touched; destroy cleanly. */

@@ -471,6 +471,17 @@ static int copy_out(QsCpu *cpu, QsGuestMemory *mem, uint32_t dst, uint32_t src,
                     uint32_t count, int allow_overlap) {
     uint8_t buf[256];
     uint32_t done = 0;
+    {
+        const char *we = getenv("QS_WATCH_ADDR");
+        if (we != NULL && we[0] != '\0') {
+            uint32_t watch_lo = (uint32_t)strtoul(we, NULL, 0);
+            if (dst < watch_lo + 64u && dst + count > watch_lo) {
+                fprintf(stderr, "QS_WATCHCPY src=0x%08x dst=0x%08x n=%u lr=0x%08x\n",
+                        (unsigned)src, (unsigned)dst, (unsigned)count,
+                        (unsigned)cpu->r[14]);
+            }
+        }
+    }
     if ((uint64_t)dst + count > 0x100000000ULL ||
         (uint64_t)src + count > 0x100000000ULL) {
         return QS_ERR_RANGE;

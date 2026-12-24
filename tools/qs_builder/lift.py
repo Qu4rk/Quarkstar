@@ -129,18 +129,29 @@ static void qs_write_screenshot(QsHost *h, const char *path) {
     const uint8_t *pix = NULL;
     FILE *out;
     if (h == NULL || path == NULL || path[0] == '\0' || !h->gles_initialized) return;
-    if (h->gles.bound_framebuffer != 0u) {
-        const QsGlFramebuffer *fb = qs_gles_find_framebuffer(&h->gles, h->gles.bound_framebuffer);
-        if (fb != NULL && fb->color != NULL && fb->width > 0u && fb->height > 0u) {
-            uint32_t bi, bnz = 0u;
-            for (bi = 0u; bi < fb->width * fb->height; bi++) {
-                const uint8_t *bp = fb->color + (size_t)bi * 4u;
-                if (bp[0] || bp[1] || bp[2]) { bnz++; }
-            }
-            if (bnz > 0u) {
-                sw = fb->width;
-                sh = fb->height;
-                pix = fb->color;
+    {
+        const char *fbsel = getenv("QS_HOST_SCREENSHOT_FB");
+        uint32_t want = 0u;
+        int use_default = 0;
+        if (fbsel != NULL && fbsel[0] != '\0') {
+            if (strcmp(fbsel, "default") == 0 || strcmp(fbsel, "0") == 0) use_default = 1;
+            else want = (uint32_t)strtoul(fbsel, NULL, 0);
+        } else {
+            want = h->gles.bound_framebuffer;
+        }
+        if (!use_default && want != 0u) {
+            const QsGlFramebuffer *fb = qs_gles_find_framebuffer(&h->gles, want);
+            if (fb != NULL && fb->color != NULL && fb->width > 0u && fb->height > 0u) {
+                uint32_t bi, bnz = 0u;
+                for (bi = 0u; bi < fb->width * fb->height; bi++) {
+                    const uint8_t *bp = fb->color + (size_t)bi * 4u;
+                    if (bp[0] || bp[1] || bp[2]) { bnz++; }
+                }
+                if (bnz > 0u || (fbsel != NULL && fbsel[0] != '\0')) {
+                    sw = fb->width;
+                    sh = fb->height;
+                    pix = fb->color;
+                }
             }
         }
     }
@@ -173,6 +184,8 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     const char *touch_env = getenv("QS_HOST_TOUCH");
     const char *shot_path = getenv("QS_HOST_SCREENSHOT");
     const char *shot_each = getenv("QS_HOST_SCREENSHOT_EACH");
+    const char *shot_frame_env = getenv("QS_HOST_SCREENSHOT_FRAME");
+    unsigned long shot_frame = 0ul;
     const char *frame_ms_env = getenv("QS_HOST_FRAME_MS");
     unsigned long frame_ms = 16ul;
     int st;
@@ -197,6 +210,9 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     if (frame_ms_env != NULL && frame_ms_env[0] != '\0') {
         frame_ms = strtoul(frame_ms_env, NULL, 0);
         if (frame_ms == 0ul) frame_ms = 16ul;
+    }
+    if (shot_frame_env != NULL && shot_frame_env[0] != '\0') {
+        shot_frame = strtoul(shot_frame_env, NULL, 0);
     }
     if (hp == NULL) {
         free(data);
@@ -252,13 +268,64 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
             }
             if (st != QS_OK) break;
         }
+        if (st == QS_OK && shot_each != NULL && shot_each[0] != '\0'
+            && getenv("QS_HOST_SCREENSHOT_ALL_FB") != NULL) {
+            char ppath[1024];
+            uint32_t fbi;
+            for (fbi = 0u; fbi < QS_GLES_MAX_FRAMEBUFFERS; fbi++) {
+                const QsGlFramebuffer *ffb = &h->gles.framebuffers[fbi];
+                if (!ffb->used || ffb->color == NULL) continue;
+                snprintf(ppath, sizeof ppath, "%s_f%u_fb%u.ppm", shot_each,
+                         (unsigned)frame_calls, (unsigned)ffb->name);
+                {
+                    FILE *fo = fopen(ppath, "wb");
+                    if (fo != NULL) {
+                        uint32_t yy, xx;
+                        fprintf(fo, "P6\n%u %u\n255\n", (unsigned)ffb->width, (unsigned)ffb->height);
+                        for (yy = ffb->height; yy > 0u; yy--) {
+                            for (xx = 0u; xx < ffb->width; xx++) {
+                                const uint8_t *px = ffb->color + ((size_t)(yy - 1u) * ffb->width + xx) * 4u;
+                                fwrite(px, 1, 3, fo);
+                            }
+                        }
+                        fclose(fo);
+                    }
+                }
+            }
+        }
+        if (st == QS_OK && getenv("QS_HOST_FBO_EACH") != NULL) {
+            uint32_t ddi, ddnz = 0u, ddw = 0u, ddh = 0u, fbi;
+            const uint8_t *dpix = qs_gles_default_pixels(&h->gles, &ddw, &ddh);
+            if (dpix != NULL) {
+                for (ddi = 0u; ddi < ddw * ddh; ddi++) {
+                    const uint8_t *dpp = dpix + (size_t)ddi * 4u;
+                    if (dpp[0] || dpp[1] || dpp[2]) ddnz++;
+                }
+            }
+            fprintf(stderr, "QS_FBO_EACH f=%u default=%u", (unsigned)frame_calls, (unsigned)ddnz);
+            for (fbi = 0u; fbi < QS_GLES_MAX_FRAMEBUFFERS; fbi++) {
+                const QsGlFramebuffer *ffb = &h->gles.framebuffers[fbi];
+                uint32_t fnz = 0u, fi2;
+                if (!ffb->used || ffb->color == NULL) continue;
+                for (fi2 = 0u; fi2 < ffb->width * ffb->height; fi2++) {
+                    const uint8_t *fp = ffb->color + (size_t)fi2 * 4u;
+                    if (fp[0] || fp[1] || fp[2]) fnz++;
+                }
+                fprintf(stderr, " fb%u=%u", (unsigned)ffb->name, (unsigned)fnz);
+            }
+            fprintf(stderr, "\n");
+        }
+        if (st == QS_OK && shot_path != NULL && shot_path[0] != '\0'
+            && shot_frame != 0ul && shot_frame == (unsigned long)frame_calls) {
+            qs_write_screenshot(h, shot_path);
+        }
         if (st == QS_OK && shot_each != NULL && shot_each[0] != '\0') {
             char pathbuf[1024];
             snprintf(pathbuf, sizeof pathbuf, "%s_f%u.ppm", shot_each, (unsigned)frame_calls);
             qs_write_screenshot(h, pathbuf);
         }
     }
-    if (st == QS_OK && shot_path != NULL && shot_path[0] != '\0') {
+    if (st == QS_OK && shot_path != NULL && shot_path[0] != '\0' && shot_frame == 0ul) {
         qs_write_screenshot(h, shot_path);
     }
     {
@@ -370,6 +437,17 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
                 fprintf(stderr, "QS_FBO name=%u w=%u h=%u color_tex=%u color_rb=%u depth_rb=%u alloc=%ux%u nonzero=%u\n",
                         fb->name, fb->width, fb->height, fb->color_texture, fb->color_rb, fb->depth_rb, fb->alloc_w, fb->alloc_h, fnz);
             }
+        }
+        {
+            uint32_t ddw = 0u, ddh = 0u, dnz = 0u, di2;
+            const uint8_t *dpix = qs_gles_default_pixels(&h->gles, &ddw, &ddh);
+            if (dpix != NULL) {
+                for (di2 = 0u; di2 < ddw * ddh; di2++) {
+                    const uint8_t *dpp = dpix + (size_t)di2 * 4u;
+                    if (dpp[0] || dpp[1] || dpp[2]) dnz++;
+                }
+            }
+            fprintf(stderr, "QS_DEFAULT w=%u h=%u nonzero=%u\n", ddw, ddh, dnz);
         }
         fprintf(stderr, "QS_VFS memory_files=%u\n", h->vfs.file_count);
         for (di = 0u; di < h->vfs.file_count && di < 64u; di++) {
