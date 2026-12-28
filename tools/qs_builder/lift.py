@@ -256,9 +256,13 @@ static LONG CALLBACK qs_crash_filter(EXCEPTION_POINTERS *ep) {
     HMODULE hm = NULL;
     char mod[300];
     uintptr_t base = 0;
+    uintptr_t fault = 0;
     if (en == NULL || en[0] == '\0' || ep == NULL) return EXCEPTION_CONTINUE_SEARCH;
     er = ep->ExceptionRecord;
     cx = ep->ContextRecord;
+    if (er->NumberParameters >= 2u) {
+        fault = (uintptr_t)er->ExceptionInformation[1];
+    }
     mod[0] = '\0';
     if (GetModuleHandleExA(0x00000004u | 0x00000002u, (LPCSTR)(uintptr_t)cx->Rip, &hm) && hm != NULL) {
         GetModuleFileNameA(hm, mod, (DWORD)sizeof mod);
@@ -275,8 +279,22 @@ static LONG CALLBACK qs_crash_filter(EXCEPTION_POINTERS *ep) {
             (void *)(uintptr_t)cx->Rsi, (void *)(uintptr_t)cx->Rdi,
             (void *)(uintptr_t)cx->R8, (void *)(uintptr_t)cx->R9,
             (void *)(uintptr_t)cx->R10, (void *)(uintptr_t)cx->R11,
-            (void *)(uintptr_t)cx->R12, (void *)(uintptr_t)cx->R13,
-            (void *)(uintptr_t)cx->R14, (void *)(uintptr_t)cx->R15);
+            (void *)(uintptr_t)cx->R12,             (void *)(uintptr_t)cx->R13, (void *)(uintptr_t)cx->R14,
+            (void *)(uintptr_t)cx->R15);
+    fprintf(stderr, "QS_CRASH_FAULT addr=%p params=%lu\n", (void *)fault,
+            (unsigned long)er->NumberParameters);
+    if (fault != 0u) {
+        MEMORY_BASIC_INFORMATION mbi;
+        memset(&mbi, 0, sizeof mbi);
+        if (VirtualQuery((LPCVOID)fault, &mbi, sizeof mbi) != 0u) {
+            fprintf(stderr, "QS_CRASH_MEM fault=%p base=%p allocbase=%p size=0x%llx state=0x%lx protect=0x%lx type=0x%lx\n",
+                    (void *)fault, mbi.BaseAddress, mbi.AllocationBase,
+                    (unsigned long long)mbi.RegionSize,
+                    (unsigned long)mbi.State, (unsigned long)mbi.Protect,
+                    (unsigned long)mbi.Type);
+        }
+    }
+    fflush(stderr);
     fflush(stderr);
     return EXCEPTION_CONTINUE_SEARCH;
 }
