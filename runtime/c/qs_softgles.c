@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern volatile unsigned long g_host_frame_index;
+
 #define SOFT_MAX_PIXELS (64u * 1024u * 1024u)
 #define SOFT_MAX_VARYINGS 24u
 #define SOFT_MAX_VERTICES (1u << 20)
@@ -99,6 +101,88 @@ static int is_enabled(const QsGles *g, uint32_t cap) {
     for (i = 0u; i < g->enabled_count; i++) {
         if (g->enabled[i] == cap) {
             return 1;
+        }
+    }
+    return 0;
+}
+
+/* Diagnostic draw filter: QS_SKIP_DRAW_BEFORE=<frame> skips every draw in
+ * earlier frames; QS_ONLY_PROG=<comma list> restricts rasterization to the
+ * listed program names. Both are opt-in traces, off by default. */
+static int soft_draw_filter(uint32_t name) {
+    static int init = 0;
+    static unsigned long skip_before = 0ul;
+    static uint32_t allow[64];
+    static int allow_n = -1;
+    if (!init) {
+        const char *sb = getenv("QS_SKIP_DRAW_BEFORE");
+        const char *op = getenv("QS_ONLY_PROG");
+        init = 1;
+        if (sb != NULL && sb[0] != '\0') {
+            skip_before = strtoul(sb, NULL, 0);
+        }
+        if (op != NULL && op[0] != '\0') {
+            allow_n = 0;
+            while (*op != '\0' && allow_n < 64) {
+                char *end = NULL;
+                unsigned long v = strtoul(op, &end, 0);
+                if (end == op) {
+                    break;
+                }
+                allow[allow_n++] = (uint32_t)v;
+                op = end;
+                while (*op == ',' || *op == ' ') {
+                    op++;
+                }
+            }
+        }
+    }
+    if (skip_before != 0ul &&
+        (unsigned long)g_host_frame_index < skip_before) {
+        return 1;
+    }
+    if (allow_n >= 0) {
+        int i;
+        for (i = 0; i < allow_n; i++) {
+            if (allow[i] == name) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static int soft_trace_frame_ok(void) {
+    static int init = 0;
+    static unsigned long from = 0ul;
+    if (!init) {
+        const char *e = getenv("QS_TRACE_DRAW_FROM");
+        init = 1;
+        if (e != NULL && e[0] != '\0') {
+            from = strtoul(e, NULL, 0);
+        }
+    }
+    return (unsigned long)g_host_frame_index >= from;
+}
+
+static int soft_trace_name_wanted(uint32_t name) {
+    const char *tn = getenv("QS_TRACE_DRAW_NAME");
+    if (tn == NULL || tn[0] == '\0') {
+        return name >= 100u;
+    }
+    while (*tn != '\0') {
+        char *end = NULL;
+        unsigned long v = strtoul(tn, &end, 0);
+        if (end != tn && (uint32_t)v == name) {
+            return 1;
+        }
+        if (end == tn) {
+            break;
+        }
+        tn = end;
+        while (*tn == ',' || *tn == ' ') {
+            tn++;
         }
     }
     return 0;
@@ -507,8 +591,45 @@ static int soft_sample_texture(void *ctx, int unit, float u, float v,
     if (!(u == u) || !(v == v)) {
         return -1;
     }
-    u = u - floorf(u);
-    v = v - floorf(v);
+    {
+        int nearest = (t->mag_filter == 0x2600u) ||
+                      (t->min_filter == 0x2600u ||
+                       t->min_filter == 0x2700u ||
+                       t->min_filter == 0x2702u);
+        if (t->wrap_s == 0x2901u) { /* GL_REPEAT */
+            u = u - floorf(u);
+        } else if (t->wrap_s == 0x8370u) { /* GL_MIRRORED_REPEAT */
+            float m = u - 2.0f * floorf(u * 0.5f);
+            u = m > 1.0f ? 2.0f - m : m;
+        } else { /* GL_CLAMP_TO_EDGE / GL_CLAMP */
+            u = u < 0.0f ? 0.0f : (u > 1.0f ? 1.0f : u);
+        }
+        if (t->wrap_t == 0x2901u) {
+            v = v - floorf(v);
+        } else if (t->wrap_t == 0x8370u) {
+            float m = v - 2.0f * floorf(v * 0.5f);
+            v = m > 1.0f ? 2.0f - m : m;
+        } else {
+            v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+        }
+        if (nearest) {
+            int nx = (int)floorf(u * w);
+            int ny = (int)floorf(v * h);
+            uint32_t c;
+            if (nx < 0) nx = 0;
+            if (nx >= (int)t->width) nx = (int)t->width - 1;
+            if (ny < 0) ny = 0;
+            if (ny >= (int)t->height) ny = (int)t->height - 1;
+            {
+                const uint8_t *p =
+                    t->rgba + ((size_t)(uint32_t)ny * t->width + (uint32_t)nx) * 4u;
+                for (c = 0u; c < 4u; c++) {
+                    out[c] = (float)p[c] / 255.0f;
+                }
+            }
+            return 0;
+        }
+    }
     fx = u * w - 0.5f;
     fy = v * h - 0.5f;
     if (fx <= 0.0f) {
@@ -750,14 +871,11 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
     {
         static int dbg_trace = -1;
         static int dbg_tris = 0;
-        const char *dbg_name_env = getenv("QS_TRACE_DRAW_NAME");
-        int dbg_name = dbg_name_env != NULL && dbg_name_env[0] != '\0'
-                           ? (uint32_t)strtoul(dbg_name_env, NULL, 0) == p->name
-                           : (p->name >= 100u);
+        int dbg_name = soft_trace_name_wanted(p->name);
         if (dbg_trace < 0) {
             dbg_trace = getenv("QS_TRACE_DRAW") != NULL ? 1 : 0;
         }
-        if (dbg_trace && dbg_name && dbg_tris < 96) {
+        if (dbg_trace && dbg_name && soft_trace_frame_ok() && dbg_tris < 96) {
             dbg_tris++;
             fprintf(stderr, "QSDRAW tri name=%u attrs=%u nv=%u idx=%u,%u,%u\n",
                     p->name, attr_count, nv, idx[0], idx[1], idx[2]);
@@ -782,11 +900,8 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
         ex.attrib_values = attrib4;
         ex.varyings = vvar[v];
         rc = qs_glsl_run_vertex(p->glsl, &ex, pos[v]);
-        if (getenv("QS_TRACE_DRAW") != NULL &&
-            ((getenv("QS_TRACE_DRAW_NAME") != NULL &&
-              getenv("QS_TRACE_DRAW_NAME")[0] != '\0')
-                 ? (uint32_t)strtoul(getenv("QS_TRACE_DRAW_NAME"), NULL, 0) == p->name
-                 : p->name >= 100u)) {
+        if (getenv("QS_TRACE_DRAW") != NULL && soft_trace_frame_ok() &&
+            soft_trace_name_wanted(p->name)) {
             if (p->uniform_values != NULL) {
                 int ui;
                 fprintf(stderr, "QSDRAW U");
@@ -853,11 +968,8 @@ static void shade_triangle(QsGles *g, SoftTarget *t, QsGlProgram *p,
     }
     area = (sx[1] - sx[0]) * (sy[2] - sy[0]) -
            (sx[2] - sx[0]) * (sy[1] - sy[0]);
-    if (getenv("QS_TRACE_DRAW") != NULL &&
-        ((getenv("QS_TRACE_DRAW_NAME") != NULL &&
-          getenv("QS_TRACE_DRAW_NAME")[0] != '\0')
-             ? (uint32_t)strtoul(getenv("QS_TRACE_DRAW_NAME"), NULL, 0) == p->name
-             : p->name >= 100u)) {
+    if (getenv("QS_TRACE_DRAW") != NULL && soft_trace_frame_ok() &&
+        soft_trace_name_wanted(p->name)) {
         fprintf(stderr, "QSDRAW screen s0=%.2f,%.2f,%.2f s1=%.2f,%.2f,%.2f s2=%.2f,%.2f,%.2f area=%.3f viewport=%.0f,%.0f,%.0f,%.0f cull=%d\n",
                 sx[0], sy[0], sz[0], sx[1], sy[1], sz[1],
                 sx[2], sy[2], sz[2], area, vx, vy, vw, vh, use_cull);
@@ -1264,6 +1376,130 @@ static void soft_trace_uniform(const QsGlProgram *p, const char *name,
     }
 }
 
+static int soft_trace_box_match(const char *spec, uint32_t name) {
+    const char *s = spec;
+    if (s == NULL || s[0] == '\0') {
+        return 0;
+    }
+    if (strcmp(s, "all") == 0) {
+        return 1;
+    }
+    while (*s != '\0') {
+        char *end = NULL;
+        unsigned long want = strtoul(s, &end, 0);
+        if (end == s) {
+            break;
+        }
+        if ((uint32_t)want == name) {
+            return 1;
+        }
+        s = end;
+        while (*s == ',' || *s == ';' || *s == ' ') {
+            s++;
+        }
+    }
+    return 0;
+}
+
+static void soft_print_box(QsGles *g, QsGlProgram *p, QsGlslExec *base_ex,
+                           uint32_t mode, const uint32_t *idx, uint32_t count,
+                           const uint8_t *before, const SoftTarget *t,
+                           uint32_t nz_before) {
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+    float cmin[4] = {1e30f, 1e30f, 1e30f, 1e30f};
+    float cmax[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
+    uint32_t vcount = count < 4096u ? count : 4096u;
+    uint32_t attr_count = qs_glsl_attrib_count(p->glsl);
+    uint32_t nv = qs_glsl_varying_count(p->glsl);
+    int ci = qs_glsl_attrib_index(p->glsl, "Color0");
+    uint32_t v, a, u;
+    if (nv > SOFT_MAX_VARYINGS) {
+        nv = SOFT_MAX_VARYINGS;
+    }
+    for (v = 0u; v < vcount; v++) {
+        float attrib4[QS_GLES_MAX_ATTRIBS * 4u];
+        float varybuf[SOFT_MAX_VARYINGS * 4u];
+        float pos[4];
+        QsGlslExec ex = *base_ex;
+        memset(attrib4, 0, sizeof attrib4);
+        memset(varybuf, 0, sizeof varybuf);
+        for (a = 0u; a < attr_count && a < QS_GLES_MAX_ATTRIBS; a++) {
+            if (fetch_attrib(g, a, idx[v], attrib4 + a * 4u) != 0) {
+                attrib4[a * 4u + 0u] = 0.0f;
+                attrib4[a * 4u + 1u] = 0.0f;
+                attrib4[a * 4u + 2u] = 0.0f;
+                attrib4[a * 4u + 3u] = 1.0f;
+            }
+        }
+        ex.attrib_values = attrib4;
+        ex.varyings = varybuf;
+        if (qs_glsl_run_vertex(p->glsl, &ex, pos) == 0 && pos[3] > 1e-7f) {
+            float sx = (float)g->viewport[0] +
+                       (pos[0] / pos[3] * 0.5f + 0.5f) * (float)g->viewport[2];
+            float sy = (float)g->viewport[1] +
+                       (pos[1] / pos[3] * 0.5f + 0.5f) * (float)g->viewport[3];
+            if (sx < x0) x0 = sx;
+            if (sy < y0) y0 = sy;
+            if (sx > x1) x1 = sx;
+            if (sy > y1) y1 = sy;
+        }
+        if (ci >= 0) {
+            float c[4];
+            if (fetch_attrib(g, (uint32_t)ci, idx[v], c) == 0) {
+                int k;
+                for (k = 0; k < 4; k++) {
+                    if (c[k] < cmin[k]) cmin[k] = c[k];
+                    if (c[k] > cmax[k]) cmax[k] = c[k];
+                }
+            }
+        }
+    }
+    {
+        uint32_t changed = 0u, bx0 = 0xFFFFFFFFu, by0 = 0xFFFFFFFFu;
+        uint32_t bx1 = 0u, by1 = 0u, nz_after = 0u;
+        uint32_t total = (uint32_t)t->w * (uint32_t)t->h, pi;
+        for (pi = 0u; pi < total; pi++) {
+            const uint8_t *a2 = before + (size_t)pi * 4u;
+            const uint8_t *b2 = t->color + (size_t)pi * 4u;
+            if (a2[0] != b2[0] || a2[1] != b2[1] || a2[2] != b2[2]) {
+                uint32_t px = pi % (uint32_t)t->w, py = pi / (uint32_t)t->w;
+                changed++;
+                if (px < bx0) bx0 = px;
+                if (px > bx1) bx1 = px;
+                if (py < by0) by0 = py;
+                if (py > by1) by1 = py;
+            }
+            if (b2[0] != 0u || b2[1] != 0u || b2[2] != 0u) {
+                nz_after++;
+            }
+        }
+        fprintf(stderr, "QS_BOX name=%u mode=0x%x count=%u vbox=%.1f,%.1f,%.1f,%.1f vcol=%.2f,%.2f,%.2f,%.2f..%.2f,%.2f,%.2f,%.2f chg=%u cbox=%d,%d,%d,%d nz=%u->%u",
+                (unsigned)p->name, (unsigned)mode, (unsigned)count,
+                (double)x0, (double)y0, (double)x1, (double)y1,
+                (double)cmin[0], (double)cmin[1], (double)cmin[2], (double)cmin[3],
+                (double)cmax[0], (double)cmax[1], (double)cmax[2], (double)cmax[3],
+                (unsigned)changed,
+                changed ? (int)bx0 : -1, changed ? (int)by0 : -1,
+                changed ? (int)bx1 : -1, changed ? (int)by1 : -1,
+                (unsigned)nz_before, (unsigned)nz_after);
+    }
+    for (u = 0u; u < qs_glsl_uniform_count(p->glsl); u++) {
+        const char *nm = qs_glsl_uniform_name(p->glsl, u);
+        if (nm == NULL || strstr(nm, "Matrix") != NULL ||
+            strstr(nm, "matrix") != NULL) {
+            continue;
+        }
+        if (p->uniform_values != NULL) {
+            fprintf(stderr, " %s=%.3f,%.3f,%.3f,%.3f", nm,
+                    (double)p->uniform_values[u * 16u + 0u],
+                    (double)p->uniform_values[u * 16u + 1u],
+                    (double)p->uniform_values[u * 16u + 2u],
+                    (double)p->uniform_values[u * 16u + 3u]);
+        }
+    }
+    fprintf(stderr, "\n");
+}
+
 static int soft_draw_indices(QsGles *g, uint32_t mode, const uint32_t *idx,
                              uint32_t count) {
     SoftTarget t;
@@ -1271,8 +1507,14 @@ static int soft_draw_indices(QsGles *g, uint32_t mode, const uint32_t *idx,
     QsGlslExec base_ex;
     uint32_t i, triangles = 0u;
     int trace_sum;
+    int trace_box = 0;
+    uint8_t *box_before = NULL;
     uint32_t nz_before = 0u, frag_before = 0u, tex0, tex1;
     if (g == NULL || g->soft == NULL) {
+        return QS_OK;
+    }
+    p = qs_gles_program_mut(g, g->current_program);
+    if (p != NULL && soft_draw_filter(p->name)) {
         return QS_OK;
     }
     if (!target_acquire(g, &t)) {
@@ -1284,10 +1526,21 @@ static int soft_draw_indices(QsGles *g, uint32_t mode, const uint32_t *idx,
         target_sync(g, &t);
         return QS_OK;
     }
-    trace_sum = getenv("QS_TRACE_DRAW_SUM") != NULL;
-    if (trace_sum) {
+    trace_sum = getenv("QS_TRACE_DRAW_SUM") != NULL && soft_trace_frame_ok();
+    trace_box = soft_trace_box_match(getenv("QS_TRACE_DRAW_BOX"), p->name) &&
+                soft_trace_frame_ok();
+    if (trace_sum || trace_box) {
         nz_before = soft_count_nonzero(&t);
+    }
+    if (trace_sum) {
         frag_before = g->soft->fragments;
+    }
+    if (trace_box && t.color != NULL) {
+        size_t nb = (size_t)t.w * (size_t)t.h * 4u;
+        box_before = (uint8_t *)malloc(nb);
+        if (box_before != NULL) {
+            memcpy(box_before, t.color, nb);
+        }
     }
     memset(&base_ex, 0, sizeof base_ex);
     base_ex.uniform_values = p->uniform_values;
@@ -1377,6 +1630,10 @@ static int soft_draw_indices(QsGles *g, uint32_t mode, const uint32_t *idx,
     }
     (void)triangles;
     target_sync(g, &t);
+    if (trace_box && box_before != NULL) {
+        soft_print_box(g, p, &base_ex, mode, idx, count, box_before, &t, nz_before);
+        free(box_before);
+    }
     if (trace_sum) {
         uint32_t nz_after = soft_count_nonzero(&t);
         tex0 = g->bound_textures[0] != 0u ? g->bound_textures[0] : g->bound_texture;
@@ -1389,6 +1646,12 @@ static int soft_draw_indices(QsGles *g, uint32_t mode, const uint32_t *idx,
                 (unsigned)tex0, (unsigned)tex1,
                 is_enabled(g, GL_BLEND), is_enabled(g, GL_DEPTH_TEST),
                 is_enabled(g, GL_SCISSOR_TEST), is_enabled(g, GL_CULL_FACE));
+        {
+            const QsGlFramebuffer *fbp =
+                qs_gles_find_framebuffer(g, g->bound_framebuffer);
+            fprintf(stderr, " fbtex=%u",
+                    fbp != NULL ? (unsigned)fbp->color_texture : 0u);
+        }
         {
             const QsGlTexture *tx = qs_gles_find_texture(g, tex0);
             if (tx != NULL) {
@@ -1408,6 +1671,7 @@ static int soft_draw_indices(QsGles *g, uint32_t mode, const uint32_t *idx,
         }
         soft_trace_uniform(p, "matWorldViewProjection", 16u);
         soft_trace_uniform(p, "WorldViewProjectionMatrix", 16u);
+        soft_trace_uniform(p, "TexMat", 16u);
         soft_trace_uniform(p, "Object_Alpha", 4u);
         soft_trace_uniform(p, "ToneGain", 4u);
         soft_trace_uniform(p, "ToneOffset", 4u);

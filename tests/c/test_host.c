@@ -105,9 +105,44 @@ static int range_entry_calls = 0;
 static int range_resume_calls = 0;
 static int leaf_calls = 0;
 
+static QsHost *g_cb_host = NULL;
+static int render_cb_calls = 0;
+static uint32_t render_cb_sum_frames = 0u;
+static uint32_t render_cb_last_user = 0u;
+static uint32_t render_cb_last_frames = 0u;
+static uint32_t render_cb_last_bytes = 0u;
+static uint32_t render_cb_last_channels = 0u;
+static uint32_t render_cb_last_nbuf = 0u;
+static int render_cb_bad = 0;
+
 static void leaf_fn(QsCpu *cpu) {
     leaf_calls++;
     cpu->r[15] = cpu->r[14] & ~1u;
+}
+
+static void render_cb_fn(QsCpu *cpu) {
+    uint32_t frames = 0u, list = 0u, nbuf = 0u, ch = 0u, bytes = 0u;
+    uint32_t data = 0u;
+    render_cb_calls++;
+    render_cb_last_user = cpu->r[0];
+    if (g_cb_host != NULL) {
+        (void)qs_mem_read32(&g_cb_host->mem, cpu->r[13] + 0u, &frames);
+        (void)qs_mem_read32(&g_cb_host->mem, cpu->r[13] + 4u, &list);
+        (void)qs_mem_read32(&g_cb_host->mem, list + 0u, &nbuf);
+        (void)qs_mem_read32(&g_cb_host->mem, list + 4u, &ch);
+        (void)qs_mem_read32(&g_cb_host->mem, list + 8u, &bytes);
+        (void)qs_mem_read32(&g_cb_host->mem, list + 12u, &data);
+        if (nbuf != 1u || ch == 0u || ch > 8u || data == 0u) {
+            render_cb_bad = 1;
+        }
+    }
+    render_cb_last_frames = frames;
+    render_cb_last_channels = ch;
+    render_cb_last_bytes = bytes;
+    render_cb_last_nbuf = nbuf;
+    render_cb_sum_frames += frames;
+    cpu->r[0] = 0x42u;
+    cpu->r[15] = 0u;
 }
 
 static void range_fn(QsCpu *cpu) {
@@ -399,6 +434,20 @@ int main(void) {
         t = qs_threads_at(0);
         CHECK(t != NULL && t->cpu.r[15] == 0x1600u &&
               t->cpu.r[0] == 0x41u && t->stack_base == QS_THREAD_STACK_BASE);
+        {
+            uint32_t dtid = 0u;
+            QsGuestThread *dt;
+            qs_threads_reset(&h.mem);
+            CHECK(qs_threads_create_dispatch(&h.mem, 0x1700u, 0x11u, 0x22u,
+                                             0x33u, &dtid) == QS_OK);
+            dt = qs_threads_at(0);
+            CHECK(dt != NULL && dt->cpu.r[15] == 0x1700u &&
+                  dt->cpu.r[0] == 0x11u && dt->cpu.r[1] == 0x22u &&
+                  dt->cpu.r[2] == 0x33u && dt->cpu.r[14] == 0u);
+            qs_threads_reset(&h.mem);
+            CHECK(qs_threads_create(&h.mem, 0x1600u, 0x41u, &tid) == QS_OK);
+            t = qs_threads_at(0);
+        }
         CHECK(qs_dispatch_register(&h.dispatch, 0x1600u, thread_start_fn) ==
               QS_OK);
         qs_threads_set_current((int)tid);
@@ -411,6 +460,54 @@ int main(void) {
         CHECK(qs_host_frame(&h, 7u, &fs) == QS_OK);
         CHECK(thread_start_calls == 1 && thread_start_arg == 0x41u);
         CHECK(qs_threads_active() == 0);
+    }
+
+    /* Default guest AudioUnit render callback pumping: 1000 ms at 44.1 kHz
+     * delivers 44100 frames in <=4096-frame 16-bit stereo buffers. */
+    {
+        uint32_t calls_before = h.audio_cb_calls;
+        uint64_t frames_before = h.audio_cb_frames_total;
+        CHECK(qs_dispatch_register(&h.dispatch, 0x1800u, render_cb_fn) ==
+              QS_OK);
+        g_cb_host = &h;
+        h.audio.started = 1;
+        h.audio.render_callback = 0x1800u;
+        h.audio.render_user = 0x1234u;
+        h.audio.stream_sample_rate = 44100u;
+        h.audio.stream_channels = 2u;
+        h.audio.stream_bytes_per_frame = 4u;
+        h.audio.stream_bits_per_channel = 16u;
+        h.audio.stream_format_valid = 1u;
+        render_cb_calls = 0;
+        render_cb_sum_frames = 0u;
+        render_cb_bad = 0;
+        memset(&fs, 0, sizeof fs);
+        CHECK(qs_host_frame(&h, 1007u, &fs) == QS_OK);
+        CHECK(render_cb_calls == 11);
+        CHECK(render_cb_sum_frames == 44100u);
+        CHECK(h.audio_cb_calls - calls_before == 11u);
+        CHECK(h.audio_cb_frames_total - frames_before == 44100u);
+        CHECK(render_cb_bad == 0);
+        CHECK(render_cb_last_user == 0x1234u);
+        CHECK(render_cb_last_nbuf == 1u);
+        CHECK(render_cb_last_channels == 2u);
+        CHECK(render_cb_last_frames == 3140u);
+        CHECK(render_cb_last_bytes == 12560u);
+        /* Stream format drives callback frame count and buffer stride. */
+        render_cb_calls = 0;
+        render_cb_sum_frames = 0u;
+        h.audio.stream_sample_rate = 22050u;
+        h.audio.stream_channels = 1u;
+        h.audio.stream_bytes_per_frame = 2u;
+        memset(&fs, 0, sizeof fs);
+        CHECK(qs_host_frame(&h, 2007u, &fs) == QS_OK);
+        CHECK(render_cb_calls == 6);
+        CHECK(render_cb_sum_frames == 22050u);
+        CHECK(render_cb_last_channels == 1u);
+        CHECK(render_cb_last_frames == 1570u);
+        CHECK(render_cb_last_bytes == 3140u);
+        h.audio.started = 0;
+        g_cb_host = NULL;
     }
 
     qs_host_destroy(&h);

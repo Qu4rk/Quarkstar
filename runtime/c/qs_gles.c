@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern volatile unsigned long g_host_frame_index;
+
 #define GL_ARRAY_BUFFER 0x8892u
 #define GL_ELEMENT_ARRAY_BUFFER 0x8893u
 
@@ -262,6 +264,10 @@ static QsGlTexture *ensure_texture(QsGles *g, uint32_t name) {
             memset(t, 0, sizeof *t);
             t->used = 1;
             t->name = name;
+            t->wrap_s = 0x2901u; /* GL_REPEAT */
+            t->wrap_t = 0x2901u;
+            t->min_filter = 0x2601u; /* GL_LINEAR */
+            t->mag_filter = 0x2601u;
             return t;
         }
     }
@@ -645,6 +651,57 @@ QsGlRenderbuffer *qs_gles_renderbuffer_mut(QsGles *g, uint32_t name) {
     return find_renderbuffer(g, name);
 }
 
+int qs_gles_readback_rgba(QsGles *g, uint32_t fbo_name, uint32_t x,
+                          uint32_t y, uint32_t width, uint32_t height,
+                          uint8_t *out, uint32_t out_size) {
+    uint64_t bytes;
+    if (g == NULL || out == NULL || width == 0u || height == 0u) {
+        return QS_ERR_ARG;
+    }
+    bytes = (uint64_t)width * (uint64_t)height * 4u;
+    if (bytes > (uint64_t)out_size) {
+        return QS_ERR_ARG;
+    }
+    if (g->real_active && g->real.bind_framebuffer != NULL &&
+        g->real.read_pixels != NULL) {
+        uint32_t rf = 0u, restore = 0u;
+        if (fbo_name != 0u) {
+            const QsGlFramebuffer *f = find_framebuffer(g, fbo_name);
+            if (f == NULL || f->real_name == 0u) {
+                return QS_ERR_NOT_FOUND;
+            }
+            rf = f->real_name;
+        }
+        if (g->bound_framebuffer != 0u) {
+            const QsGlFramebuffer *b = find_framebuffer(g, g->bound_framebuffer);
+            if (b != NULL) {
+                restore = b->real_name;
+            }
+        }
+        g->real.bind_framebuffer(0x8D40u, rf);
+        g->real.read_pixels((int)x, (int)y, (int)width, (int)height, 0x1908u,
+                            0x1401u, out);
+        g->real.bind_framebuffer(0x8D40u, restore);
+        return QS_OK;
+    }
+    if (fbo_name != 0u) {
+        const QsGlFramebuffer *f = find_framebuffer(g, fbo_name);
+        uint32_t row;
+        if (f == NULL || f->color == NULL || f->width < x + width ||
+            f->height < y + height) {
+            return QS_ERR_NOT_FOUND;
+        }
+        for (row = 0u; row < height; row++) {
+            const uint8_t *src = f->color +
+                ((size_t)(y + row) * f->width + x) * 4u;
+            memcpy(out + (size_t)row * width * 4u, src,
+                   (size_t)width * 4u);
+        }
+        return QS_OK;
+    }
+    return QS_ERR_UNSUPPORTED;
+}
+
 /* ------------------------------------------------------------------ */
 /* No-op state shims (still counted)                                   */
 /* ------------------------------------------------------------------ */
@@ -677,9 +734,12 @@ static int gles_get_string(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         }
     }
     if (g->real_active && g->real.get_string != NULL) {
-        const unsigned char *rs = g->real.get_string(pname);
-        if (rs != NULL) {
-            text = (const char *)rs;
+        const int shim_strings = getenv("QS_GL_SHIM_STRINGS") != NULL ? 1 : 0;
+        if (!shim_strings || text[0] == '\0') {
+            const unsigned char *rs = g->real.get_string(pname);
+            if (rs != NULL) {
+                text = (const char *)rs;
+            }
         }
     }
     if (getenv("QS_TRACE_GL") != NULL && pname == 0x1F03u) {
@@ -2309,6 +2369,27 @@ static int gles_unmap_buffer(void *user, QsCpu *cpu, QsGuestMemory *mem) {
 /* Textures, renderbuffers, framebuffers                               */
 /* ------------------------------------------------------------------ */
 
+static uint8_t *gles_expand_luminance(const uint8_t *src, uint32_t n,
+                                      int has_alpha) {
+    uint8_t *out;
+    uint32_t i;
+    if (src == NULL || n == 0u) {
+        return NULL;
+    }
+    out = (uint8_t *)calloc((size_t)n, 4u);
+    if (out == NULL) {
+        return NULL;
+    }
+    for (i = 0u; i < n; i++) {
+        uint8_t lum = src[has_alpha ? i * 2u : i];
+        out[i * 4u + 0u] = lum;
+        out[i * 4u + 1u] = lum;
+        out[i * 4u + 2u] = lum;
+        out[i * 4u + 3u] = has_alpha ? src[i * 2u + 1u] : 255u;
+    }
+    return out;
+}
+
 static int gles_tex_image_2d(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsGles *g = (QsGles *)user;
     uint32_t internal_format = cpu->r[2];
@@ -2354,6 +2435,23 @@ static int gles_tex_image_2d(void *user, QsCpu *cpu, QsGuestMemory *mem) {
                         upload_type = 0x1401u;
                         internal_format = 0x1908u;
                     }
+                } else if (type == 0x1401u &&
+                           (format == 0x1909u || format == 0x190Au) &&
+                           bytes64 * 4u <= QS_GLES_MAX_PIXELS &&
+                           bytes64 > 0u) {
+                    uint32_t n = (uint32_t)bytes64;
+                    uint32_t src_bytes = format == 0x190Au ? n * 2u : n;
+                    uint8_t *lum = guest_copy(mem, pixels, src_bytes);
+                    if (lum != NULL) {
+                        tmp = gles_expand_luminance(lum, n,
+                                                    format == 0x190Au);
+                        free(lum);
+                        if (tmp != NULL) {
+                            upload_format = 0x1908u;
+                            upload_type = 0x1401u;
+                            internal_format = 0x1908u;
+                        }
+                    }
                 }
             }
             if (tmp != NULL) {
@@ -2395,51 +2493,62 @@ static int gles_tex_image_2d(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         t->type = type;
         t->compressed = 0;
         t->bytes = bytes64 <= QS_GLES_MAX_PIXELS ? width * height * 4u : 0u;
-        if (pixels != 0u && bytes64 <= QS_GLES_MAX_PIXELS &&
-            type == 0x1401u &&
-            (format == 0x1908u || format == 0x1907u || format == 0x1906u)) {
+        if (bytes64 <= QS_GLES_MAX_PIXELS && width > 0u && height > 0u) {
             uint8_t *rgba = (uint8_t *)calloc((size_t)bytes64, 1u);
             if (rgba != NULL) {
                 uint32_t i, n = width * height;
-                if (format == 0x1908u) {
-                    if (qs_mem_read(mem, pixels, rgba, (uint32_t)bytes64) ==
-                        QS_OK) {
-                        t->rgba = rgba;
-                        t->rgba_len = (uint32_t)bytes64;
-                        t->decoded_format = 0x1908u;
-                    } else {
-                        free(rgba);
-                    }
-                } else if (format == 0x1907u) {
-                    uint8_t *rgb = (uint8_t *)malloc((size_t)n * 3u);
-                    if (rgb != NULL &&
-                        qs_mem_read(mem, pixels, rgb, n * 3u) == QS_OK) {
-                        for (i = 0u; i < n; i++) {
-                            rgba[i * 4u + 0u] = rgb[i * 3u + 0u];
-                            rgba[i * 4u + 1u] = rgb[i * 3u + 1u];
-                            rgba[i * 4u + 2u] = rgb[i * 3u + 2u];
-                            rgba[i * 4u + 3u] = 255u;
+                int decoded = 0;
+                if (pixels == 0u) {
+                    decoded = 1; /* zero-filled storage for glTexSubImage2D */
+                } else if (type == 0x1401u) {
+                    if (format == 0x1908u) {
+                        decoded = qs_mem_read(mem, pixels, rgba,
+                                              (uint32_t)bytes64) == QS_OK;
+                    } else if (format == 0x1907u) {
+                        uint8_t *rgb = (uint8_t *)malloc((size_t)n * 3u);
+                        if (rgb != NULL &&
+                            qs_mem_read(mem, pixels, rgb, n * 3u) == QS_OK) {
+                            for (i = 0u; i < n; i++) {
+                                rgba[i * 4u + 0u] = rgb[i * 3u + 0u];
+                                rgba[i * 4u + 1u] = rgb[i * 3u + 1u];
+                                rgba[i * 4u + 2u] = rgb[i * 3u + 2u];
+                                rgba[i * 4u + 3u] = 255u;
+                            }
+                            decoded = 1;
                         }
-                        t->rgba = rgba;
-                        t->rgba_len = (uint32_t)bytes64;
-                        t->decoded_format = 0x1908u;
-                    } else {
-                        free(rgba);
+                        free(rgb);
+                    } else if (format == 0x1906u) {
+                        uint8_t *alpha = (uint8_t *)malloc((size_t)n);
+                        if (alpha != NULL &&
+                            qs_mem_read(mem, pixels, alpha, n) == QS_OK) {
+                            for (i = 0u; i < n; i++) {
+                                rgba[i * 4u + 3u] = alpha[i];
+                            }
+                            decoded = 1;
+                        }
+                        free(alpha);
+                    } else if (format == 0x1909u || format == 0x190Au) {
+                        uint32_t src_bytes = format == 0x190Au ? n * 2u : n;
+                        uint8_t *lum = (uint8_t *)malloc(src_bytes);
+                        if (lum != NULL &&
+                            qs_mem_read(mem, pixels, lum, src_bytes) == QS_OK) {
+                            uint8_t *expanded = gles_expand_luminance(
+                                lum, n, format == 0x190Au);
+                            if (expanded != NULL) {
+                                memcpy(rgba, expanded, bytes64);
+                                free(expanded);
+                                decoded = 1;
+                            }
+                        }
+                        free(lum);
                     }
-                    free(rgb);
+                }
+                if (decoded) {
+                    t->rgba = rgba;
+                    t->rgba_len = (uint32_t)bytes64;
+                    t->decoded_format = 0x1908u;
                 } else {
-                    uint8_t *alpha = (uint8_t *)malloc((size_t)n);
-                    if (alpha != NULL && qs_mem_read(mem, pixels, alpha, n) == QS_OK) {
-                        for (i = 0u; i < n; i++) {
-                            rgba[i * 4u + 3u] = alpha[i];
-                        }
-                        t->rgba = rgba;
-                        t->rgba_len = (uint32_t)bytes64;
-                        t->decoded_format = 0x1908u;
-                    } else {
-                        free(rgba);
-                    }
-                    free(alpha);
+                    free(rgba);
                 }
             }
         }
@@ -2585,11 +2694,36 @@ static int gles_tex_sub_image_2d(void *user, QsCpu *cpu, QsGuestMemory *mem) {
                 }
                 free(row_buf);
             }
+        } else if (format == 0x1909u || format == 0x190Au) {
+            uint32_t channels = format == 0x190Au ? 2u : 1u;
+            uint8_t *row_buf = (uint8_t *)malloc((size_t)width * channels);
+            if (row_buf != NULL) {
+                for (row = 0u; row < height; row++) {
+                    uint32_t col;
+                    uint8_t *dst = t->rgba +
+                        ((size_t)(yoff + row) * t->width + xoff) * 4u;
+                    if (qs_mem_read(mem, pixels + row * width * channels,
+                                    row_buf, width * channels) != QS_OK) {
+                        break;
+                    }
+                    for (col = 0u; col < width; col++) {
+                        uint8_t lum = row_buf[col * channels];
+                        dst[col * 4u + 0u] = lum;
+                        dst[col * 4u + 1u] = lum;
+                        dst[col * 4u + 2u] = lum;
+                        dst[col * 4u + 3u] = format == 0x190Au
+                                                   ? row_buf[col * 2u + 1u]
+                                                   : 255u;
+                    }
+                }
+                free(row_buf);
+            }
         }
     }
     if (g->real_active && g->real.tex_sub_image_2d != NULL &&
         pixels != 0u && type == 0x1401u &&
-        (format == 0x1908u || format == 0x1907u || format == 0x1906u)) {
+        (format == 0x1908u || format == 0x1907u || format == 0x1906u ||
+         format == 0x1909u || format == 0x190Au)) {
         uint32_t rn = real_ensure_texture(g, g->bound_texture);
         uint32_t upload_format = format;
         uint64_t bytes64 = (uint64_t)width * (uint64_t)height *
@@ -2610,6 +2744,36 @@ static int gles_tex_sub_image_2d(void *user, QsCpu *cpu, QsGuestMemory *mem) {
                         }
                         for (col = 0u; col < width; col++) {
                             tmp[(row * width + col) * 4u + 3u] = row_buf[col];
+                        }
+                    }
+                    upload_format = 0x1908u;
+                } else {
+                    free(tmp);
+                    tmp = NULL;
+                }
+                free(row_buf);
+            } else if (format == 0x1909u || format == 0x190Au) {
+                uint32_t channels = format == 0x190Au ? 2u : 1u;
+                uint64_t src_bytes = (uint64_t)width * (uint64_t)height * channels;
+                uint8_t *row_buf = (uint8_t *)malloc((size_t)width * channels);
+                tmp = (uint8_t *)calloc((size_t)bytes64, 1u);
+                if (tmp != NULL && row_buf != NULL &&
+                    src_bytes <= QS_GLES_MAX_PIXELS) {
+                    uint32_t row;
+                    for (row = 0u; row < height; row++) {
+                        uint32_t col;
+                        if (qs_mem_read(mem, pixels + row * width * channels,
+                                        row_buf, width * channels) != QS_OK) {
+                            break;
+                        }
+                        for (col = 0u; col < width; col++) {
+                            uint8_t lum = row_buf[col * channels];
+                            tmp[(row * width + col) * 4u + 0u] = lum;
+                            tmp[(row * width + col) * 4u + 1u] = lum;
+                            tmp[(row * width + col) * 4u + 2u] = lum;
+                            tmp[(row * width + col) * 4u + 3u] =
+                                format == 0x190Au ? row_buf[col * 2u + 1u]
+                                                  : 255u;
                         }
                     }
                     upload_format = 0x1908u;
@@ -2817,11 +2981,40 @@ static int gles_scissor(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     return QS_OK;
 }
 
+static void gles_store_tex_parameter(QsGles *g, uint32_t pname, uint32_t value) {
+    QsGlTexture *t = find_texture(g, g->bound_texture);
+    if (t == NULL) {
+        return;
+    }
+    switch (pname) {
+    case 0x2800u: /* GL_TEXTURE_MAG_FILTER */
+        t->mag_filter = value;
+        break;
+    case 0x2801u: /* GL_TEXTURE_MIN_FILTER */
+        t->min_filter = value;
+        break;
+    case 0x2802u: /* GL_TEXTURE_WRAP_S */
+        t->wrap_s = value;
+        break;
+    case 0x2803u: /* GL_TEXTURE_WRAP_T */
+        t->wrap_t = value;
+        break;
+    default:
+        break;
+    }
+}
+
 static int gles_tex_parameter_i(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsGles *g = (QsGles *)user;
     (void)mem;
     g->import_calls++;
     g->state_calls++;
+    if (getenv("QS_TRACE_TEXPARAM") != NULL) {
+        fprintf(stderr, "QSTEXPARAM tex=%u pname=0x%x value=0x%x\n",
+                (unsigned)g->bound_texture, (unsigned)cpu->r[1],
+                (unsigned)cpu->r[2]);
+    }
+    gles_store_tex_parameter(g, cpu->r[1], cpu->r[2]);
     if (g->real_active && g->real.tex_parameter_i != NULL) {
         g->real.tex_parameter_i(cpu->r[0], cpu->r[1], (int)cpu->r[2]);
     }
@@ -2834,6 +3027,11 @@ static int gles_tex_parameter_f(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     (void)mem;
     g->import_calls++;
     g->state_calls++;
+    {
+        float f = getf(cpu->r[2]);
+        uint32_t iv = (uint32_t)(int32_t)f;
+        gles_store_tex_parameter(g, cpu->r[1], iv);
+    }
     if (g->real_active && g->real.tex_parameter_f != NULL) {
         g->real.tex_parameter_f(cpu->r[0], cpu->r[1], getf(cpu->r[2]));
     }
@@ -3234,6 +3432,28 @@ static uint32_t draw_elements_max_index(QsGles *g, QsGuestMemory *mem,
     return max_index;
 }
 
+static int gles_trace_name_wanted(uint32_t name) {
+    const char *tn = getenv("QS_TRACE_DRAW_NAME");
+    if (tn == NULL || tn[0] == '\0') {
+        return 0;
+    }
+    while (*tn != '\0') {
+        char *end = NULL;
+        unsigned long v = strtoul(tn, &end, 0);
+        if (end != tn && (uint32_t)v == name) {
+            return 1;
+        }
+        if (end == tn) {
+            break;
+        }
+        tn = end;
+        while (*tn == ',' || *tn == ' ') {
+            tn++;
+        }
+    }
+    return 0;
+}
+
 static int gles_draw_arrays(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsGles *g = (QsGles *)user;
     g->import_calls++;
@@ -3241,9 +3461,7 @@ static int gles_draw_arrays(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     g->draw_arrays_calls++;
     {
         QsGlProgram *tp = find_program(g, g->current_program);
-        const char *tn = getenv("QS_TRACE_DRAW_NAME");
-        if (tn != NULL && tn[0] != '\0' && tp != NULL &&
-            (uint32_t)strtoul(tn, NULL, 0) == tp->name) {
+        if (tp != NULL && gles_trace_name_wanted(tp->name)) {
             static int ring_dumps = 0;
             fprintf(stderr, "QS_DRAW_ARRAYS prog=%u mode=0x%x first=%u count=%u lr=0x%08x bind_ab=%u bind_eb=%u\n",
                     (unsigned)tp->name, (unsigned)cpu->r[0],
@@ -3284,11 +3502,127 @@ static int gles_draw_elements(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     g->import_calls++;
     g->draw_calls++;
     g->draw_elements_calls++;
+    if (getenv("QS_TRACE_PROMPT") != NULL) {
+        QsGlProgram *dp = find_program(g, g->current_program);
+        if (dp != NULL && (dp->name == 30u || dp->name == 31u || dp->name == 33u)) {
+            float ts = -999.0f, tsa = -999.0f;
+            float diff[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            float add[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            int si = -1, sai = -1, di = -1, ai = -1, k;
+            uint32_t b0 = g->bound_textures[0], b1 = g->bound_textures[1];
+            QsGlTexture *t0 = find_texture(g, b0), *t1 = find_texture(g, b1);
+            int blend = 0, depth = 0, cull = 0;
+            if (dp->glsl != NULL) {
+                si = qs_glsl_uniform_index(dp->glsl, "TextureSampler");
+                sai = qs_glsl_uniform_index(dp->glsl, "TextureSampler_alpha");
+                di = qs_glsl_uniform_index(dp->glsl, "DiffuseColor");
+                ai = qs_glsl_uniform_index(dp->glsl, "AdditiveColor");
+            }
+            if (dp->uniform_values != NULL) {
+                if (si >= 0) ts = dp->uniform_values[(uint32_t)si * 16u];
+                if (sai >= 0) tsa = dp->uniform_values[(uint32_t)sai * 16u];
+                if (di >= 0) for (k = 0; k < 4; k++) diff[k] = dp->uniform_values[(uint32_t)di * 16u + (uint32_t)k];
+                if (ai >= 0) for (k = 0; k < 4; k++) add[k] = dp->uniform_values[(uint32_t)ai * 16u + (uint32_t)k];
+            }
+            for (k = 0; k < (int)g->enabled_count; k++) {
+                if (g->enabled[k] == 0x0BE2u) blend = 1;
+                if (g->enabled[k] == 0x0B71u) depth = 1;
+                if (g->enabled[k] == 0x0B44u) cull = 1;
+            }
+            fprintf(stderr, "QSPROMPT draw=%u prog=%u count=%u active=%u b0=%u(%ux%u w=%x,%x f=%x/%x) b1=%u(%ux%u w=%x,%x f=%x/%x) samp=%.0f,%.0f diff=%.2f,%.2f,%.2f,%.2f add=%.2f,%.2f,%.2f,%.2f blend=%d(%x,%x) depth=%d cull=%d\n",
+                    (unsigned)g->draw_calls, (unsigned)dp->name, (unsigned)cpu->r[1],
+                    (unsigned)g->active_texture, (unsigned)b0,
+                    t0 ? t0->width : 0u, t0 ? t0->height : 0u,
+                    t0 ? t0->wrap_s : 0u, t0 ? t0->wrap_t : 0u,
+                    t0 ? t0->min_filter : 0u, t0 ? t0->mag_filter : 0u,
+                    (unsigned)b1, t1 ? t1->width : 0u, t1 ? t1->height : 0u,
+                    t1 ? t1->wrap_s : 0u, t1 ? t1->wrap_t : 0u,
+                    t1 ? t1->min_filter : 0u, t1 ? t1->mag_filter : 0u,
+                    (double)ts, (double)tsa, (double)diff[0], (double)diff[1],
+                    (double)diff[2], (double)diff[3], (double)add[0],
+                    (double)add[1], (double)add[2], (double)add[3], blend,
+                    (unsigned)g->blend_src, (unsigned)g->blend_dst, depth, cull);
+            if (cpu->r[1] >= 20u && cpu->r[1] <= 4096u &&
+                g->attribs[0].buffer == 0u && g->attribs[2].buffer == 0u) {
+                uint32_t cnt = cpu->r[1], i2, aa = cpu->r[3];
+                uint32_t st = g->attribs[0].stride != 0u ? g->attribs[0].stride : 24u;
+                float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+                float u0 = 1e30f, u1 = -1e30f, v0 = 1e30f, v1 = -1e30f;
+                uint32_t bad = 0u, maxi = 0u;
+                for (i2 = 0u; i2 < cnt; i2++) {
+                    uint16_t ix = 0u;
+                    uint8_t bb[12];
+                    float px, py, tu, tv;
+                    if (qs_mem_read(g->mem, aa + i2 * 2u, &ix, 2u) != QS_OK) { bad++; continue; }
+                    if (ix > maxi) maxi = ix;
+                    if (qs_mem_read(g->mem, g->attribs[0].ptr + (uint32_t)ix * st, bb, 12u) != QS_OK) { bad++; continue; }
+                    px = getf((uint32_t)bb[0] | ((uint32_t)bb[1] << 8) | ((uint32_t)bb[2] << 16) | ((uint32_t)bb[3] << 24));
+                    py = getf((uint32_t)bb[4] | ((uint32_t)bb[5] << 8) | ((uint32_t)bb[6] << 16) | ((uint32_t)bb[7] << 24));
+                    if (qs_mem_read(g->mem, g->attribs[2].ptr + (uint32_t)ix * st, bb, 8u) != QS_OK) { bad++; continue; }
+                    tu = getf((uint32_t)bb[0] | ((uint32_t)bb[1] << 8) | ((uint32_t)bb[2] << 16) | ((uint32_t)bb[3] << 24));
+                    tv = getf((uint32_t)bb[4] | ((uint32_t)bb[5] << 8) | ((uint32_t)bb[6] << 16) | ((uint32_t)bb[7] << 24));
+                    if (px < x0) x0 = px;
+                    if (px > x1) x1 = px;
+                    if (py < y0) y0 = py;
+                    if (py > y1) y1 = py;
+                    if (tu < u0) u0 = tu;
+                    if (tu > u1) u1 = tu;
+                    if (tv < v0) v0 = tv;
+                    if (tv > v1) v1 = tv;
+                }
+                fprintf(stderr, "QSPP draw=%u prog=%u cnt=%u st=%u a0=0x%x(%d) a1=0x%x(%d) a2=0x%x(%d) widx=0x%x maxi=%u bad=%u pos=%.1f..%.1f,%.1f..%.1f uv=%.3f..%.3f,%.3f..%.3f\n",
+                        (unsigned)g->draw_calls, (unsigned)dp->name, (unsigned)cnt, (unsigned)st,
+                        (unsigned)g->attribs[0].ptr, g->attribs[0].size,
+                        (unsigned)g->attribs[1].ptr, g->attribs[1].size,
+                        (unsigned)g->attribs[2].ptr, g->attribs[2].size,
+                        (unsigned)aa, (unsigned)maxi, (unsigned)bad,
+                        (double)x0, (double)x1, (double)y0, (double)y1,
+                        (double)u0, (double)u1, (double)v0, (double)v1);
+            }
+            {
+                const char *dd = getenv("QS_DUMP_DRAW2");
+                int want93 = dp->name == 31u && cpu->r[1] == 93u;
+                int wantd = dd != NULL && dd[0] != '\0' &&
+                            (uint32_t)strtoul(dd, NULL, 0) == g->draw_calls;
+                if ((want93 || wantd) && cpu->r[1] <= 4096u) {
+                    uint32_t st = g->attribs[0].stride != 0u ? g->attribs[0].stride : 24u;
+                    uint32_t p0 = g->attribs[0].ptr, p1 = g->attribs[1].ptr;
+                    uint32_t p2 = g->attribs[2].ptr;
+                    uint32_t ia = cpu->r[3], ii;
+                    fprintf(stderr, "QSP93HDR idx=0x%x a0=0x%x a1=0x%x a2=0x%x st=%u a0sz=%d a1sz=%d a2sz=%d a0t=0x%x a1t=0x%x a2t=0x%x buf=%u,%u,%u\n",
+                            (unsigned)ia, (unsigned)p0, (unsigned)p1, (unsigned)p2,
+                            (unsigned)st, g->attribs[0].size, g->attribs[1].size,
+                            g->attribs[2].size, (unsigned)g->attribs[0].type,
+                            (unsigned)g->attribs[1].type, (unsigned)g->attribs[2].type,
+                            (unsigned)g->attribs[0].buffer, (unsigned)g->attribs[1].buffer,
+                            (unsigned)g->attribs[2].buffer);
+                    for (ii = 0u; ii < cpu->r[1]; ii++) {
+                        uint16_t ix = 0u;
+                        uint8_t b[12], cb[4] = {0, 0, 0, 0};
+                        float px = 0.0f, py = 0.0f, pz = 0.0f, tu = 0.0f, tv = 0.0f;
+                        if (qs_mem_read(g->mem, ia + ii * 2u, &ix, 2u) != QS_OK) ix = 0u;
+                        if (qs_mem_read(g->mem, p0 + (uint32_t)ix * st, b, 12u) == QS_OK) {
+                            px = getf((uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24));
+                            py = getf((uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24));
+                            pz = getf((uint32_t)b[8] | ((uint32_t)b[9] << 8) | ((uint32_t)b[10] << 16) | ((uint32_t)b[11] << 24));
+                        }
+                        if (qs_mem_read(g->mem, p2 + (uint32_t)ix * st, b, 8u) == QS_OK) {
+                            tu = getf((uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24));
+                            tv = getf((uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24));
+                        }
+                        if (qs_mem_read(g->mem, p1 + (uint32_t)ix * st, cb, 4u) != QS_OK) memset(cb, 0, 4u);
+                        fprintf(stderr, "QSDV i=%u idx=%u pos=%.2f,%.2f,%.2f uv=%.4f,%.4f col=%u,%u,%u,%u\n",
+                                ii, ix, (double)px, (double)py, (double)pz,
+                                (double)tu, (double)tv, cb[0], cb[1], cb[2], cb[3]);
+                    }
+                }
+            }
+            fflush(stderr);
+        }
+    }
     {
         QsGlProgram *tp = find_program(g, g->current_program);
-        const char *tn = getenv("QS_TRACE_DRAW_NAME");
-        if (tn != NULL && tn[0] != '\0' && tp != NULL &&
-            (uint32_t)strtoul(tn, NULL, 0) == tp->name) {
+        if (tp != NULL && gles_trace_name_wanted(tp->name)) {
             static int ring_dumps = 0;
             uint32_t ai;
             fprintf(stderr, "QS_DRAW_ELEMENTS prog=%u mode=0x%x count=%u type=0x%x indices=0x%08x lr=0x%08x bind_ab=%u bind_eb=%u\n",
@@ -3314,6 +3648,22 @@ static int gles_draw_elements(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     }
     gl_ring("DrawElements", cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3],
             cpu->r[14]);
+    {
+        const char *od = getenv("QS_ONLY_DRAW");
+        if (od != NULL && od[0] != '\0' &&
+            (uint32_t)strtoul(od, NULL, 0) != g->draw_calls) {
+            cpu->r[0] = 0u;
+            return QS_OK;
+        }
+        {
+            const char *sd = getenv("QS_SKIP_DRAW");
+            if (sd != NULL && sd[0] != '\0' &&
+                (uint32_t)strtoul(sd, NULL, 0) == g->draw_calls) {
+                cpu->r[0] = 0u;
+                return QS_OK;
+            }
+        }
+    }
     if (getenv("QS_TRACE_DRAWS") != NULL) {
         QsGlProgram *dp = find_program(g, g->current_program);
         fprintf(stderr, "QS_DRAW_ELEM n=%u mode=0x%x count=%u prog=%u linked=%d glsl=%d bound_fb=%u type=0x%x indices=0x%08x vp=%d,%d,%d,%d sc=%d,%d,%d,%d cc=%d,%d,%d,%d\n",
@@ -3695,6 +4045,12 @@ static int gles_uniform_scalar(void *user, QsCpu *cpu, QsGuestMemory *mem,
         memset(slot, 0, 16u * sizeof(float));
         slot[0] = is_int ? (float)(int32_t)cpu->r[1] : getf(cpu->r[1]);
     }
+    if (getenv("QS_TRACE_PROMPT") != NULL && p != NULL &&
+        (p->name == 30u || p->name == 31u || p->name == 33u) && slot != NULL) {
+        fprintf(stderr, "QSPSET prog=%u loc=%u name=%s v=%.3f\n",
+                (unsigned)p->name, (unsigned)cpu->r[0],
+                qs_glsl_uniform_name(p->glsl, cpu->r[0]), (double)slot[0]);
+    }
     if (trace_tone_prog(p) && slot != NULL &&
         cpu->r[0] < qs_glsl_uniform_count(p->glsl)) {
         const char *nm = qs_glsl_uniform_name(p->glsl, cpu->r[0]);
@@ -3835,15 +4191,27 @@ static int gles_uniform_matrix(void *user, QsCpu *cpu, QsGuestMemory *mem,
     g->uniform_calls++;
     p = find_program(g, g->current_program);
     if (getenv("QS_TRACE_DRAW") != NULL) {
-        int mi;
-        fprintf(stderr, "QSUNI prog=%u pc=%u loc=%u count=%u tr=%u ptr=0x%08x f=",
-                p != NULL ? p->name : 0u, g->current_program, loc, count, transpose, ptr);
-        for (mi = 0; mi < (int)(n * n); mi++) {
-            uint32_t bv = 0u;
-            (void)qs_mem_read32(mem, ptr + (uint32_t)mi * 4u, &bv);
-            fprintf(stderr, "%s%.3f", mi ? "," : "", (double)getf(bv));
+        int do_tr = 1;
+        const char *tfrom = getenv("QS_TRACE_DRAW_FROM");
+        if (tfrom != NULL && tfrom[0] != '\0' &&
+            (unsigned long)g_host_frame_index < strtoul(tfrom, NULL, 0)) {
+            do_tr = 0;
         }
-        fprintf(stderr, "\n");
+        if (do_tr && p != NULL && !gles_trace_name_wanted(p->name)) {
+            do_tr = 0;
+        }
+        if (do_tr) {
+            int mi;
+            fprintf(stderr, "QSUNI prog=%u pc=%u loc=%u count=%u tr=%u ptr=0x%08x f=",
+                    p != NULL ? p->name : 0u, g->current_program, loc, count,
+                    transpose, ptr);
+            for (mi = 0; mi < (int)(n * n); mi++) {
+                uint32_t bv = 0u;
+                (void)qs_mem_read32(mem, ptr + (uint32_t)mi * 4u, &bv);
+                fprintf(stderr, "%s%.3f", mi ? "," : "", (double)getf(bv));
+            }
+            fprintf(stderr, "\n");
+        }
     }
     for (k = 0u; k < count; k++) {
         float *slot = uniform_slot(p, loc + k);

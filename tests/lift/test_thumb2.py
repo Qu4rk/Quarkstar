@@ -724,7 +724,31 @@ class ExternalBranchEmissionTests(unittest.TestCase):
         self.assertEqual(regs[15], 0)
         self.assertEqual(regs[0], 9)
 
-    def test_mid_function_resume_and_natural_return(self) -> None:
+    def test_conditional_branch_at_unit_end_falls_through_to_next_seq(self) -> None:
+        prog = [
+            ("mov_w_imm", 0, 0),
+            ("b_w", "eq", "ext"),
+            ("adds_imm8", 0, 9),
+            ("bx", 14),
+            ("label", "ext"),
+            ("adds_imm8", 0, 1),
+            ("bx", 14),
+        ]
+        instrs = thumb.decode(thumb.encode(prog))[:2]
+        br = instrs[1]
+        self.assertEqual(br["op"], "b")
+        next_pc = (br["addr"] + br["size"]) & 0xFFFFFFFF
+        # Not taken: inside a split routine the next sequential chunk runs,
+        # not the link register (which may hold a data pointer).
+        regs = self.compile_and_run(instrs, {13: 0x1000, 14: 0x501}, flags=(0, 0, 0, 0))
+        self.assertEqual(regs[15], next_pc)
+        self.assertEqual(regs[14], 0x501)
+        # Taken: external branch target.
+        regs = self.compile_and_run(instrs, {13: 0x1000, 14: 0x501}, flags=(0, 1, 0, 0))
+        self.assertEqual(regs[15], br["target"] & 0xFFFFFFFF)
+        self.assertEqual(regs[14], 0x501)
+
+    def test_mid_function_resume_and_fallthrough_next_seq(self) -> None:
         prog = [
             ("movs", 0, 1),
             ("adds_imm8", 0, 2),
@@ -732,19 +756,21 @@ class ExternalBranchEmissionTests(unittest.TestCase):
             ("adds_imm8", 0, 8),
         ]
         instrs = thumb.decode(thumb.encode(prog))
+        end_pc = instrs[-1]["addr"] + instrs[-1]["size"]
         # Enter at the third instruction with r15 already inside the function.
         regs = self.compile_and_run(
             instrs, {0: 1, 13: 0x1000, 14: 0x501, 15: instrs[2]["addr"]}
         )
         self.assertEqual(regs[0], 13)
-        self.assertEqual(regs[15], 0x500)
+        self.assertEqual(regs[15], end_pc)
         self.assertEqual(regs[14], 0x501)
-        # Normal entry executes the whole function and returns via LR too.
+        # Normal entry executes the whole range and falls through to the next
+        # sequential PC (matching the interpreter and split ARM chunks).
         regs = self.compile_and_run(
             instrs, {0: 1, 13: 0x1000, 14: 0x501}
         )
         self.assertEqual(regs[0], 15)
-        self.assertEqual(regs[15], 0x500)
+        self.assertEqual(regs[15], end_pc)
 
 
 if __name__ == "__main__":

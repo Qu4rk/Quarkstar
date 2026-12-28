@@ -133,3 +133,48 @@ class NeonVmovlTests(unittest.TestCase):
             ("bx", 14),
         ]
         self.check(prog, bytes(vfp))
+
+    def test_in_place_and_overlapping_source_differential(self) -> None:
+        # ARM VMOVL reads the whole 64-bit source before writing the Q destination.
+        # Vd == Vm (same D register) and Vd == Vm+1 (source in upper half of Q) are legal.
+        vfp = bytearray(256)
+        vfp[16 * 8 : 16 * 8 + 8] = bytes.fromhex("0100020003000400")
+        vfp[19 * 8 : 19 * 8 + 8] = bytes.fromhex("050006000700f8ff")
+        prog = [
+            ("neon_vmovl", 16, 16, 16, 1),  # q8 = widen d16 (u16) -> d16=[1,2], d17=[3,4]
+            ("neon_vmovl", 20, 20, 16, 0),  # q10 = widen d20 (s16)
+            ("neon_vmovl", 22, 23, 16, 0),  # q11 = widen d23 (source overlaps upper half)
+            ("neon_vmovl", 16, 16, 8, 1),   # q8 = in-place widen 8x8 -> 8x16
+            ("neon_vmovl", 24, 25, 32, 1),  # q12 = widen d25 (source overlaps upper half)
+            ("bx", 14),
+        ]
+        self.check(prog, bytes(vfp))
+
+
+class NeonVmovlInterpreterSemanticsTests(unittest.TestCase):
+    def run_vmovl(self, prog, vfp):
+        cpu = interpret.QsCpu()
+        cpu.vfp[:] = vfp
+        interpret.run(cpu, bytearray(ARENA), thumb.decode(thumb.encode(prog)))
+        return bytes(cpu.vfp)
+
+    def test_in_place_u16_widen_reads_full_source(self) -> None:
+        vfp = bytearray(256)
+        vfp[16 * 8 : 16 * 8 + 8] = bytes.fromhex("0100020003000400")
+        out = self.run_vmovl([("neon_vmovl", 16, 16, 16, 1)], vfp)
+        self.assertEqual(out[16 * 8 : 16 * 8 + 16],
+                         bytes.fromhex("01000000020000000300000004000000"))
+
+    def test_overlapping_upper_half_signed_widen(self) -> None:
+        vfp = bytearray(256)
+        vfp[19 * 8 : 19 * 8 + 8] = bytes.fromhex("050006000700f8ff")
+        out = self.run_vmovl([("neon_vmovl", 18, 19, 16, 0)], vfp)
+        self.assertEqual(out[18 * 8 : 18 * 8 + 16],
+                         bytes.fromhex("050000000600000007000000f8ffffff"))
+
+    def test_in_place_u32_widen(self) -> None:
+        vfp = bytearray(256)
+        vfp[16 * 8 : 16 * 8 + 8] = bytes.fromhex("78563412efcdab89")
+        out = self.run_vmovl([("neon_vmovl", 16, 16, 32, 1)], vfp)
+        self.assertEqual(out[16 * 8 : 16 * 8 + 16],
+                         bytes.fromhex("7856341200000000efcdab8900000000"))

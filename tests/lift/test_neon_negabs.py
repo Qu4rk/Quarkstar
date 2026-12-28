@@ -126,3 +126,12 @@ class NeonNegAbsTests(unittest.TestCase):
             ("bx", 14),
         ]
         self.check(prog, bytes(vfp))
+        er, _, ev = self.interpreter_state(prog, bytes(vfp))
+        _, _, gv = self.compiled_state(prog, bytes(vfp))
+        want_neg = bytes.fromhex("000080bf0000803f")
+        self.assertEqual(ev[9 * 8 : 9 * 8 + 8], want_neg)
+        self.assertEqual(gv[9 * 8 : 9 * 8 + 8], want_neg)
+        want_neg4 = bytes.fromhex("000080bf0000803f000080ff0000807f")
+        self.assertEqual(ev[16 * 8 : 16 * 8 + 16], want_neg4)
+        self.assertEqual(gv[16 * 8 : 16 * 8 + 16], want_neg4)
+        del er

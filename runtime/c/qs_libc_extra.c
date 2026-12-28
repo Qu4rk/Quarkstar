@@ -630,6 +630,10 @@ static int shim_memcpy_chk(void *u, QsCpu *cpu, QsGuestMemory *mem) {
         uint32_t dst = cpu->r[0], src = cpu->r[1], n = cpu->r[2];
         uint8_t buf[256];
         uint32_t done = 0u;
+        if (getenv("QS_TRACE_BIGCOPY") != NULL && n >= 1024u) {
+            fprintf(stderr, "QS_BIGCOPY src=0x%08x dst=0x%08x n=%u lr=0x%08x\n",
+                    (unsigned)src, (unsigned)dst, (unsigned)n, (unsigned)cpu->r[14]);
+        }
         while (done < n) {
             uint32_t chunk = n - done;
             if (chunk > (uint32_t)sizeof buf) {
@@ -650,6 +654,10 @@ static int shim_memmove_chk(void *u, QsCpu *cpu, QsGuestMemory *mem) {
     uint8_t buf[256];
     uint32_t done = 0u;
     (void)u;
+    if (getenv("QS_TRACE_BIGCOPY") != NULL && n >= 1024u) {
+        fprintf(stderr, "QS_BIGCOPY src=0x%08x dst=0x%08x n=%u lr=0x%08x\n",
+                (unsigned)src, (unsigned)dst, (unsigned)n, (unsigned)cpu->r[14]);
+    }
     if (dst > src && dst < src + n) {
         while (done < n) {
             uint32_t chunk = n - done;
@@ -837,7 +845,9 @@ static uint32_t lcx_src_word(LcxSrc *s, int align8) {
 }
 
 static uint64_t lcx_src_u64(LcxSrc *s) {
-    uint64_t lo = (uint64_t)lcx_src_word(s, 1);
+    /* armv7-apple-ios keeps 8-byte varargs on a 4-byte grid; a double may
+       start in r3 and continue at [sp] with no alignment padding. */
+    uint64_t lo = (uint64_t)lcx_src_word(s, 0);
     uint64_t hi = (uint64_t)lcx_src_word(s, 0);
     return lo | (hi << 32);
 }
@@ -1046,7 +1056,36 @@ static int lcx_format(QsLibc *lc, uint32_t fmt_addr, LcxSrc *src, LcxBuf *out) {
             snprintf(spec + sp, sizeof spec - (size_t)sp, "llx");
             snprintf(tmp, sizeof tmp, spec, v);
         } else if (strchr("fFeEgGaA", conv) != NULL) {
-            double v = lcx_u64_to_d(lcx_src_u64(src));
+            double v;
+            if (getenv("QS_LCX_DBG") != NULL) {
+                uint32_t p0 = 0u, p1 = 0u, p2 = 0u, p3 = 0u, s0 = 0u, s1 = 0u;
+                if (src->is_ptr) {
+                    uint32_t ap = src->ptr.ptr;
+                    (void)qs_mem_read32(src->lc->mem, ap, &p0);
+                    (void)qs_mem_read32(src->lc->mem, ap + 4u, &p1);
+                    (void)qs_mem_read32(src->lc->mem, ap + 8u, &p2);
+                    (void)qs_mem_read32(src->lc->mem, ap + 12u, &p3);
+                }
+                {
+                    uint32_t spv = src->regs.cpu->r[13];
+                    uint32_t sm4 = 0u;
+                    (void)qs_mem_read32(src->lc->mem, spv, &s0);
+                    (void)qs_mem_read32(src->lc->mem, spv + 4u, &s1);
+                    (void)qs_mem_read32(src->lc->mem, spv - 4u, &sm4);
+                    p3 = sm4;
+                }
+                fprintf(stderr, "QS_LCXDBG fmt=%s conv=%c is_ptr=%d next_reg=%u stack_off=%u ptr=%08x ap=%08x,%08x,%08x,%08x r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x sp=%08x spm4=%08x sp0=%08x,%08x\n",
+                        fmt, conv, src->is_ptr, (unsigned)src->regs.next_reg,
+                        (unsigned)src->regs.stack_off, (unsigned)src->ptr.ptr,
+                        (unsigned)p0, (unsigned)p1, (unsigned)p2, (unsigned)p3,
+                        (unsigned)src->regs.cpu->r[0],
+                        (unsigned)src->regs.cpu->r[1],
+                        (unsigned)src->regs.cpu->r[2],
+                        (unsigned)src->regs.cpu->r[3],
+                        (unsigned)src->regs.cpu->r[14],
+                        (unsigned)src->regs.cpu->r[13], (unsigned)p3, (unsigned)s0, (unsigned)s1);
+            }
+            v = lcx_u64_to_d(lcx_src_u64(src));
             snprintf(spec + sp, sizeof spec - (size_t)sp, "%c", conv);
             snprintf(tmp, sizeof tmp, spec, v);
         } else {
@@ -2099,6 +2138,22 @@ static int shim_statfs(void *u, QsCpu *cpu, QsGuestMemory *mem) {
         for (i = 0u; i < 64u; i += 4u) {
             (void)qs_mem_write32(mem, buf + i, 0u);
         }
+        /* Darwin 32-bit struct statfs: f_bsize at +0, f_blocks at +8,
+         * f_bfree at +16, f_bavail at +24. Report an iPhone-like 16 GiB
+         * volume with 8 GiB free (consistent with NSFileSystemSize /
+         * NSFileSystemFreeSize). */
+        (void)qs_mem_write32(mem, buf + 0u, 4096u);
+        (void)qs_mem_write32(mem, buf + 4u, 4096u);
+        (void)qs_mem_write32(mem, buf + 8u, 0x00100000u);
+        (void)qs_mem_write32(mem, buf + 12u, 0u);
+        (void)qs_mem_write32(mem, buf + 16u, 0x00080000u);
+        (void)qs_mem_write32(mem, buf + 20u, 0u);
+        (void)qs_mem_write32(mem, buf + 24u, 0x00080000u);
+        (void)qs_mem_write32(mem, buf + 28u, 0u);
+        (void)qs_mem_write32(mem, buf + 32u, 100000u);
+        (void)qs_mem_write32(mem, buf + 36u, 0u);
+        (void)qs_mem_write32(mem, buf + 40u, 50000u);
+        (void)qs_mem_write32(mem, buf + 44u, 0u);
     }
     cpu->r[0] = 0u;
     return QS_OK;
@@ -2652,7 +2707,7 @@ int qs_libc_register_extra_imports(QsImportBridge *b, QsLibc *lc) {
         {"_wmemchr", shim_wmemchr}, {"_swprintf", shim_swprintf},
         /* process / mach / pthread */
         {"_exit", shim_exit}, {"_perror", shim_perror},
-        {"_fsync", shim_return_zero}, {"_sched_yield", shim_return_zero},
+        {"_fsync", shim_return_zero},
         {"_sched_get_priority_max", shim_return_zero},
         {"_sched_get_priority_min", shim_return_zero},
         {"_setlocale", shim_setlocale},

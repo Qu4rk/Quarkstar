@@ -140,6 +140,7 @@ typedef struct QsFoundation {
     uint32_t dyld_name_va;
     uint32_t uuid_counter;
     uint32_t gk_local_player;
+    uint32_t pasteboard;
     QsPendingCallback pending[QS_FOUNDATION_MAX_PENDING];
     uint32_t pending_count;
     uint32_t block_copies[QS_FOUNDATION_MAX_BLOCK_COPIES];
@@ -154,6 +155,8 @@ typedef struct QsFoundation {
     uint32_t touches_delivered;
     uint32_t last_touch_target;
     uint32_t last_touch_phase;
+    uint32_t active_touch;
+    uint32_t last_touch_object;
     uint32_t timer_fires;
     int became_active;
     uint32_t layout_pending[64];

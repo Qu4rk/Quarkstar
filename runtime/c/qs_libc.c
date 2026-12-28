@@ -973,6 +973,58 @@ static int shim_usleep(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     return QS_OK;
 }
 
+/* Cooperative sched_yield. Guest spin-waits (a lock acquire loop built on
+ * mach_absolute_time + sched_yield) need virtual time to advance so their
+ * timeout expires and other guest threads to get a chance to run. Advance
+ * the virtual clock by 1 ms and return QS_BLOCKED once when guest threads
+ * are active so the host pumps them; the stub is re-entered right after, so
+ * a per-thread pending flag makes the second call complete with QS_OK. */
+static int shim_sched_yield(void *user, QsCpu *cpu, QsGuestMemory *mem) {
+    static unsigned char yield_pending[QS_MAX_GUEST_THREADS + 1];
+    static int trace = -1;
+    static unsigned long yields = 0ul;
+    QsLibc *lc = (QsLibc *)user;
+    int cur, idx, i;
+    (void)mem;
+    if (lc != NULL) {
+        lc->import_calls++;
+        lc->elapsed_us += 1000u;
+    }
+    if (cpu != NULL) {
+        cpu->r[0] = 0u;
+    }
+    if (trace < 0) {
+        trace = getenv("QS_TRACE_YIELD") != NULL ? 1 : 0;
+    }
+    yields++;
+    if (trace != 0 && (yields <= 8ul || (yields % 500ul) == 0ul)) {
+        fprintf(stderr, "QS_YIELD n=%lu tid=%d active=%d elapsed_us=%llu\n",
+                yields, qs_threads_current(), qs_threads_active(),
+                (unsigned long long)(lc != NULL ? lc->elapsed_us : 0u));
+        fflush(stderr);
+    }
+    if (!qs_threads_active()) {
+        return QS_OK;
+    }
+    cur = qs_threads_current();
+    idx = 0;
+    if (cur != 0) {
+        for (i = 0; i < qs_threads_count(); i++) {
+            QsGuestThread *t = qs_threads_at(i);
+            if (t != NULL && t->tid == (uint32_t)cur) {
+                idx = i + 1;
+                break;
+            }
+        }
+    }
+    if (yield_pending[idx] == 0u) {
+        yield_pending[idx] = 1u;
+        return QS_BLOCKED;
+    }
+    yield_pending[idx] = 0u;
+    return QS_OK;
+}
+
 static int shim_getuid(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsLibc *lc = (QsLibc *)user;
     (void)mem;
@@ -1866,6 +1918,7 @@ int qs_libc_register_imports(QsImportBridge *b, QsLibc *lc) {
         {"_mach_timebase_info", shim_mach_timebase_info},
         {"_sleep", shim_sleep},
         {"_usleep", shim_usleep},
+        {"_sched_yield", shim_sched_yield},
         {"_getuid", shim_getuid},
         {"_geteuid", shim_getuid},
         {"_isatty", shim_isatty},

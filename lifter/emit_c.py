@@ -1179,8 +1179,12 @@ def emit_fn(instrs: list[dict]) -> str:
                     + " cpu->n = _qn; cpu->z = _qz; cpu->c = _qc; cpu->v = _qv; }"
                 )
             lines.append("    " + body)
-    # Natural fall-through returns to the link register.
-    lines.append("    cpu->r[15] = cpu->r[14] & ~1u;")
+    # Falling off the end of the lifted range continues at the next sequential
+    # instruction (the unit may end at an interior label in a larger routine).
+    # Explicit returns/branches above already set r15 and return.
+    last = instrs[-1]
+    next_pc = last["addr"] + last.get("size", 2)
+    lines.append(f"    cpu->r[15] = {next_pc}u;")
     lines.append("    return;")
     return "\n".join(lines)
 
@@ -1482,11 +1486,15 @@ static void qs_neon_imm(QsCpu *c, uint32_t vd, uint32_t cmode, uint32_t opbit, u
 }
 
 static void qs_neon_vmovl(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t nb_in, uint32_t is_unsigned) {
-    uint32_t lane, lanes = 8u / nb_in, nb_out = nb_in * 2u;
+    uint8_t src[8];
+    uint32_t lane, lanes = 8u / nb_in, nb_out = nb_in * 2u, k;
+    /* ARM reads the full 64-bit source before writing the 128-bit destination;
+       Vd may equal Vm or Vm+1 (source in the upper half of the destination Q). */
+    for (k = 0; k < 8u; k++) src[k] = c->vfp[vm * 8u + k];
     for (lane = 0; lane < lanes; lane++) {
-        uint32_t k, in = 0;
+        uint32_t in = 0;
         uint64_t out;
-        for (k = 0; k < nb_in; k++) in |= (uint32_t)c->vfp[vm * 8u + lane * nb_in + k] << (8u * k);
+        for (k = 0; k < nb_in; k++) in |= (uint32_t)src[lane * nb_in + k] << (8u * k);
         if (!is_unsigned && (in & (1u << (nb_in * 8u - 1u)))) {
             if (nb_in == 4u) out = (uint64_t)(int64_t)(int32_t)in;
             else out = (uint64_t)in | (~(uint64_t)0 << (nb_in * 8u));
@@ -1519,7 +1527,7 @@ static void qs_neon_negabs(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t kind, ui
     for (lane = 0; lane < lanes; lane++) {
         uint32_t k, val = 0, res;
         for (k = 0; k < width; k++) val |= (uint32_t)c->vfp[vm * 8u + lane * width + k] << (8u * k);
-        if (kind == 0u) res = val | 0x80000000u;
+        if (kind == 0u) res = val ^ 0x80000000u;
         else if (kind == 1u) res = val & 0x7fffffffu;
         else if (kind == 2u) res = (0u - val) & mask;
         else {

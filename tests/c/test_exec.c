@@ -251,6 +251,8 @@ static void test_heap(void) {
     qs_guest_bind_memory(&mem);
     CHECK(qs_heap_init(NULL, &mem, 0x100000u, 0x4000u) == QS_ERR_ARG);
     CHECK(qs_heap_init(&h, &mem, 0x100000u, 0x4000u) == QS_OK);
+    CHECK(h.grow_base == QS_HEAP_DEFAULT_GROW_BASE && h.grow_limit == QS_HEAP_DEFAULT_GROW_LIMIT);
+    CHECK(h.grow_base < 0x80000000u && h.grow_limit <= 0x80000000u);
     h.grow_base = 0x200000u;
     h.grow_next = 0x200000u;
     h.grow_chunk = 0x10000u;
@@ -330,6 +332,32 @@ static void test_heap(void) {
     h.next = h.base + h.size;
     CHECK((qs_heap_alloc(&h, 0x8000u, 8u, &err) == 0u) && err == QS_ERR_NOMEM);
     qs_heap_destroy(&h);
+    /* Heavily fragmented free list: freeing adjacent blocks and then asking
+     * for a larger block must coalesce and reuse the space instead of
+     * exhausting the chunk. */
+    {
+        QsHeap h2;
+        uint32_t parts[8];
+        uint32_t big;
+        uint32_t i;
+        CHECK(qs_heap_init(&h2, &mem, 0x400000u, 0x10000u) == QS_OK);
+        h2.grow_base = 0x500000u;
+        h2.grow_next = 0x500000u;
+        h2.grow_chunk = 0x10000u;
+        h2.grow_limit = 0x500000u;
+        for (i = 0u; i < 8u; i++) {
+            parts[i] = qs_heap_alloc(&h2, 0x2000u, 8u, &err);
+            CHECK(parts[i] != 0u && err == QS_OK);
+        }
+        for (i = 0u; i < 8u; i++) {
+            CHECK(qs_heap_free(&h2, parts[i]) == QS_OK);
+        }
+        big = qs_heap_alloc(&h2, 0x8000u, 8u, &err);
+        CHECK(big == 0x400000u && err == QS_OK);
+        CHECK(h2.grow_calls == 0u);
+        CHECK(qs_heap_free(&h2, big) == QS_OK);
+        qs_heap_destroy(&h2);
+    }
     qs_heap_destroy(NULL);
     qs_guest_unbind_memory();
     qs_mem_destroy(&mem);
@@ -1565,7 +1593,7 @@ static void test_cxx_shims(void) {
     cpu.r[2] = 2u;
     CHECK(qs_import_call(&br, &mem, &cpu, "__ZNSs5eraseEmm", 0u) == QS_OK);
     cxx_expect_str(&mem, 0x20330u, "hello world");
-    CHECK(qs_mem_write8(&mem, 0x60000u, 5u) == QS_OK);
+    w32(&mem, 0x60000u, 5u);
     qs_cpu_reset(&cpu);
     cpu.r[13] = 0x60000u;
     cpu.r[0] = 0x20330u;
@@ -1575,12 +1603,45 @@ static void test_cxx_shims(void) {
     CHECK(qs_import_call(&br, &mem, &cpu, "__ZNSs7replaceEmmPKcm", 0u) ==
           QS_OK);
     cxx_expect_str(&mem, 0x20330u, "hello there");
+    /* Length argument above 255 must not be truncated to one byte. */
+    {
+        uint8_t fill[300];
+        uint8_t chk[4] = {0, 0, 0, 0};
+        uint32_t data = 0u, slen = 0u;
+        memset(fill, 'a', sizeof fill);
+        CHECK(qs_mem_write(&mem, 0x21700u, fill, (uint32_t)sizeof fill) ==
+              QS_OK);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = 0x20330u;
+        cpu.r[1] = 0x21000u;
+        cpu.r[2] = 5u;
+        CHECK(qs_import_call(&br, &mem, &cpu, "__ZNSs6assignEPKcm", 0u) ==
+              QS_OK);
+        w32(&mem, 0x60000u, 300u);
+        qs_cpu_reset(&cpu);
+        cpu.r[13] = 0x60000u;
+        cpu.r[0] = 0x20330u;
+        cpu.r[1] = 1u;
+        cpu.r[2] = 3u;
+        cpu.r[3] = 0x21700u;
+        CHECK(qs_import_call(&br, &mem, &cpu, "__ZNSs7replaceEmmPKcm",
+                             0u) == QS_OK);
+        CHECK(qs_mem_read32(&mem, 0x20330u, &data) == QS_OK);
+        CHECK(data != 0u);
+        CHECK(qs_mem_read32(&mem, data - 12u, &slen) == QS_OK);
+        CHECK(slen == 302u);
+        CHECK(qs_mem_read(&mem, data, chk, 1u) == QS_OK && chk[0] == 'h');
+        CHECK(qs_mem_read(&mem, data + 1u, chk, 1u) == QS_OK &&
+              chk[0] == 'a');
+        CHECK(qs_mem_read(&mem, data + 301u, chk, 1u) == QS_OK &&
+              chk[0] == 'o');
+    }
     qs_cpu_reset(&cpu);
     cpu.r[0] = 0x20330u;
     cpu.r[1] = 0x21500u;
     cpu.r[2] = 11u;
     CHECK(qs_import_call(&br, &mem, &cpu, "__ZNSs6assignEPKcm", 0u) == QS_OK);
-    CHECK(qs_mem_write8(&mem, 0x60000u, 5u) == QS_OK);
+    w32(&mem, 0x60000u, 5u);
     qs_cpu_reset(&cpu);
     cpu.r[13] = 0x60000u;
     cpu.r[0] = 0x20330u;
@@ -1596,7 +1657,7 @@ static void test_cxx_shims(void) {
     cpu.r[1] = 0x21000u;
     cpu.r[2] = 5u;
     CHECK(qs_import_call(&br, &mem, &cpu, "__ZNSs6assignEPKcm", 0u) == QS_OK);
-    CHECK(qs_mem_write8(&mem, 0x60000u, (uint32_t)'-') == QS_OK);
+    w32(&mem, 0x60000u, (uint32_t)'-');
     qs_cpu_reset(&cpu);
     cpu.r[13] = 0x60000u;
     cpu.r[0] = 0x20330u;
@@ -1755,7 +1816,7 @@ static void test_cxx_shims(void) {
     CHECK(qs_import_call(&br, &mem, &cpu, "__ZNKSs7compareEmmPKc", 0u) ==
           QS_OK);
     CHECK(cpu.r[0] == 1u);
-    CHECK(qs_mem_write8(&mem, 0x60000u, 5u) == QS_OK);
+    w32(&mem, 0x60000u, 5u);
     qs_cpu_reset(&cpu);
     cpu.r[13] = 0x60000u;
     cpu.r[0] = 0x20330u;
@@ -1765,7 +1826,7 @@ static void test_cxx_shims(void) {
     CHECK(qs_import_call(&br, &mem, &cpu, "__ZNKSs7compareEmmPKcm", 0u) ==
           QS_OK);
     CHECK(cpu.r[0] == 0u);
-    CHECK(qs_mem_write8(&mem, 0x60000u, 3u) == QS_OK);
+    w32(&mem, 0x60000u, 3u);
     qs_cpu_reset(&cpu);
     cpu.r[13] = 0x60000u;
     cpu.r[0] = 0x20330u;
@@ -1775,7 +1836,7 @@ static void test_cxx_shims(void) {
     CHECK(qs_import_call(&br, &mem, &cpu, "__ZNKSs7compareEmmPKcm", 0u) ==
           QS_OK);
     CHECK(cpu.r[0] == 0xFFFFFFFFu);
-    CHECK(qs_mem_write8(&mem, 0x60000u, 0u) == QS_OK);
+    w32(&mem, 0x60000u, 0u);
     qs_cpu_reset(&cpu);
     cpu.r[13] = 0x60000u;
     cpu.r[0] = 0x20330u;
@@ -2196,9 +2257,17 @@ static void test_cxx_shims(void) {
         w32(&mem, s1, 0u);
         w32(&mem, s4, 0u);
         w32(&mem, s5, 0u);
+        /* The guest basic_stringstream is 0xF0 bytes; the next stack local
+           (often a std::string) begins at base+0xF0 and must stay intact. */
+        w32(&mem, base1 + 0xF0u, 0x11223344u);
+        w32(&mem, base1 + 0xF4u, 0x55667788u);
+        w32(&mem, base1 + 0xF8u, 0x99AABBCCu);
         CHECK(cxx_r0(&br, &mem, &cpu,
                      "__ZNSt18basic_stringstreamIcSt11char_traitsIcESaIcEEC1ESt13_Ios_Openmode",
                      base1, 0u, 0u, 0u) == base1);
+        CHECK(qs_mem_read32(&mem, base1 + 0xF0u, &v) == QS_OK && v == 0x11223344u);
+        CHECK(qs_mem_read32(&mem, base1 + 0xF4u, &v) == QS_OK && v == 0x55667788u);
+        CHECK(qs_mem_read32(&mem, base1 + 0xF8u, &v) == QS_OK && v == 0x99AABBCCu);
         CHECK(qs_mem_read32(&mem, base1, &v) == QS_OK && v != 0u);
         {
             uint32_t vt = v, v4 = 0u, v8 = 0u, empty = 0u, vboff = 0u;
@@ -2215,6 +2284,21 @@ static void test_cxx_shims(void) {
                   v == 0u);
             CHECK(qs_mem_read32(&mem, base1 + 0x30u, &empty) == QS_OK &&
                   empty != 0u);
+            {
+                uint32_t pb = 0u, pp = 0u, p3 = 0u, p4 = 0u, p5 = 0u, p6 = 0u;
+                CHECK(qs_mem_read32(&mem, base1 + 0x10u, &pb) == QS_OK &&
+                      pb == empty);
+                CHECK(qs_mem_read32(&mem, base1 + 0x14u, &pp) == QS_OK &&
+                      pp == empty);
+                CHECK(qs_mem_read32(&mem, base1 + 0x18u, &p3) == QS_OK &&
+                      p3 == empty);
+                CHECK(qs_mem_read32(&mem, base1 + 0x1cu, &p4) == QS_OK &&
+                      p4 == empty);
+                CHECK(qs_mem_read32(&mem, base1 + 0x20u, &p5) == QS_OK &&
+                      p5 == empty);
+                CHECK(qs_mem_read32(&mem, base1 + 0x24u, &p6) == QS_OK &&
+                      p6 == empty);
+            }
         }
         CHECK(cxx_r0(&br, &mem, &cpu,
                      "__ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_i",
@@ -2234,6 +2318,21 @@ static void test_cxx_shims(void) {
                      base1 + 4u, 0xFFFFFFFFu, 0u, 0u) == base1 + 4u);
         CHECK(cxx_r0(&br, &mem, &cpu, "__ZNSo9_M_insertIiEERSoT_",
                      base1 + 4u, 5u, 0u, 0u) == base1 + 4u);
+        {
+            uint32_t ib = 0u, ic = 0u, ie = 0u, ob = 0u, oc = 0u, oe = 0u;
+            uint32_t so = 0u, sl = 0u;
+            CHECK(qs_mem_read32(&mem, base1 + 0x10u, &ib) == QS_OK);
+            CHECK(qs_mem_read32(&mem, base1 + 0x14u, &ic) == QS_OK);
+            CHECK(qs_mem_read32(&mem, base1 + 0x18u, &ie) == QS_OK);
+            CHECK(qs_mem_read32(&mem, base1 + 0x1cu, &ob) == QS_OK);
+            CHECK(qs_mem_read32(&mem, base1 + 0x20u, &oc) == QS_OK);
+            CHECK(qs_mem_read32(&mem, base1 + 0x24u, &oe) == QS_OK);
+            CHECK(qs_mem_read32(&mem, base1 + 0x30u, &so) == QS_OK &&
+                  so >= 12u);
+            CHECK(qs_mem_read32(&mem, so - 12u, &sl) == QS_OK && sl == 30u);
+            CHECK(ib == so && ic == so && ie == so + sl);
+            CHECK(ob == so && oc == so + sl && oe == so + sl);
+        }
         CHECK(cxx_r0(&br, &mem, &cpu,
                      "__ZNKSt15basic_stringbufIcSt11char_traitsIcESaIcEE3strEv",
                      s1, base1 + 8u, 0u, 0u) == s1);

@@ -119,6 +119,12 @@ typedef struct QsHost {
     int running_initializers;
     const char *stage;
     uint32_t initializer_index;
+    uint32_t audio_cb_calls;
+    uint64_t audio_cb_frames_total;
+    uint32_t audio_cb_list;
+    uint32_t audio_cb_data;
+    uint32_t audio_cb_data_bytes;
+    int audio_cb_failed;
     struct QsHostSdl *sdl; /* optional SDL2 window/input/audio backend */
     char last_error[QS_HOST_ERROR_MAX];
 } QsHost;

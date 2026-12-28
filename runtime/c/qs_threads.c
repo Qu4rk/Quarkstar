@@ -59,12 +59,13 @@ void qs_threads_reset(QsGuestMemory *mem) {
     (void)i;
 }
 
-int qs_threads_create(QsGuestMemory *mem, uint32_t start, uint32_t arg,
-                      uint32_t *out_tid) {
+static int qs_threads_create_regs(QsGuestMemory *mem, uint32_t entry,
+                                  uint32_t r0, uint32_t r1, uint32_t r2,
+                                  uint32_t *out_tid) {
     QsGuestThread *t;
     uint32_t base, sp;
     int st;
-    if (mem == NULL || start == 0u || out_tid == NULL) {
+    if (mem == NULL || entry == 0u || out_tid == NULL) {
         return QS_ERR_ARG;
     }
     if (g_thread_count >= QS_MAX_GUEST_THREADS) {
@@ -79,15 +80,17 @@ int qs_threads_create(QsGuestMemory *mem, uint32_t start, uint32_t arg,
     t = &g_threads[g_thread_count];
     memset(t, 0, sizeof *t);
     t->tid = g_next_tid++;
-    t->start_va = start;
-    t->arg = arg;
+    t->start_va = entry;
+    t->arg = r0;
     t->stack_base = base;
     t->stack_size = QS_THREAD_STACK_SIZE;
     sp = (base + QS_THREAD_STACK_SIZE - 16u) & ~7u;
-    t->cpu.r[0] = arg;
+    t->cpu.r[0] = r0;
+    t->cpu.r[1] = r1;
+    t->cpu.r[2] = r2;
     t->cpu.r[13] = sp;
     t->cpu.r[14] = 0u;
-    t->cpu.r[15] = start;
+    t->cpu.r[15] = entry;
     t->active = 1;
     t->finished = 0;
     t->started = 0;
@@ -95,6 +98,17 @@ int qs_threads_create(QsGuestMemory *mem, uint32_t start, uint32_t arg,
     g_thread_count++;
     *out_tid = t->tid;
     return QS_OK;
+}
+
+int qs_threads_create(QsGuestMemory *mem, uint32_t start, uint32_t arg,
+                      uint32_t *out_tid) {
+    return qs_threads_create_regs(mem, start, arg, 0u, 0u, out_tid);
+}
+
+int qs_threads_create_dispatch(QsGuestMemory *mem, uint32_t entry,
+                               uint32_t r0, uint32_t r1, uint32_t r2,
+                               uint32_t *out_tid) {
+    return qs_threads_create_regs(mem, entry, r0, r1, r2, out_tid);
 }
 
 int qs_threads_active(void) {

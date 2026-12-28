@@ -201,6 +201,29 @@ int main(int argc, char **argv) {
     CHECK(c.vfp[24 + 0] == 0x34u && c.vfp[24 + 1] == 0x12u);
     CHECK(c.vfp[24 + 6] == 0x34u && c.vfp[24 + 7] == 0x12u);
 
+    /* VMOVL reads the full 64-bit source before writing the Q destination:
+       in-place (Vd == Vm) and upper-half source (Vd == Vm-1) must not clobber lanes. */
+    qs_cpu_reset(&c);
+    c.vfp[16 * 8 + 0] = 0x01u; c.vfp[16 * 8 + 1] = 0x00u;
+    c.vfp[16 * 8 + 2] = 0x02u; c.vfp[16 * 8 + 3] = 0x00u;
+    c.vfp[16 * 8 + 4] = 0x03u; c.vfp[16 * 8 + 5] = 0x00u;
+    c.vfp[16 * 8 + 6] = 0x04u; c.vfp[16 * 8 + 7] = 0x00u;
+    qs_neon_vmovl(&c, 16u, 16u, 2u, 1u);
+    CHECK(c.vfp[16 * 8 + 0] == 0x01u && c.vfp[16 * 8 + 1] == 0x00u &&
+          c.vfp[16 * 8 + 2] == 0x00u && c.vfp[16 * 8 + 3] == 0x00u);
+    CHECK(c.vfp[16 * 8 + 4] == 0x02u && c.vfp[16 * 8 + 12] == 0x04u);
+    CHECK(c.vfp[16 * 8 + 8] == 0x03u && c.vfp[16 * 8 + 9] == 0x00u);
+    qs_cpu_reset(&c);
+    c.vfp[19 * 8 + 0] = 0x05u; c.vfp[19 * 8 + 1] = 0x00u;
+    c.vfp[19 * 8 + 2] = 0x06u; c.vfp[19 * 8 + 3] = 0x00u;
+    c.vfp[19 * 8 + 4] = 0x07u; c.vfp[19 * 8 + 5] = 0x00u;
+    c.vfp[19 * 8 + 6] = 0xf8u; c.vfp[19 * 8 + 7] = 0xffu;
+    qs_neon_vmovl(&c, 18u, 19u, 2u, 0u);
+    CHECK(c.vfp[18 * 8 + 0] == 0x05u && c.vfp[18 * 8 + 4] == 0x06u);
+    CHECK(c.vfp[18 * 8 + 8] == 0x07u && c.vfp[18 * 8 + 9] == 0x00u);
+    CHECK(c.vfp[18 * 8 + 12] == 0xf8u && c.vfp[18 * 8 + 13] == 0xffu &&
+          c.vfp[18 * 8 + 14] == 0xffu && c.vfp[18 * 8 + 15] == 0xffu);
+
     qs_ws(&c, 0, 3.75f);
     CHECK(qs_s(&c, 0) == 3.75f);
     qs_wd(&c, 1, -2.5);

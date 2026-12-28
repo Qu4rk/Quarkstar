@@ -8,11 +8,94 @@
  */
 #include "qs_audio.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define QS_AUDIO_COMPONENT_TOKEN 0x41554449u /* "AUDI" */
 #define QS_AUDIO_PROP_SET_RENDER_CALLBACK 23u
+#define QS_AUDIO_PROP_STREAM_FORMAT 8u
 #define QS_AUDIO_MAX_ZERO 4096u
+#define QS_AUDIO_DEFAULT_RATE 44100u
+#define QS_AUDIO_DEFAULT_CHANNELS 2u
+#define QS_AUDIO_DEFAULT_BITS 16u
+
+static int audio_trace_on(void) {
+    const char *e = getenv("QS_TRACE_AUDIO_IMPORTS");
+    return e != NULL && e[0] != '\0';
+}
+
+/* Fill an AudioSessionGetProperty out-value for the properties CoreAudio
+ * reports on a default iPhone audio route (44.1 kHz, stereo, 1024-frame IO). */
+static void session_property_value(const QsAudio *a, uint32_t prop,
+                                   QsGuestMemory *mem, uint32_t data,
+                                   uint32_t size, uint32_t *actual_out) {
+    uint32_t actual = 0u;
+    float f = 0.0f;
+    double d = 0.0;
+    uint32_t u = 0u;
+    uint32_t rate = a->preferred_sample_rate != 0u ? a->preferred_sample_rate
+                                                    : QS_AUDIO_DEFAULT_RATE;
+    switch (prop) {
+    case 0x63687372u: /* 'chsr' CurrentHardwareSampleRate (Float64) */
+        d = (double)rate;
+        actual = 8u;
+        if (data != 0u && size >= 8u) {
+            uint32_t lo = 0u, hi = 0u;
+            memcpy(&lo, &d, 4u);
+            memcpy(&hi, ((const uint8_t *)&d) + 4u, 4u);
+            (void)qs_mem_write32(mem, data, lo);
+            (void)qs_mem_write32(mem, data + 4u, hi);
+        }
+        break;
+    case 0x63686264u: /* 'chbd' CurrentHardwareIOBufferDuration (Float32) */
+        f = 1024.0f / (float)rate;
+        actual = 4u;
+        if (data != 0u && size >= 4u) {
+            uint32_t bits = 0u;
+            memcpy(&bits, &f, 4u);
+            (void)qs_mem_write32(mem, data, bits);
+        }
+        break;
+    case 0x63686f63u: /* 'choc' CurrentHardwareOutputNumberChannels */
+        u = a->stream_channels != 0u ? a->stream_channels
+                                     : QS_AUDIO_DEFAULT_CHANNELS;
+        actual = 4u;
+        if (data != 0u && size >= 4u) {
+            (void)qs_mem_write32(mem, data, u);
+        }
+        break;
+    case 0x63686963u: /* 'chic' CurrentHardwareInputNumberChannels */
+    case 0x61696176u: /* 'aiav' AudioInputAvailable */
+        actual = 4u;
+        if (data != 0u && size >= 4u) {
+            (void)qs_mem_write32(mem, data, 0u);
+        }
+        break;
+    case 0x63686f76u: /* 'chov' CurrentHardwareOutputVolume */
+        f = 1.0f;
+        actual = 4u;
+        if (data != 0u && size >= 4u) {
+            uint32_t bits = 0u;
+            memcpy(&bits, &f, 4u);
+            (void)qs_mem_write32(mem, data, bits);
+        }
+        break;
+    default:
+        actual = 0u;
+        if (data != 0u) {
+            uint32_t n = size < QS_AUDIO_MAX_ZERO ? size : QS_AUDIO_MAX_ZERO;
+            uint32_t i;
+            for (i = 0u; i < n; i++) {
+                (void)qs_mem_write8(mem, data + i, 0u);
+            }
+        }
+        break;
+    }
+    if (actual_out != NULL) {
+        *actual_out = actual;
+    }
+}
 
 static QsAudioUnit *find_unit(QsAudio *a, uint32_t handle) {
     uint32_t i;
@@ -46,6 +129,11 @@ void qs_audio_init(QsAudio *a, QsGuestMemory *mem, QsHeap *heap) {
     memset(a, 0, sizeof *a);
     a->mem = mem;
     a->heap = heap;
+    a->stream_sample_rate = QS_AUDIO_DEFAULT_RATE;
+    a->stream_channels = QS_AUDIO_DEFAULT_CHANNELS;
+    a->stream_bytes_per_frame = QS_AUDIO_DEFAULT_CHANNELS *
+                                (QS_AUDIO_DEFAULT_BITS / 8u);
+    a->stream_bits_per_channel = QS_AUDIO_DEFAULT_BITS;
     qs_avclock_init(&a->clock, QS_MIXER_SAMPLE_RATE, 30u, 1u);
 }
 
@@ -218,17 +306,23 @@ static int audio_session_get_property(void *user, QsCpu *cpu,
     QsAudio *a = (QsAudio *)user;
     uint32_t size_ptr = cpu->r[1];
     uint32_t data = cpu->r[2];
-    uint32_t size = 0u, n, i;
+    uint32_t size = 0u;
 
     a->import_calls++;
     a->session_get_calls++;
     if (size_ptr != 0u) {
         (void)qs_mem_read32(mem, size_ptr, &size);
     }
-    if (data != 0u) {
-        n = size < QS_AUDIO_MAX_ZERO ? size : QS_AUDIO_MAX_ZERO;
-        for (i = 0u; i < n; i++) {
-            (void)qs_mem_write8(mem, data + i, 0u);
+    {
+        uint32_t actual = 0u;
+        session_property_value(a, cpu->r[0], mem, data, size, &actual);
+        if (audio_trace_on()) {
+            uint32_t prop = cpu->r[0];
+            fprintf(stderr, "QS_AUDIO_IMP fn=_AudioSessionGetProperty prop=%08x(%c%c%c%c) size=%u data=%08x actual=%u\n",
+                    (unsigned)prop, (char)(prop >> 24), (char)(prop >> 16),
+                    (char)(prop >> 8), (char)prop, (unsigned)size,
+                    (unsigned)data, (unsigned)actual);
+            fflush(stderr);
         }
     }
     cpu->r[0] = 0u;
@@ -238,10 +332,33 @@ static int audio_session_get_property(void *user, QsCpu *cpu,
 static int audio_session_set_property(void *user, QsCpu *cpu,
                                       QsGuestMemory *mem) {
     QsAudio *a = (QsAudio *)user;
-    (void)cpu;
-    (void)mem;
     a->import_calls++;
     a->session_set_calls++;
+    {
+        uint32_t prop = cpu->r[0];
+        uint32_t sz = cpu->r[1];
+        uint32_t dp = cpu->r[2];
+        uint32_t w0 = 0u, w1 = 0u;
+        if (dp != 0u) {
+            (void)qs_mem_read32(mem, dp, &w0);
+            (void)qs_mem_read32(mem, dp + 4u, &w1);
+        }
+        if (prop == 0x68777372u && sz >= 8u && dp != 0u) { /* 'hwsr' */
+            uint64_t bits = (uint64_t)w0 | ((uint64_t)w1 << 32);
+            double rate = 0.0;
+            memcpy(&rate, &bits, 8u);
+            if (rate > 8000.0 && rate < 192000.0) {
+                a->preferred_sample_rate = (uint32_t)(rate + 0.5);
+            }
+        }
+        if (audio_trace_on()) {
+            fprintf(stderr, "QS_AUDIO_IMP fn=_AudioSessionSetProperty prop=%08x(%c%c%c%c) size=%u data=%08x w0=%08x w1=%08x\n",
+                    (unsigned)prop, (char)(prop >> 24), (char)(prop >> 16),
+                    (char)(prop >> 8), (char)prop, (unsigned)sz,
+                    (unsigned)dp, (unsigned)w0, (unsigned)w1);
+            fflush(stderr);
+        }
+    }
     cpu->r[0] = 0u;
     return QS_OK;
 }
@@ -259,6 +376,29 @@ static int audio_unit_set_property(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     if (cpu->r[13] != 0u) {
         (void)qs_mem_read32(mem, cpu->r[13], &data);
         (void)qs_mem_read32(mem, cpu->r[13] + 4u, &size);
+    }
+    if (getenv("QS_TRACE_AUDIO_IMPORTS") != NULL) {
+        uint32_t w[10];
+        uint32_t lo = 0u, hi = 0u;
+        double d0 = 0.0;
+        unsigned wi;
+        for (wi = 0u; wi < 10u; wi++) w[wi] = 0u;
+        if (data != 0u) {
+            for (wi = 0u; wi < 10u; wi++) {
+                (void)qs_mem_read32(mem, data + wi * 4u, &w[wi]);
+            }
+        }
+        lo = w[0]; hi = w[1];
+        {
+            uint64_t bits = (uint64_t)lo | ((uint64_t)hi << 32);
+            memcpy(&d0, &bits, 8u);
+        }
+        fprintf(stderr, "QS_AUDIO_IMP fn=_AudioUnitSetProperty handle=%08x prop=%u scope=%08x elem=%u data=%08x size=%u d0=%.6g w2..9=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+                (unsigned)handle, (unsigned)prop, (unsigned)scope,
+                (unsigned)element, (unsigned)data, (unsigned)size, d0,
+                (unsigned)w[2], (unsigned)w[3], (unsigned)w[4], (unsigned)w[5],
+                (unsigned)w[6], (unsigned)w[7], (unsigned)w[8], (unsigned)w[9]);
+        fflush(stderr);
     }
     u = find_unit(a, handle);
     if (u != NULL) {
@@ -279,6 +419,37 @@ static int audio_unit_set_property(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         if (u != NULL) {
             u->render_callback = cb;
             u->render_user = ud;
+        }
+    }
+    if (prop == QS_AUDIO_PROP_STREAM_FORMAT && data != 0u && size >= 40u) {
+        uint32_t w[10];
+        unsigned wi;
+        uint64_t bits = 0u;
+        double rate = 0.0;
+        for (wi = 0u; wi < 10u; wi++) {
+            w[wi] = 0u;
+            (void)qs_mem_read32(mem, data + wi * 4u, &w[wi]);
+        }
+        bits = (uint64_t)w[0] | ((uint64_t)w[1] << 32);
+        memcpy(&rate, &bits, 8u);
+        a->stream_format_valid = 0u;
+        if (rate > 8000.0 && rate < 192000.0 && w[6] >= 1u && w[6] <= 8u &&
+            w[7] >= 1u && w[7] <= 8u && w[5] > 0u && w[5] <= 4096u) {
+            a->stream_sample_rate = (uint32_t)(rate + 0.5);
+            a->stream_channels = w[7];
+            a->stream_bytes_per_frame = w[6];
+            a->stream_bits_per_channel = w[8] & 0xFFu;
+            a->stream_format_valid = 1u;
+        }
+        if (u != NULL) {
+            u->format_id = w[2];
+            u->format_flags = w[3];
+            u->bytes_per_packet = w[4];
+            u->bytes_per_frame = w[6];
+            u->channels = w[7];
+            u->bits_per_channel = w[8];
+            u->sample_rate = a->stream_sample_rate;
+            u->format_valid = 1;
         }
     }
     cpu->r[0] = 0u;
@@ -322,6 +493,18 @@ static int audio_output_unit_start(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     u = find_unit(a, cpu->r[0]);
     if (u != NULL) {
         u->started = 1;
+        a->active_unit = u->handle;
+        if (u->format_valid) {
+            a->stream_sample_rate = u->sample_rate;
+            a->stream_channels = u->channels;
+            a->stream_bytes_per_frame = u->bytes_per_frame;
+            a->stream_bits_per_channel = u->bits_per_channel;
+            a->stream_format_valid = 1u;
+        }
+        if (u->render_callback != 0u) {
+            a->render_callback = u->render_callback;
+            a->render_user = u->render_user;
+        }
     }
     cpu->r[0] = 0u;
     return QS_OK;

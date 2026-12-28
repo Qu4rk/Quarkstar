@@ -85,6 +85,19 @@ static int send2(QsObjcBridge *br, QsCpu *cpu, uint32_t recv, uint32_t sel,
     return qs_objc_bridge_msg_send(br, cpu, QS_OBJC_MSG_SEND);
 }
 
+static int send3(QsObjcBridge *br, QsGuestMemory *mem, QsCpu *cpu,
+                 uint32_t recv, uint32_t sel, uint32_t a0, uint32_t a1,
+                 uint32_t a2) {
+    qs_cpu_reset(cpu);
+    cpu->r[0] = recv;
+    cpu->r[1] = sel;
+    cpu->r[2] = a0;
+    cpu->r[3] = a1;
+    cpu->r[13] = 0x24000u;
+    (void)qs_mem_write32(mem, 0x24000u, a2);
+    return qs_objc_bridge_msg_send(br, cpu, QS_OBJC_MSG_SEND);
+}
+
 static int send_stret0(QsObjcBridge *br, QsCpu *cpu, uint32_t dest,
                        uint32_t recv, uint32_t sel) {
     qs_cpu_reset(cpu);
@@ -237,7 +250,9 @@ int main(void) {
             "containsKey:",
             "lengthOfBytesUsingEncoding:", "dictionaryWithObjects:forKeys:count:",
             "stringByReplacingOccurrencesOfString:withString:",
-            "dataWithBytesNoCopy:length:"
+            "dataWithBytesNoCopy:length:",
+            "writeToFile:atomically:encoding:error:",
+            "writeToFile:atomically:"
         };
         size_t i;
         for (i = 0; i < sizeof names / sizeof names[0]; i++) {
@@ -319,6 +334,47 @@ int main(void) {
         CHECK(send1(&ob, &cpu, arr, sels[10], 0u) == QS_OK);
         CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
         CHECK(strcmp(buf, "item") == 0);
+    }
+    /* NSString string contents file shims (class and instance). */
+    {
+        uint32_t sel_read = add_sel(
+            &mem, 70, "stringWithContentsOfFile:encoding:error:");
+        uint32_t path = qs_foundation_make_nsstring(
+            &f, "/var/mobile/Documents/string_read_test.txt");
+        uint32_t errp = 0x24500u;
+        uint32_t e = 0u;
+        CHECK(qs_vfs_mem_write(&vfs, "/var/mobile/Documents/string_read_test.txt",
+                               (const uint8_t *)"hello-text", 10u) == QS_OK);
+        w32(&mem, errp, 0xdeadbeefu);
+        CHECK(send3(&ob, &mem, &cpu, nsstring_va, sel_read, path, 4u, errp) ==
+              QS_OK);
+        CHECK(cpu.r[0] != 0u);
+        CHECK(read_str(&f, cpu.r[0], buf, sizeof buf) == QS_OK);
+        CHECK(strcmp(buf, "hello-text") == 0);
+        CHECK(qs_mem_read32(&mem, errp, &e) == QS_OK);
+        CHECK(e == 0u);
+        /* Missing file returns nil. */
+        {
+            uint32_t missing = qs_foundation_make_nsstring(
+                &f, "/var/mobile/Documents/no_such_file_xyz.txt");
+            w32(&mem, errp, 0xdeadbeefu);
+            CHECK(send3(&ob, &mem, &cpu, nsstring_va, sel_read, missing, 4u,
+                        errp) == QS_OK);
+            CHECK(cpu.r[0] == 0u);
+            CHECK(qs_mem_read32(&mem, errp, &e) == QS_OK);
+            CHECK(e == 0u);
+        }
+        /* Instance initWithContentsOfFile:encoding:error:. */
+        {
+            uint32_t sel_init = add_sel(
+                &mem, 71, "initWithContentsOfFile:encoding:error:");
+            uint32_t inst = qs_foundation_make_nsstring(&f, "");
+            CHECK(send3(&ob, &mem, &cpu, inst, sel_init, path, 4u, 0u) ==
+                  QS_OK);
+            CHECK(cpu.r[0] == inst);
+            CHECK(read_str(&f, inst, buf, sizeof buf) == QS_OK);
+            CHECK(strcmp(buf, "hello-text") == 0);
+        }
     }
     /* Fast enumeration: countByEnumeratingWithState:objects:count:. */
     {
@@ -420,6 +476,41 @@ int main(void) {
         CHECK(data != 0u);
         CHECK(send0(&ob, &cpu, data, sels[0], QS_OBJC_MSG_SEND) == QS_OK);
         CHECK(cpu.r[0] == 5u);
+        {
+            uint32_t path = qs_foundation_make_nsstring(&f, "/tmp/out_data.bin");
+            uint32_t size = 0u, got = 0u;
+            uint8_t rd[16];
+            CHECK(send2(&ob, &cpu, data, sels[37], path, 1u) == QS_OK);
+            CHECK(cpu.r[0] == 1u);
+            CHECK(qs_vfs_mem_stat(&vfs, "/tmp/out_data.bin", &size, NULL) ==
+                  QS_OK);
+            CHECK(size == 5u);
+            CHECK(qs_vfs_mem_read(&vfs, "/tmp/out_data.bin", rd, sizeof rd,
+                                  &got) == QS_OK);
+            CHECK(got == 5u && memcmp(rd, "world", 5) == 0);
+        }
+    }
+    {
+        uint32_t path = qs_foundation_make_nsstring(&f, "/tmp/out_str.txt");
+        uint32_t str = qs_foundation_make_nsstring(&f, "hello-vfs");
+        uint32_t size = 0u, got = 0u;
+        uint8_t rd[32];
+        w32(&mem, 0x24000u, 4u);
+        w32(&mem, 0x24004u, 0u);
+        qs_cpu_reset(&cpu);
+        cpu.r[0] = str;
+        cpu.r[1] = sels[36];
+        cpu.r[2] = path;
+        cpu.r[3] = 1u;
+        cpu.r[13] = 0x24000u;
+        CHECK(qs_objc_bridge_msg_send(&ob, &cpu, QS_OBJC_MSG_SEND) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+        CHECK(qs_vfs_mem_stat(&vfs, "/tmp/out_str.txt", &size, NULL) ==
+              QS_OK);
+        CHECK(size == 9u);
+        CHECK(qs_vfs_mem_read(&vfs, "/tmp/out_str.txt", rd, sizeof rd,
+                              &got) == QS_OK);
+        CHECK(got == 9u && memcmp(rd, "hello-vfs", 9) == 0);
     }
     /* NSURL class factory. */
     {
@@ -777,10 +868,29 @@ int main(void) {
         CHECK(cpu.r[2] != 0u && cpu.r[3] != 0u);
         CHECK(f.touches_delivered == 1u);
         CHECK(f.last_touch_target == child && f.last_touch_phase == 0u);
-        qs_cpu_reset(&cpu);
-        CHECK(qs_foundation_deliver_touch(&f, &cpu, 20.0f, 20.0f, 2u) ==
-              QS_OK);
-        CHECK(f.touches_delivered == 2u && f.last_touch_phase == 2u);
+        {
+            uint32_t touch_began = f.last_touch_object;
+            CHECK(touch_began != 0u);
+            CHECK(f.active_touch == touch_began);
+            qs_cpu_reset(&cpu);
+            CHECK(qs_foundation_deliver_touch(&f, &cpu, 20.0f, 20.0f, 2u) ==
+                  QS_OK);
+            CHECK(f.touches_delivered == 2u && f.last_touch_phase == 2u);
+            /* The end phase reuses the began UITouch object and retires it. */
+            CHECK(f.last_touch_object == touch_began);
+            CHECK(f.active_touch == 0u);
+            /* UITouch reports UIKit's phase values: ended is 3, not 2. */
+            {
+                uint32_t sel_phase = add_sel(&mem, 52, "phase");
+                uint32_t sel_tap = add_sel(&mem, 53, "tapCount");
+                CHECK(send0(&ob, &cpu, touch_began, sel_phase,
+                            QS_OBJC_MSG_SEND) == QS_OK);
+                CHECK(cpu.r[0] == 3u);
+                CHECK(send0(&ob, &cpu, touch_began, sel_tap,
+                            QS_OBJC_MSG_SEND) == QS_OK);
+                CHECK(cpu.r[0] == 1u);
+            }
+        }
 
         /* First responder state. */
         sel_become = add_sel(&mem, 48, "becomeFirstResponder");

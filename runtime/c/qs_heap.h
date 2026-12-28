@@ -10,8 +10,11 @@
 
 #include "qs_loader.h"
 
-#define QS_HEAP_DEFAULT_GROW_BASE 0x80000000u
-#define QS_HEAP_DEFAULT_GROW_LIMIT 0xF0000000u
+/* Keep guest heap pointers below 0x80000000: the guest copies touch
+   pointers into 64-bit ids and compares them with sign-extended 32-bit
+   values. Addresses with bit 31 set fail that comparison. */
+#define QS_HEAP_DEFAULT_GROW_BASE 0x19000000u
+#define QS_HEAP_DEFAULT_GROW_LIMIT 0x7f000000u
 #define QS_HEAP_DEFAULT_GROW_CHUNK 0x04000000u
 
 typedef struct QsHeapBlock {
@@ -45,6 +48,7 @@ typedef struct QsHeap {
     uint32_t alloc_calls;
     uint32_t free_calls;
     uint32_t grow_calls;
+    uint32_t compact_threshold;
 } QsHeap;
 
 /* Map the initial heap region [base, base+size) with read/write access. */

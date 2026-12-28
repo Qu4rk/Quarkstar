@@ -96,6 +96,10 @@ typedef struct QsGlTexture {
     int compressed;
     uint8_t *rgba; /* decoded RGBA8888 image (compressed uploads), owned */
     uint32_t rgba_len;
+    uint32_t wrap_s; /* GL_TEXTURE_WRAP_S (default GL_REPEAT) */
+    uint32_t wrap_t; /* GL_TEXTURE_WRAP_T (default GL_REPEAT) */
+    uint32_t min_filter; /* GL_TEXTURE_MIN_FILTER */
+    uint32_t mag_filter; /* GL_TEXTURE_MAG_FILTER */
     uint32_t decoded_format;
 } QsGlTexture;
 
@@ -250,5 +254,12 @@ const QsGlRenderbuffer *qs_gles_find_renderbuffer(const QsGles *g,
                                                   uint32_t name);
 const QsGlFramebuffer *qs_gles_find_framebuffer(const QsGles *g,
                                                 uint32_t name);
+/* Host readback of a guest framebuffer (0 = default framebuffer) as
+ * bottom-up RGBA8888 rows. Uses the active real GLES backend (bind + read
+ * pixels, restoring the prior binding) or the software framebuffer backing
+ * when no real backend is active. */
+int qs_gles_readback_rgba(QsGles *g, uint32_t fbo_name, uint32_t x,
+                          uint32_t y, uint32_t width, uint32_t height,
+                          uint8_t *out, uint32_t out_size);
 
 #endif
