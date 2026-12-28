@@ -3337,9 +3337,24 @@ static void real_bind_client_arrays(QsGles *g, QsGuestMemory *mem,
                                     uint32_t max_vertex,
                                     uint8_t **scratch) {
     uint32_t idx;
+    int have_client = 0;
     if (!g->real_active || g->real.vertex_attrib_pointer == NULL ||
         max_vertex >= 0x10000000u) {
         return;
+    }
+    for (idx = 0u; idx < QS_GLES_MAX_ATTRIBS; idx++) {
+        const QsGlAttribState *a = &g->attribs[idx];
+        if (a->enabled && a->buffer == 0u && a->ptr != 0u &&
+            a->size >= 1 && a->size <= 4) {
+            have_client = 1;
+            break;
+        }
+    }
+    /* Client arrays must be specified with no ARRAY_BUFFER bound; with a VBO
+     * bound ANGLE interprets the host pointer as an offset into the VBO. */
+    if (have_client && g->bound_array_buffer != 0u &&
+        g->real.bind_buffer != NULL) {
+        g->real.bind_buffer(0x8892u, 0u);
     }
     for (idx = 0u; idx < QS_GLES_MAX_ATTRIBS; idx++) {
         QsGlAttribState *a = &g->attribs[idx];
@@ -3371,8 +3386,35 @@ static void real_bind_client_arrays(QsGles *g, QsGuestMemory *mem,
     }
 }
 
-static void real_free_client_arrays(uint8_t **scratch) {
+static void real_free_client_arrays(QsGles *g, uint8_t **scratch) {
     uint32_t idx;
+    int touched = 0;
+    for (idx = 0u; idx < QS_GLES_MAX_ATTRIBS; idx++) {
+        if (scratch[idx] != NULL) {
+            touched = 1;
+            break;
+        }
+    }
+    if (touched && g->real.vertex_attrib_pointer != NULL) {
+        int switched = 0;
+        if (g->bound_array_buffer != 0u && g->real.bind_buffer != NULL) {
+            g->real.bind_buffer(0x8892u, 0u);
+            switched = 1;
+        }
+        for (idx = 0u; idx < QS_GLES_MAX_ATTRIBS; idx++) {
+            const QsGlAttribState *a = &g->attribs[idx];
+            if (scratch[idx] == NULL) {
+                continue;
+            }
+            g->real.vertex_attrib_pointer(idx, a->size, a->type,
+                                          (unsigned char)(a->normalized != 0),
+                                          (int)a->stride, NULL);
+        }
+        if (switched) {
+            uint32_t rb = real_ensure_buffer(g, g->bound_array_buffer);
+            g->real.bind_buffer(0x8892u, rb);
+        }
+    }
     for (idx = 0u; idx < QS_GLES_MAX_ATTRIBS; idx++) {
         free(scratch[idx]);
         scratch[idx] = NULL;
@@ -3487,7 +3529,7 @@ static int gles_draw_arrays(void *user, QsCpu *cpu, QsGuestMemory *mem) {
                                     (uint32_t)first + (uint32_t)count - 1u,
                                     scratch);
             g->real.draw_arrays(cpu->r[0], (int)first, (int)count);
-            real_free_client_arrays(scratch);
+            real_free_client_arrays(g, scratch);
         }
     } else if (g->soft != NULL) {
         (void)qs_gles_soft_draw_arrays(g, cpu->r[0], (int32_t)cpu->r[1],
@@ -3702,7 +3744,7 @@ static int gles_draw_elements(void *user, QsCpu *cpu, QsGuestMemory *mem) {
                     }
                 }
             }
-            real_free_client_arrays(scratch);
+            real_free_client_arrays(g, scratch);
         }
     } else if (g->soft != NULL) {
         (void)qs_gles_soft_draw_elements(g, cpu->r[0], cpu->r[1], cpu->r[2],

@@ -383,6 +383,12 @@ static void import_log(QsImportBridge *b, uint32_t site, uint32_t target,
     b->log_count++;
 }
 
+static int g_gl_trace_on = 0;
+
+void qs_exec_set_gl_trace(int on) {
+    g_gl_trace_on = on ? 1 : 0;
+}
+
 static int import_invoke_index(QsImportBridge *b, QsGuestMemory *mem,
                                QsCpu *cpu, const char *symbol, int idx,
                                uint32_t site, uint32_t target) {
@@ -398,7 +404,7 @@ static int import_invoke_index(QsImportBridge *b, QsGuestMemory *mem,
         if (trace_gl < 0) {
             trace_gl = getenv("QS_TRACE_GL") != NULL ? 1 : 0;
         }
-        if (trace_gl && strncmp(symbol, "_gl", 3) == 0) {
+        if ((trace_gl || g_gl_trace_on) && strncmp(symbol, "_gl", 3) == 0) {
             int _st;
             fprintf(stderr,
                     "QS_GL_CALL %s r0=0x%08x r1=0x%08x r2=0x%08x "
