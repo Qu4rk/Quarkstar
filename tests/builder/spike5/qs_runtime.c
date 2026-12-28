@@ -53,3 +53,8 @@ uint32_t qs_mem_cksum(void) {
     }
     return h;
 }
+int qs_preempt(QsCpu *c, uint32_t resume_pc) {
+    (void)c;
+    (void)resume_pc;
+    return 0;
+}

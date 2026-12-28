@@ -24,4 +24,5 @@ void qs_vcmpd(QsCpu *c, double a, double b);
 void qs_mem_poke(uint32_t addr, uint32_t v);
 uint32_t qs_mem_peek(uint32_t addr);
 uint32_t qs_mem_cksum(void);
+int qs_preempt(QsCpu *c, uint32_t resume_pc);
 #endif
