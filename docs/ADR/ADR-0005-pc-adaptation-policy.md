@@ -1,6 +1,6 @@
 # ADR-0005 — PC Adaptation Policy
 
-- **Status:** Accepted (Phase 2, NA-09 slice 4)
+- **Status:** Accepted (Phase 2, NA-09 slice 4). **2026-12-28 state:** real menu/new-game/Continue interaction with injected touch, real save writes/reloads and cutscene rendering observed under software GLES (f262 fault, U-29); real ANGLE→D3D11 `angle11` ran 206 frames status=0; gameplay/HUD, real save round-trip across restart, evidence-backed hook VA activation and M6–M9 remain open
 - **Date:** 2026-12-18
 - **Deciders:** build-mode agent (OpenCode)
 - **Relates to:** D-009, D-010 (fingerprint registry), A1–A12 (§5.15)
