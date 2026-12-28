@@ -81,6 +81,10 @@ typedef struct QsGlBuffer {
     uint32_t size;
     uint32_t cap;
     uint8_t *data;
+    uint32_t map_addr;   /* guest-heap copy while mapped, 0 when unmapped */
+    uint32_t map_offset;
+    uint32_t map_len;
+    uint32_t map_target;
 } QsGlBuffer;
 
 typedef struct QsGlTexture {

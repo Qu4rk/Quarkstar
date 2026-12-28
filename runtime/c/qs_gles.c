@@ -2199,6 +2199,12 @@ static int gles_buffer_data(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         cpu->r[0] = 0u;
         return QS_OK;
     }
+    if (getenv("QS_TRACE_DRAWS") != NULL) {
+        fprintf(stderr,
+                "QS_GLBUF op=Data target=0x%x buf=%u size=%u data=0x%x\n",
+                (unsigned)target, (unsigned)b->name, (unsigned)size,
+                (unsigned)data);
+    }
     if (size > QS_GLES_MAX_BUFFER) {
         size = QS_GLES_MAX_BUFFER;
     }
@@ -2263,6 +2269,13 @@ static int gles_buffer_sub_data(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     g->buffer_sub_data_calls++;
     b = bound_buffer_for_target(g, target);
     gl_ring("BufferSubData", target, offset, size, data, cpu->r[14]);
+    if (getenv("QS_TRACE_DRAWS") != NULL) {
+        fprintf(stderr,
+                "QS_GLBUF op=SubData target=0x%x buf=%u off=%u size=%u data=0x%x bsz=%u\n",
+                (unsigned)target, b != NULL ? (unsigned)b->name : 0u,
+                (unsigned)offset, (unsigned)size, (unsigned)data,
+                b != NULL ? (unsigned)b->size : 0u);
+    }
     if (b != NULL && offset < b->size && size > 0u && data != 0u) {
         if (size > b->size - offset) {
             size = b->size - offset;
@@ -2308,19 +2321,31 @@ static uint32_t map_slice_to_guest(QsGles *g, QsGuestMemory *mem,
 static int gles_map_buffer(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsGles *g = (QsGles *)user;
     QsGlBuffer *b;
+    uint32_t target = cpu->r[0];
     uint32_t len, addr;
     const uint8_t *src = NULL;
 
     g->import_calls++;
     g->map_calls++;
-    b = bound_buffer_for_target(g, cpu->r[0]);
+    b = bound_buffer_for_target(g, target);
     len = b != NULL ? b->size : 0u;
     if (b != NULL) {
         src = b->data;
     }
     addr = map_slice_to_guest(g, mem, src, len);
-    gl_ring("MapBuffer", cpu->r[0], len, addr, b != NULL ? b->size : 0u,
+    if (b != NULL && addr != 0u) {
+        b->map_addr = addr;
+        b->map_offset = 0u;
+        b->map_len = len;
+        b->map_target = target;
+    }
+    gl_ring("MapBuffer", target, len, addr, b != NULL ? b->size : 0u,
             cpu->r[14]);
+    if (getenv("QS_TRACE_DRAWS") != NULL) {
+        fprintf(stderr, "QS_GLBUF op=Map buf=%u len=%u addr=0x%x\n",
+                b != NULL ? (unsigned)b->name : 0u, (unsigned)len,
+                (unsigned)addr);
+    }
     cpu->r[0] = addr;
     return QS_OK;
 }
@@ -2328,6 +2353,7 @@ static int gles_map_buffer(void *user, QsCpu *cpu, QsGuestMemory *mem) {
 static int gles_map_buffer_range(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsGles *g = (QsGles *)user;
     QsGlBuffer *b;
+    uint32_t target = cpu->r[0];
     uint32_t offset = cpu->r[1];
     uint32_t length = cpu->r[2];
     uint32_t addr, avail = 0u;
@@ -2335,7 +2361,7 @@ static int gles_map_buffer_range(void *user, QsCpu *cpu, QsGuestMemory *mem) {
 
     g->import_calls++;
     g->map_calls++;
-    b = bound_buffer_for_target(g, cpu->r[0]);
+    b = bound_buffer_for_target(g, target);
     if (b != NULL) {
         avail = b->size;
         if (offset > avail) {
@@ -2351,16 +2377,60 @@ static int gles_map_buffer_range(void *user, QsCpu *cpu, QsGuestMemory *mem) {
         length = 0u;
     }
     addr = map_slice_to_guest(g, mem, src, length);
-    gl_ring("MapRange", cpu->r[0], offset, length, addr, cpu->r[14]);
+    if (b != NULL && addr != 0u) {
+        b->map_addr = addr;
+        b->map_offset = offset;
+        b->map_len = length;
+        b->map_target = target;
+    }
+    gl_ring("MapRange", target, offset, length, addr, cpu->r[14]);
+    if (getenv("QS_TRACE_DRAWS") != NULL) {
+        fprintf(stderr, "QS_GLBUF op=MapRange buf=%u off=%u len=%u addr=0x%x\n",
+                b != NULL ? (unsigned)b->name : 0u, (unsigned)offset,
+                (unsigned)length, (unsigned)addr);
+    }
     cpu->r[0] = addr;
     return QS_OK;
 }
 
 static int gles_unmap_buffer(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     QsGles *g = (QsGles *)user;
-    (void)mem;
+    uint32_t target = cpu->r[0];
+    QsGlBuffer *b = bound_buffer_for_target(g, target);
     g->import_calls++;
-    gl_ring("UnmapBuffer", cpu->r[0], 0u, 0u, 0u, cpu->r[14]);
+    if (b != NULL && b->map_addr != 0u) {
+        uint32_t len = b->map_len;
+        if (b->data != NULL && len > 0u) {
+            if (b->map_offset >= b->size) {
+                len = 0u;
+            } else if (len > b->size - b->map_offset) {
+                len = b->size - b->map_offset;
+            }
+            if (len > 0u &&
+                qs_mem_read(mem, b->map_addr, b->data + b->map_offset, len) == QS_OK) {
+                if (g->real_active && g->real.buffer_sub_data != NULL) {
+                    uint32_t rn = real_ensure_buffer(g, b->name);
+                    if (rn != 0u) {
+                        g->real.buffer_sub_data(target,
+                                                (intptr_t)b->map_offset,
+                                                (intptr_t)len,
+                                                (const void *)(b->data + b->map_offset));
+                    }
+                }
+            }
+        }
+        if (getenv("QS_TRACE_DRAWS") != NULL) {
+            fprintf(stderr, "QS_GLBUF op=Unmap buf=%u off=%u len=%u\n",
+                    (unsigned)b->name, (unsigned)b->map_offset,
+                    (unsigned)b->map_len);
+        }
+        (void)qs_heap_free(g->heap, b->map_addr);
+        b->map_addr = 0u;
+        b->map_offset = 0u;
+        b->map_len = 0u;
+        b->map_target = 0u;
+    }
+    gl_ring("UnmapBuffer", target, 0u, 0u, 0u, cpu->r[14]);
     cpu->r[0] = 1u;
     return QS_OK;
 }
@@ -3729,6 +3799,41 @@ static int gles_draw_elements(void *user, QsCpu *cpu, QsGuestMemory *mem) {
             uint8_t *scratch[QS_GLES_MAX_ATTRIBS];
             memset(scratch, 0, sizeof scratch);
             real_bind_client_arrays(g, mem, max_index, scratch);
+            if (getenv("QS_TRACE_DRAWS") != NULL) {
+                QsGlBuffer *eb = g->bound_element_buffer != 0u
+                                     ? ensure_buffer(g, g->bound_element_buffer)
+                                     : NULL;
+                uint32_t ai;
+                fprintf(stderr,
+                        "QS_REAL_DRAW n=%u mode=0x%x count=%d type=0x%x idx=0x%x max=%u eb=%u(bsz=%u bdata=%d) trace_gl=%d\n",
+                        (unsigned)g->draw_calls, (unsigned)cpu->r[0],
+                        (int)count, (unsigned)type, (unsigned)indices,
+                        (unsigned)max_index,
+                        (unsigned)g->bound_element_buffer,
+                        eb != NULL ? (unsigned)eb->size : 0u,
+                        eb != NULL && eb->data != NULL,
+                        (getenv("QS_TRACE_GL") != NULL ||
+                         getenv("QS_TRACE_GL_FRAMES") != NULL) ? 1 : 0);
+                for (ai = 0u; ai < QS_GLES_MAX_ATTRIBS; ai++) {
+                    const QsGlAttribState *a = &g->attribs[ai];
+                    uint32_t stride;
+                    unsigned long long bytes;
+                    if (!a->enabled) {
+                        continue;
+                    }
+                    stride = a->stride != 0u
+                                 ? a->stride
+                                 : (uint32_t)a->size * gl_comp_bytes(a->type);
+                    bytes = (unsigned long long)(max_index + 1u) * stride;
+                    fprintf(stderr,
+                            "QS_REAL_ATTR %u size=%d type=0x%x norm=%d stride=%u buf=%u ptr=0x%x bytes=%llu copied=%d\n",
+                            (unsigned)ai, a->size, (unsigned)a->type,
+                            a->normalized, (unsigned)a->stride,
+                            (unsigned)a->buffer, (unsigned)a->ptr, bytes,
+                            scratch[ai] != NULL);
+                }
+                fflush(stderr);
+            }
             if (g->bound_element_buffer != 0u) {
                 g->real.draw_elements(cpu->r[0], (int)count, type,
                                       (const void *)(uintptr_t)indices);
@@ -3988,6 +4093,13 @@ static int gles_vertex_attrib_pointer(void *user, QsCpu *cpu,
     g->attrib_calls++;
     gl_ring("VAptr", idx, (size << 16) | (stride & 0xffffu), type, pointer,
             cpu->r[14]);
+    if (getenv("QS_TRACE_DRAWS") != NULL) {
+        fprintf(stderr,
+                "QS_VAPTR idx=%u size=%u type=0x%x norm=%u stride=%u ptr=0x%x buf=%u\n",
+                (unsigned)idx, (unsigned)size, (unsigned)type,
+                (unsigned)normalized, (unsigned)stride, (unsigned)pointer,
+                (unsigned)g->bound_array_buffer);
+    }
     if (idx < QS_GLES_MAX_ATTRIBS) {
         QsGlAttribState *a = &g->attribs[idx];
         a->size = size >= 1u && size <= 4u ? (int)size : 4;

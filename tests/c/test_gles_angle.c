@@ -33,6 +33,10 @@ typedef struct FakeGl {
     int tex_upload_calls;
     int tex_param_calls;
     int buffer_data_calls;
+    int buffer_sub_data_calls;
+    intptr_t sub_offset;
+    intptr_t sub_size;
+    unsigned char sub_buf[16];
     int draw_arrays_calls;
     int read_pixels_calls;
     int uniform4fv_calls;
@@ -235,6 +239,18 @@ static void f_buffer_data(unsigned int target, intptr_t size, const void *data,
     f->buffer_data_calls++;
     if (data != NULL && size >= 4) {
         memcpy(&f->vb_first, data, sizeof f->vb_first);
+    }
+}
+
+static void f_buffer_sub_data(unsigned int target, intptr_t offset,
+                              intptr_t size, const void *data) {
+    FakeGl *f = g_fake;
+    (void)target;
+    f->buffer_sub_data_calls++;
+    f->sub_offset = offset;
+    f->sub_size = size;
+    if (data != NULL && size > 0 && size <= (intptr_t)sizeof f->sub_buf) {
+        memcpy(f->sub_buf, data, (size_t)size);
     }
 }
 
@@ -482,6 +498,7 @@ int main(void) {
     api.tex_image_2d = f_tex_image_2d;
     api.tex_parameter_i = f_tex_parameter_i;
     api.buffer_data = f_buffer_data;
+    api.buffer_sub_data = f_buffer_sub_data;
     api.enable_vertex_attrib_array = f_enable_vertex_attrib_array;
     api.disable_vertex_attrib_array = f_disable_vertex_attrib_array;
     api.vertex_attrib_pointer = f_vertex_attrib_pointer;
@@ -618,6 +635,26 @@ int main(void) {
     CHECK(call4(&ib, &mem, &cpu, "_glBufferData", 0x8892u, sizeof verts,
                 verts_addr, 0x88E4u) == QS_OK);
     CHECK(fake.buffer_data_calls == 1 && fake.vb_first == -1.0f);
+    /* Map/unmap writeback: guest writes into the mapped copy, unmap copies
+     * back to the shadow buffer and uploads through the real backend. */
+    CHECK(call4(&ib, &mem, &cpu, "_glMapBufferRangeEXT", 0x8892u, 4u, 8u, 6u) ==
+          QS_OK);
+    {
+        uint32_t map_addr = cpu.r[0];
+        static const unsigned char pat[8] = {9, 8, 7, 6, 5, 4, 3, 2};
+        const QsGlBuffer *sfb;
+        CHECK(map_addr != 0u);
+        (void)qs_mem_write(&mem, map_addr, pat, 8u);
+        CHECK(call4(&ib, &mem, &cpu, "_glUnmapBufferOES", 0x8892u, 0, 0, 0) ==
+              QS_OK);
+        CHECK(cpu.r[0] == 1u);
+        CHECK(fake.buffer_sub_data_calls == 1);
+        CHECK(fake.sub_offset == 4 && fake.sub_size == 8);
+        CHECK(memcmp(fake.sub_buf, pat, 8u) == 0);
+        sfb = qs_gles_find_buffer(&gles, buf);
+        CHECK(sfb != NULL && memcmp(sfb->data + 4, pat, 8u) == 0);
+        CHECK(sfb != NULL && sfb->map_addr == 0u);
+    }
     CHECK(call4(&ib, &mem, &cpu, "_glEnableVertexAttribArray", loc_pos, 0, 0,
                 0) == QS_OK);
     stack_put32(&mem, 0u, 0u);
