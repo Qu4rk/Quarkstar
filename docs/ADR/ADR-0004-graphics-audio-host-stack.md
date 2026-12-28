@@ -1,6 +1,6 @@
 # ADR-0004 — Graphics & Audio Host Stack
 
-- **Status:** Accepted (Phase 2, NA-09 slice 8) — Spike 4 (graphics) and Spike 6
+- **Status:** Accepted (Phase 2, NA-09 slice 8) — **2026-12-28 state:** `glMapBuffer`/`glUnmapBuffer` writeback fixed (`225aa0d`/`1b791fa`), real ANGLE→D3D11 real-game `angle11` ran 206 frames status=0, no crash, 13,980 draws, 207/207 programs linked; software GLES renders menu/3D cutscene frames and faults at f262 on zeroed `std::cout` cell (U-29); gameplay/HUD and M6–M9 remain open — Spike 4 (graphics) and Spike 6
   (audio/video) passed on a clean Windows 11 VM (see evidence sections below)
 - **Date:** 2026-12-18; Spike 4 recorded 2026-12-19; Spike 6 recorded 2026-12-19
 - **Deciders:** build-mode agent (OpenCode)
