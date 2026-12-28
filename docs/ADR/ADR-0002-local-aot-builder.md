@@ -1,6 +1,6 @@
 # ADR-0002 — Local AOT Builder: Stack, Job Model & Toolchain Bundling
 
-- **Status:** Accepted (Phase 2, NA-09 slice 6) — Spike 5 passed on a clean Windows 11 VM (see §Spike 5 evidence). **2026-12-28 state:** pushed HEAD `1b791fa` (Actions run `52219437007` green), dev CTest 18/18, builder pytest 17 passed, clean-room 1051 files / 0 violations; lifted real-game exe plays real menu/new-game/Continue, writes/reloads saves and renders cutscene under software GLES (f262 fault, U-29), and real ANGLE→D3D11 `angle11` ran 206 frames status=0; gameplay/HUD, save round-trip, hooks and M6–M9 remain open
+- **Status:** Accepted (Phase 2, NA-09 slice 6) — Spike 5 passed on a clean Windows 11 VM (see §Spike 5 evidence). **2026-12-28 state:** latest code commit `1b791fa` + docs commit (Actions run `52219437007` green), dev CTest 18/18, builder pytest 17 passed, clean-room 1051 files / 0 violations; lifted real-game exe plays real menu/new-game/Continue, writes/reloads saves and renders cutscene under software GLES (f262 fault, U-29), and real ANGLE→D3D11 `angle11` ran 206 frames status=0; gameplay/HUD, save round-trip, hooks and M6–M9 remain open
 - **Date:** 2026-12-18; Spike 5 recorded 2026-12-19
 - **Deciders:** build-mode agent (OpenCode)
 - **Relates to:** D-002 (local AOT builder), D-008 (builder stack, now locked), U-16
