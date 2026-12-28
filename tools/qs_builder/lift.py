@@ -98,6 +98,9 @@ def driver_source(
         '#include "qs_crash.h"',
         '#include "qs_exec.h"',
         '#include "qs_host.h"',
+        "#if defined(_WIN32)",
+        "#include <windows.h>",
+        "#endif",
         "",
     ]
     for fn in functions:
@@ -245,6 +248,40 @@ static void qs_write_screenshot(QsHost *h, const char *path) {
     free(pix);
 }
 
+#if defined(_WIN32)
+static LONG CALLBACK qs_crash_filter(EXCEPTION_POINTERS *ep) {
+    const char *en = getenv("QS_CRASH_DUMP");
+    EXCEPTION_RECORD *er;
+    CONTEXT *cx;
+    HMODULE hm = NULL;
+    char mod[300];
+    uintptr_t base = 0;
+    if (en == NULL || en[0] == '\0' || ep == NULL) return EXCEPTION_CONTINUE_SEARCH;
+    er = ep->ExceptionRecord;
+    cx = ep->ContextRecord;
+    mod[0] = '\0';
+    if (GetModuleHandleExA(0x00000004u | 0x00000002u, (LPCSTR)(uintptr_t)cx->Rip, &hm) && hm != NULL) {
+        GetModuleFileNameA(hm, mod, (DWORD)sizeof mod);
+        base = (uintptr_t)hm;
+    }
+    fprintf(stderr, "QS_CRASH code=0x%08lx addr=%p rip=%p off=0x%llx module=%s rsp=%p rbp=%p rax=%p rbx=%p rcx=%p rdx=%p rsi=%p rdi=%p r8=%p r9=%p r10=%p r11=%p r12=%p r13=%p r14=%p r15=%p\n",
+            (unsigned long)er->ExceptionCode, er->ExceptionAddress,
+            (void *)(uintptr_t)cx->Rip,
+            (unsigned long long)((uintptr_t)cx->Rip - base),
+            mod[0] != '\0' ? mod : "-",
+            (void *)(uintptr_t)cx->Rsp, (void *)(uintptr_t)cx->Rbp,
+            (void *)(uintptr_t)cx->Rax, (void *)(uintptr_t)cx->Rbx,
+            (void *)(uintptr_t)cx->Rcx, (void *)(uintptr_t)cx->Rdx,
+            (void *)(uintptr_t)cx->Rsi, (void *)(uintptr_t)cx->Rdi,
+            (void *)(uintptr_t)cx->R8, (void *)(uintptr_t)cx->R9,
+            (void *)(uintptr_t)cx->R10, (void *)(uintptr_t)cx->R11,
+            (void *)(uintptr_t)cx->R12, (void *)(uintptr_t)cx->R13,
+            (void *)(uintptr_t)cx->R14, (void *)(uintptr_t)cx->R15);
+    fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 static int qs_run_host(const char *path, const char *bundle_root, const char *data_root, uint32_t max_dispatches, uint32_t frames) {
     FILE *fp;
     long len;
@@ -273,6 +310,15 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     const char *soft_from_env = getenv("QS_HOST_SOFT_GLES_FROM");
     unsigned long soft_from = 0ul;
     int st;
+#if defined(_WIN32)
+    if (getenv("QS_CRASH_DUMP") != NULL) {
+        static int qs_crash_handler_installed = 0;
+        if (!qs_crash_handler_installed) {
+            AddVectoredExceptionHandler(1u, qs_crash_filter);
+            qs_crash_handler_installed = 1;
+        }
+    }
+#endif
     fp = fopen(path, "rb");
     if (fp == NULL) {
         fprintf(stderr, "cannot open %s\n", path);
@@ -361,6 +407,14 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
         if (st == QS_OK && soft_from != 0ul && h->gles_initialized &&
             h->gles.soft == NULL && frame_calls + 1ul >= soft_from) {
             (void)qs_gles_soft_init(&h->gles, 480u, 320u);
+        }
+        {
+            const char *gtr = getenv("QS_TRACE_GL_FRAMES");
+            unsigned long ga = 0ul, gb = 0ul;
+            if (gtr != NULL && sscanf(gtr, "%lu-%lu", &ga, &gb) == 2) {
+                unsigned long gf = (unsigned long)(frame_calls + 1u);
+                qs_exec_set_gl_trace((gf >= ga && gf <= gb) ? 1 : 0);
+            }
         }
         st = qs_host_frame(h, now_ms, &fs);
         if (st != QS_OK) break;

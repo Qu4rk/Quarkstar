@@ -107,6 +107,9 @@ int qs_import_call(QsImportBridge *b, QsGuestMemory *mem, QsCpu *cpu,
 int qs_import_call_index(QsImportBridge *b, QsGuestMemory *mem, QsCpu *cpu,
                          int idx, const char *symbol, uint32_t site,
                          uint32_t target);
+/* Toggle per-call _gl* symbol tracing (in addition to QS_TRACE_GL). Used by
+ * the host driver to trace selected frames only. */
+void qs_exec_set_gl_trace(int on);
 /* Resolve a guest import stub VA to its symbol and dispatch it. */
 int qs_stub_call(const QsLoadedImage *img, QsImportBridge *b,
                  QsGuestMemory *mem, QsCpu *cpu, uint32_t stub_va,
