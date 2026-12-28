@@ -433,6 +433,7 @@ done:
 }
 #endif
 
+#if defined(_WIN32)
 static uint8_t *read_file_all(const char *path, uint32_t *len_out) {
     FILE *f = fopen(path, "rb");
     long n;
@@ -464,6 +465,7 @@ static uint8_t *read_file_all(const char *path, uint32_t *len_out) {
     *len_out = (uint32_t)n;
     return buf;
 }
+#endif
 
 static void test_mp3(void) {
     char path[256];
