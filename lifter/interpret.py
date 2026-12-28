@@ -1986,9 +1986,11 @@ def _step(cpu: QsCpu, mem, i: dict):
         nb_in = i["bits"] // 8
         nb_out = nb_in * 2
         lanes = 8 // nb_in
+        # ARM reads the full 64-bit source before writing the 128-bit destination;
+        # Vd may equal Vm or Vm+1 (source in the upper half of the destination Q).
+        src_bytes = bytes(cpu.vfp[vm * 8 : vm * 8 + 8])
         for lane in range(lanes):
-            src = vm * 8 + lane * nb_in
-            raw = int.from_bytes(cpu.vfp[src : src + nb_in], "little")
+            raw = int.from_bytes(src_bytes[lane * nb_in : (lane + 1) * nb_in], "little")
             if i["unsigned"] or not (raw & (1 << (nb_in * 8 - 1))):
                 val = raw
             else:
@@ -2003,7 +2005,7 @@ def _step(cpu: QsCpu, mem, i: dict):
             off = vm * 8 + 4 * lane
             val = int.from_bytes(cpu.vfp[off : off + 4], "little")
             if op == "neon_vneg_f32":
-                val |= 0x80000000
+                val ^= 0x80000000
             else:
                 val &= 0x7FFFFFFF
             cpu.vfp[vd * 8 + 4 * lane : vd * 8 + 4 * lane + 4] = val.to_bytes(4, "little")

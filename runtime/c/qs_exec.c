@@ -479,7 +479,73 @@ static int copy_out(QsCpu *cpu, QsGuestMemory *mem, uint32_t dst, uint32_t src,
                 fprintf(stderr, "QS_WATCHCPY src=0x%08x dst=0x%08x n=%u lr=0x%08x\n",
                         (unsigned)src, (unsigned)dst, (unsigned)count,
                         (unsigned)cpu->r[14]);
+                {
+                    const char *wr = getenv("QS_WREG");
+                    if (wr != NULL && wr[0] != '\0') {
+                        fprintf(stderr, "QS_CREG r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x sp=%08x lr=%08x\n",
+                                (unsigned)cpu->r[0], (unsigned)cpu->r[1], (unsigned)cpu->r[2], (unsigned)cpu->r[3],
+                                (unsigned)cpu->r[4], (unsigned)cpu->r[5], (unsigned)cpu->r[6], (unsigned)cpu->r[7],
+                                (unsigned)cpu->r[8], (unsigned)cpu->r[9], (unsigned)cpu->r[10], (unsigned)cpu->r[11],
+                                (unsigned)cpu->r[12], (unsigned)cpu->r[13], (unsigned)cpu->r[14]);
+                    }
+                }
             }
+        }
+    }
+    {
+        const char *be = getenv("QS_TRACE_BIGCOPY");
+        if (be != NULL && be[0] != '\0' && count >= 1024u) {
+            fprintf(stderr, "QS_BIGCOPY src=0x%08x dst=0x%08x n=%u lr=0x%08x\n",
+                    (unsigned)src, (unsigned)dst, (unsigned)count,
+                    (unsigned)cpu->r[14]);
+            fflush(stderr);
+        }
+    }
+    {
+        const char *re = getenv("QS_COPY_RANGE");
+        if (re != NULL && re[0] != '\0') {
+            unsigned long rlo = 0ul, rhi = 0ul;
+            if (sscanf(re, "%lx-%lx", &rlo, &rhi) == 2 && rlo < rhi) {
+                uint32_t lo = (uint32_t)rlo, hi = (uint32_t)rhi;
+                int src_hit = (src < hi && src + count > lo);
+                int dst_hit = (dst < hi && dst + count > lo);
+                if (src_hit || dst_hit) {
+                    fprintf(stderr, "QS_RANGECPY src=0x%08x dst=0x%08x n=%u lr=0x%08x s=%d d=%d\n",
+                            (unsigned)src, (unsigned)dst, (unsigned)count,
+                            (unsigned)cpu->r[14], src_hit, dst_hit);
+                    fflush(stderr);
+                }
+            }
+        }
+    }
+    {
+        const char *sr = getenv("QS_TRACE_SHAPE_REFILL");
+        if (sr != NULL && sr[0] != '\0') {
+            static int armed = 0, logged = 0;
+            uint32_t refill_src = (uint32_t)strtoul(sr, NULL, 0);
+            if (src == refill_src && dst == 0x807dfddcu && count == 4096u) {
+                armed = 1;
+                logged = 0;
+                fprintf(stderr, "QS_SREFILL src=0x%08x dst=0x%08x\n", (unsigned)src, (unsigned)dst);
+            } else if (armed && dst == 0x807dfddcu && count == 4096u) {
+                armed = 0;
+            } else if (armed && src >= 0x807dfddcu && src < 0x807dfddcu + 4096u && logged < 160) {
+                uint32_t sp = cpu->r[13], i;
+                logged++;
+                fprintf(stderr, "QS_SREAD off=0x%03x n=%u dst=0x%08x lr=0x%08x sp=0x%08x",
+                        (unsigned)(src - 0x807dfddcu), (unsigned)count,
+                        (unsigned)dst, (unsigned)cpu->r[14], (unsigned)sp);
+                for (i = 0u; i < 64u; i++) {
+                    uint32_t w = 0u;
+                    if (qs_mem_read32(mem, sp + i * 4u, &w) != QS_OK) break;
+                    if (w >= 0x4000u && w < 0xf44000u) {
+                        fprintf(stderr, " s%u=0x%08x", (unsigned)(i * 4u), (unsigned)(w & ~1u));
+                    }
+                }
+                fprintf(stderr, "\n");
+                fflush(stderr);
+            }
+            (void)0;
         }
     }
     if ((uint64_t)dst + count > 0x100000000ULL ||

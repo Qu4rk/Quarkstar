@@ -2,11 +2,13 @@
 #include "qs_vfs.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
+#include <direct.h>
 #include <io.h>
 #include <sys/stat.h>
 #else
@@ -598,6 +600,9 @@ int qs_vfs_mem_write(QsVfs *v, const char *guest_path, const uint8_t *data,
     }
     f->size = size;
     f->is_dir = 0;
+    if (getenv("QS_TRACE_VFS_WRITE") != NULL) {
+        fprintf(stderr, "QS_VFS_WRITE path=%s size=%u\n", norm, size);
+    }
     return QS_OK;
 }
 
@@ -624,6 +629,108 @@ int qs_vfs_mem_mkdir(QsVfs *v, const char *guest_path) {
     }
     f->is_dir = 1;
     return QS_OK;
+}
+
+static int vfs_mkdir_one(const char *path) {
+#if defined(_WIN32)
+    if (_mkdir(path) == 0) {
+        return 0;
+    }
+#else
+    if (mkdir(path, 0700) == 0) {
+        return 0;
+    }
+#endif
+    return (errno == EEXIST && path_exists(path)) ? 0 : -1;
+}
+
+static int vfs_ensure_parent_dirs(const char *host_path) {
+    char dir[QS_VFS_PATH_MAX];
+    size_t i, n;
+    if (host_path == NULL) {
+        return QS_ERR_ARG;
+    }
+    n = strlen(host_path);
+    if (n >= sizeof dir) {
+        return QS_ERR_RANGE;
+    }
+    memcpy(dir, host_path, n + 1u);
+    while (n > 1u && dir[n - 1u] != '/' && dir[n - 1u] != '\\') {
+        n--;
+    }
+    if (n <= 1u) {
+        return QS_OK;
+    }
+    dir[n] = '\0';
+    for (i = 1u; i < n; i++) {
+        if (dir[i] == '/' || dir[i] == '\\') {
+            char saved;
+            if (i == 2u && dir[1] == ':') {
+                continue;
+            }
+            saved = dir[i];
+            dir[i] = '\0';
+            if (dir[0] != '\0' && vfs_mkdir_one(dir) != 0) {
+                return QS_ERR_FORMAT;
+            }
+            dir[i] = saved;
+        }
+    }
+    while (n > 1u && (dir[n - 1u] == '/' || dir[n - 1u] == '\\')) {
+        dir[--n] = '\0';
+    }
+    if (dir[0] != '\0' && vfs_mkdir_one(dir) != 0) {
+        return QS_ERR_FORMAT;
+    }
+    return QS_OK;
+}
+
+int qs_vfs_export_memory(QsVfs *v, uint32_t *exported_out,
+                         uint32_t *skipped_out) {
+    uint32_t i, exported = 0u, skipped = 0u;
+    int result = QS_OK;
+    if (v == NULL) {
+        return QS_ERR_ARG;
+    }
+    for (i = 0u; i < v->file_count; i++) {
+        const QsVfsFile *f = &v->files[i];
+        char host[QS_VFS_PATH_MAX];
+        int writable = 0;
+        int st;
+        FILE *fp;
+        if (f->is_dir) {
+            continue;
+        }
+        st = qs_vfs_map_guest(v, f->path, host, sizeof host, &writable);
+        if (st != QS_OK || !writable) {
+            skipped++;
+            continue;
+        }
+        st = vfs_ensure_parent_dirs(host);
+        if (st != QS_OK) {
+            result = st;
+            continue;
+        }
+        fp = fopen(host, "wb");
+        if (fp == NULL) {
+            result = QS_ERR_FORMAT;
+            continue;
+        }
+        if (f->size > 0u && fwrite(f->data, 1u, f->size, fp) != f->size) {
+            result = QS_ERR_FORMAT;
+        }
+        if (fclose(fp) != 0) {
+            result = QS_ERR_FORMAT;
+        }
+        exported++;
+    }
+    if (exported_out != NULL) {
+        *exported_out = exported;
+    }
+    if (skipped_out != NULL) {
+        *skipped_out = skipped;
+    }
+    return result;
 }
 
 int qs_vfs_mem_read(QsVfs *v, const char *guest_path, uint8_t *out,

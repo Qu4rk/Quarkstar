@@ -386,32 +386,39 @@ static int str_append_buf(QsCxx *cx, uint32_t obj, const uint8_t *extra,
         return QS_ERR_RANGE;
     }
     st = str_info(cx, obj, &s);
-    if (st == QS_OK) {
-        st = str_payload(cx, &s, &old, &oldlen);
-    }
     if (st != QS_OK) {
-        free(old);
         return st;
     }
-    if (oldlen > CXX_MAX - elen) {
-        free(old);
+    if (s.len > CXX_MAX - elen) {
         return QS_ERR_RANGE;
     }
-    newlen = oldlen + elen;
+    newlen = s.len + elen;
     if (elen == 0u) {
-        free(old);
         return QS_OK;
     }
-    /* Reuse the existing unique buffer when it already has enough room. */
-    if (s.data != 0u && s.ref == 0u && s.cap >= newlen) {
-        st = qs_mem_write(cx->mem, s.data + oldlen, extra, elen);
+    /* Reuse the existing unique buffer when it already has enough room. Both
+     * refcount 0 and the leaked marker (NPOS) mean this object owns the rep
+     * exclusively; copied reps are cloned by _grab_rep. This avoids cloning
+     * the whole string on every char-by-char append. */
+    if (s.data != 0u && (s.ref == 0u || s.ref == CXX_NPOS) &&
+        s.cap >= newlen) {
+        st = qs_mem_write(cx->mem, s.data + s.len, extra, elen);
         if (st == QS_OK) {
             (void)qs_mem_write8(cx->mem, s.data + newlen, 0u);
             st = cxx_wr32(cx, s.data - 12u, newlen);
         }
+        return st;
+    }
+    st = str_payload(cx, &s, &old, &oldlen);
+    if (st != QS_OK) {
         free(old);
         return st;
     }
+    if (oldlen != s.len || oldlen > CXX_MAX - elen) {
+        free(old);
+        return QS_ERR_RANGE;
+    }
+    newlen = oldlen + elen;
     st = buf_new(newlen, &nbuf);
     if (st == QS_OK) {
         if (oldlen != 0u) {
@@ -596,9 +603,11 @@ static int char_bitmap(QsCxx *cx, uint32_t ptr, uint32_t n,
     return QS_OK;
 }
 
+/* AAPCS32 stack arguments occupy full 32-bit slots (size_t/int/char widened
+ * to a word). Read the whole slot; lengths above 255 must not be truncated. */
 static uint32_t stack_byte(QsCxx *cx, const QsCpu *cpu, uint32_t *out) {
     uint32_t v = 0u;
-    int st = qs_mem_read8(cx->mem, cpu->r[13], &v);
+    int st = qs_mem_read32(cx->mem, cpu->r[13], &v);
     if (st != QS_OK) {
         snprintf(cx->error, sizeof cx->error, "cxx stack read fault at 0x%08x",
                  (unsigned)cpu->r[13]);
@@ -956,12 +965,33 @@ static int shim_str_replace_cstr(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     int st;
     (void)mem;
     st = (int)stack_byte(cx, cpu, &elen);
+    if (getenv("QS_TRACE_CXX") != NULL) {
+        uint32_t d = 0u, l = 0u, c = 0u, r = 0u;
+        (void)qs_mem_read32(cx->mem, cpu->r[0], &d);
+        if (d >= 12u) {
+            (void)qs_mem_read32(cx->mem, d - 12u, &l);
+            (void)qs_mem_read32(cx->mem, d - 8u, &c);
+            (void)qs_mem_read32(cx->mem, d - 4u, &r);
+        }
+        fprintf(stderr,
+                "QS_CXX_REPLACE obj=0x%08x pos=%u count=%u s=0x%08x n=%u "
+                "data=0x%08x len=%u cap=%u ref=0x%08x sp=0x%08x lr=0x%08x r12=0x%08x before=%d\n",
+                (unsigned)cpu->r[0], (unsigned)cpu->r[1], (unsigned)cpu->r[2],
+                (unsigned)cpu->r[3], (unsigned)elen, (unsigned)d, (unsigned)l,
+                (unsigned)c, (unsigned)r, (unsigned)cpu->r[13],
+                (unsigned)cpu->r[14], (unsigned)cpu->r[12], st);
+        fflush(stderr);
+    }
     if (st == QS_OK) {
         st = guest_bytes(cx, cpu->r[3], cpu->r[3] != 0u ? elen : 0u, &extra);
     }
     if (st == QS_OK) {
         st = str_replace_buf(cx, cpu->r[0], cpu->r[1], cpu->r[2], extra,
                              cpu->r[3] != 0u ? elen : 0u);
+    }
+    if (st != QS_OK && getenv("QS_TRACE_CXX") != NULL) {
+        fprintf(stderr, "QS_CXX_REPLACE_FAIL st=%d err=%s\n", st, cx->error);
+        fflush(stderr);
     }
     free(extra);
     return st;
@@ -2884,6 +2914,42 @@ static int get_sstream_vtables(QsCxx *cx, uint32_t *primary_out,
     return QS_OK;
 }
 
+/* Mirror the guest stringbuf buffer range into the basic_streambuf get/put
+ * area pointers guest inline code reads directly.  The stringbuf subobject
+ * starts at base+0x0c; its six pointers are in_beg/in_cur/in_end at
+ * base+0x10/0x14/0x18 and out_beg/out_cur/out_end at base+0x1c/0x20/0x24
+ * (libstdc++.6 layout, confirmed from the guest's own inline field setup). */
+static int sstream_sync_buf(QsCxx *cx, uint32_t base) {
+    uint32_t data = 0u, len = 0u;
+    int st = qs_mem_read32(cx->mem, base + 0x30u, &data);
+    if (st != QS_OK) {
+        return st;
+    }
+    if (data >= 12u) {
+        st = qs_mem_read32(cx->mem, data - 12u, &len);
+        if (st != QS_OK) {
+            return st;
+        }
+    }
+    st = cxx_wr32(cx, base + 0x10u, data);
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, base + 0x14u, data);
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, base + 0x18u, data + len);
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, base + 0x1cu, data);
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, base + 0x20u, data + len);
+    }
+    if (st == QS_OK) {
+        st = cxx_wr32(cx, base + 0x24u, data + len);
+    }
+    return st;
+}
+
 static int init_sstream_guest(QsCxx *cx, uint32_t base) {
     uint32_t vtp = 0u, vto = 0u, empty = 0u, ios = base + QS_CXX_IOS_OFF;
     int st = get_sstream_vtables(cx, &vtp, &vto);
@@ -2911,6 +2977,9 @@ static int init_sstream_guest(QsCxx *cx, uint32_t base) {
     if (st == QS_OK) {
         st = cxx_wr32(cx, base + 0x30u, empty);
     }
+    if (st == QS_OK) {
+        st = sstream_sync_buf(cx, base);
+    }
     if (st != QS_OK) {
         return st;
     }
@@ -2931,18 +3000,9 @@ static int init_sstream_guest(QsCxx *cx, uint32_t base) {
     if (st == QS_OK) {
         st = cxx_wr32(cx, ios + 0x14u, 0u);       /* iostate */
     }
-    if (st == QS_OK) {
-        st = cxx_wr32(cx, ios + 0x70u, 0u);       /* tie */
-    }
-    if (st == QS_OK) {
-        st = cxx_wr8(cx, ios + 0x74u, 0x20u);     /* fill */
-    }
-    if (st == QS_OK) {
-        st = cxx_wr8(cx, ios + 0x75u, 1u);        /* fill_init */
-    }
-    if (st == QS_OK) {
-        st = cxx_wr32(cx, ios + 0x78u, 0u);       /* streambuf */
-    }
+    /* The guest stack object is 0xF0 bytes (the next local starts at
+       base+0xF0).  Fields beyond base+0xEF belong to adjacent locals, not
+       the stream object, so keep the initialised block inside it. */
     return st;
 }
 
@@ -3283,27 +3343,19 @@ static int stream_append_guest(QsCxx *cx, uint32_t ptr, uint32_t src,
         st = stream_append(cx, s, buf, count);
         if (st == QS_OK && s->is_file == 0u &&
             stream_guest_string(cx, ptr, &obj) == QS_OK) {
-            (void)str_append_buf(cx, obj, buf, count);
+            if (str_append_buf(cx, obj, buf, count) == QS_OK) {
+                (void)sstream_sync_buf(cx, s->base);
+            }
         }
     } else if (stream_guest_string(cx, ptr, &obj) == QS_OK && obj != 0u) {
         int gst;
         uint32_t base = ptr - 8u;
         gst = str_append_buf(cx, obj, buf, count);
         if (gst == QS_OK) {
-            uint32_t data2 = 0u, len2 = 0u;
-            (void)qs_mem_read32(cx->mem, obj, &data2);
-            if (data2 >= 12u) {
-                (void)qs_mem_read32(cx->mem, data2 - 12u, &len2);
-            }
-            /* Keep the inline basic_streambuf put/get pointers pointing at
-               the updated _M_string payload so guest stringbuf::str() sees
-               the appended characters. */
-            (void)qs_mem_write32(cx->mem, base + 0x10u, data2);
-            (void)qs_mem_write32(cx->mem, base + 0x14u, data2 + len2);
-            (void)qs_mem_write32(cx->mem, base + 0x18u, data2 + len2);
-            (void)qs_mem_write32(cx->mem, base + 0x1cu, data2);
-            (void)qs_mem_write32(cx->mem, base + 0x20u, data2 + len2);
-            (void)qs_mem_write32(cx->mem, base + 0x24u, data2 + len2);
+            /* Keep the inline basic_streambuf put pointers pointing at the
+               updated _M_string payload so guest inline str() sees the
+               appended characters. */
+            (void)sstream_sync_buf(cx, base);
         }
     }
     free(buf);
@@ -3319,7 +3371,10 @@ static int stream_append_text(QsCxx *cx, uint32_t ptr, const char *text) {
     }
     st = stream_append(cx, s, (const uint8_t *)text, len);
     if (st == QS_OK && s->is_file == 0u) {
-        (void)str_append_buf(cx, s->base + 0x30u, (const uint8_t *)text, len);
+        if (str_append_buf(cx, s->base + 0x30u, (const uint8_t *)text, len) ==
+            QS_OK) {
+            (void)sstream_sync_buf(cx, s->base);
+        }
     }
     return st;
 }
@@ -3372,7 +3427,6 @@ static int shim_ostream_ulong(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     ios = s->base + QS_CXX_IOS_OFF;
     (void)qs_mem_read32(cx->mem, ios + 0x0cu, &flags);
     (void)qs_mem_read32(cx->mem, ios + 8u, &width);
-    (void)qs_mem_read8(cx->mem, ios + 0x74u, &fillv);
     if ((flags & 0x4au) == 0x8u) {
         basefmt = (flags & 0x4000u) != 0u ? "%X" : "%x";
         if ((flags & 0x200u) != 0u && value != 0u) {
@@ -3451,6 +3505,10 @@ static int shim_stringbuf_assign(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     st = string_bytes(cx, cpu->r[1], &buf, &len);
     if (st == QS_OK) {
         st = stream_assign(cx, s, buf, len);
+        if (st == QS_OK && s->is_file == 0u) {
+            (void)str_set(cx, s->base + 0x30u, buf, len, len, 0);
+            (void)sstream_sync_buf(cx, s->base);
+        }
     }
     free(buf);
     return st;
@@ -3812,7 +3870,35 @@ static int shim_operator_new(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     (void)mem;
     p = cxx_alloc(cx, cpu->r[0], &err);
     if (p == 0u) {
+        if (getenv("QS_TRACE_CXX_MEM") != NULL) {
+            QsHeap *hp = cx != NULL ? cx->heap : NULL;
+            fprintf(stderr,
+                    "QS_CXX_ALLOC_FAIL req=%u st=%d heap=%08x size=%u next=%08x "
+                    "grow_next=%08x limit=%08x allocs=%u frees=%u blocks=%u "
+                    "freeblocks=%u live=%u\n",
+                    (unsigned)cpu->r[0], err,
+                    hp != NULL ? (unsigned)hp->base : 0u,
+                    hp != NULL ? (unsigned)hp->size : 0u,
+                    hp != NULL ? (unsigned)hp->next : 0u,
+                    hp != NULL ? (unsigned)hp->grow_next : 0u,
+                    hp != NULL ? (unsigned)hp->grow_limit : 0u,
+                    hp != NULL ? (unsigned)hp->alloc_calls : 0u,
+                    hp != NULL ? (unsigned)hp->free_calls : 0u,
+                    hp != NULL ? (unsigned)hp->block_count : 0u,
+                    hp != NULL ? (unsigned)hp->free_count : 0u,
+                    hp != NULL ? (unsigned)qs_heap_live_bytes(hp) : 0u);
+            fflush(stderr);
+        }
         return err != 0 ? err : QS_ERR_NOMEM;
+    }
+    if (getenv("QS_TRACE_CXX_MEM") != NULL && cpu->r[0] >= 0x100000u) {
+        QsHeap *hp = cx != NULL ? cx->heap : NULL;
+        fprintf(stderr, "QS_CXX_ALLOC_BIG req=%u addr=%08x grow_next=%08x live=%u blocks=%u\n",
+                (unsigned)cpu->r[0], (unsigned)p,
+                hp != NULL ? (unsigned)hp->grow_next : 0u,
+                hp != NULL ? (unsigned)qs_heap_live_bytes(hp) : 0u,
+                hp != NULL ? (unsigned)hp->block_count : 0u);
+        fflush(stderr);
     }
     cx->alloc_calls++;
     cpu->r[0] = p;

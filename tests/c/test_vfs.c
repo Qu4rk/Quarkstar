@@ -32,6 +32,15 @@ static int checks = 0;
         }                                                                    \
     } while (0)
 
+static int host_exists(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return 0;
+    }
+    fclose(fp);
+    return 1;
+}
+
 static int write_host(const char *path, const char *text) {
     FILE *fp = fopen(path, "wb");
     size_t n = strlen(text);
@@ -255,6 +264,40 @@ int main(void) {
         CHECK(list_has(&lr, "City.PNG", 0));
         CHECK(list_has(&lr, "Memory.bin", 0));
         CHECK(lr.count == 2);
+    }
+
+    /* ---- memory flush to writable data root -------------------------- */
+    {
+        uint32_t exported = 0u, skipped = 0u;
+        QsVfs vfs2;
+        uint8_t *hbuf = NULL;
+        uint32_t hsize = 0u;
+        CHECK(qs_vfs_mem_write(
+                  &vfs, "/var/mobile/Documents/exported.txt",
+                  (const uint8_t *)"FLUSHED", 7u) == QS_OK);
+        CHECK(qs_vfs_mem_write(
+                  &vfs,
+                  "/var/mobile/Applications/Quarkstar/gangstar4.app/"
+                  "not_exported.txt",
+                  (const uint8_t *)"NO", 2u) == QS_OK);
+        CHECK(qs_vfs_export_memory(&vfs, &exported, &skipped) == QS_OK);
+        CHECK(exported >= 1u);
+        CHECK(skipped >= 1u);
+        snprintf(p, sizeof p, "%s/Documents/exported.txt", data);
+        CHECK(host_exists(p));
+        snprintf(p, sizeof p, "%s/not_exported.txt", bundle);
+        CHECK(!host_exists(p));
+        CHECK(qs_vfs_init(&vfs2, bundle, data) == QS_OK);
+        CHECK(qs_vfs_mem_read(&vfs2, "/var/mobile/Documents/exported.txt",
+                              (uint8_t *)out, sizeof out, &got) ==
+              QS_ERR_NOT_FOUND);
+        CHECK(qs_vfs_read(&vfs2, "/var/mobile/Documents/exported.txt",
+                          &hbuf, &hsize) == QS_OK);
+        CHECK(hsize == 7u && memcmp(hbuf, "FLUSHED", 7) == 0);
+        free(hbuf);
+        qs_vfs_destroy(&vfs2);
+        snprintf(p, sizeof p, "%s/Documents/exported.txt", data);
+        (void)remove(p);
     }
 
     /* ---- remove and missing paths ------------------------------------ */

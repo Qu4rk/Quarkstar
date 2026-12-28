@@ -185,6 +185,48 @@ static int qs_heap_push_free(QsHeap *h, uint32_t addr, uint32_t size) {
     return QS_OK;
 }
 
+static int qs_heap_free_cmp(const void *a, const void *b) {
+    const QsHeapFree *fa = (const QsHeapFree *)a;
+    const QsHeapFree *fb = (const QsHeapFree *)b;
+    if (fa->addr < fb->addr) {
+        return -1;
+    }
+    if (fa->addr > fb->addr) {
+        return 1;
+    }
+    return 0;
+}
+
+/* Sort and merge adjacent free blocks. Without this, repeated small
+ * alloc/free churn fragments the free list into hundreds of thousands of
+ * small pieces that cannot satisfy large operator new[] requests even when
+ * most of the mapped heap is free. */
+static void qs_heap_compact_free(QsHeap *h) {
+    uint32_t i, out;
+    if (h == NULL || h->free_list == NULL || h->free_count < 2u) {
+        return;
+    }
+    qsort(h->free_list, (size_t)h->free_count, sizeof(QsHeapFree),
+          qs_heap_free_cmp);
+    out = 0u;
+    for (i = 0u; i < h->free_count; i++) {
+        QsHeapFree f = h->free_list[i];
+        if (out > 0u) {
+            QsHeapFree *p = &h->free_list[out - 1u];
+            uint64_t pend = (uint64_t)p->addr + (uint64_t)p->size;
+            uint64_t fend = (uint64_t)f.addr + (uint64_t)f.size;
+            if ((uint64_t)f.addr <= pend) {
+                if (fend > pend) {
+                    p->size = (uint32_t)(fend - (uint64_t)p->addr);
+                }
+                continue;
+            }
+        }
+        h->free_list[out++] = f;
+    }
+    h->free_count = out;
+}
+
 static int qs_heap_chunk_free(const QsHeap *h, uint32_t base, uint32_t chunk) {
     uint32_t first, last, page;
     if ((uint64_t)base + (uint64_t)chunk > 0x100000000ULL) {
@@ -260,6 +302,7 @@ int qs_heap_init(QsHeap *h, QsGuestMemory *mem, uint32_t base, uint32_t size) {
     h->grow_next = QS_HEAP_DEFAULT_GROW_BASE;
     h->grow_limit = QS_HEAP_DEFAULT_GROW_LIMIT;
     h->grow_chunk = QS_HEAP_DEFAULT_GROW_CHUNK;
+    h->compact_threshold = 131072u;
     return QS_OK;
 }
 
@@ -275,6 +318,7 @@ void qs_heap_destroy(QsHeap *h) {
 
 uint32_t qs_heap_alloc(QsHeap *h, uint32_t size, uint32_t align, int *err) {
     uint32_t i, used, addr;
+    int retried_compact = 0;
     if (h == NULL || err == NULL) {
         return 0u;
     }
@@ -291,53 +335,62 @@ uint32_t qs_heap_alloc(QsHeap *h, uint32_t size, uint32_t align, int *err) {
         h->next = (h->next + align - 1u) & ~(align - 1u);
         return h->next;
     }
-    /* Last-fit search through the free list. */
-    for (i = h->free_count; i > 0u; i--) {
-        QsHeapFree f = h->free_list[i - 1u];
-        if (f.size < size || (f.addr & (align - 1u)) != 0u) {
-            continue;
-        }
-        h->free_list[i - 1u] = h->free_list[h->free_count - 1u];
-        h->free_count--;
-        if (f.size >= size + 32u) {
-            used = (size + 7u) & ~7u;
-            if (f.size - used >= 32u) {
-                if (qs_heap_push_free(h, f.addr + used, f.size - used) != QS_OK) {
-                    *err = QS_ERR_NOMEM;
-                    return 0u;
-                }
-                if (qs_heap_push_block(h, f.addr, used) != QS_OK) {
-                    *err = QS_ERR_NOMEM;
-                    return 0u;
-                }
-                return f.addr;
+    for (;;) {
+        /* Last-fit search through the free list. */
+        for (i = h->free_count; i > 0u; i--) {
+            QsHeapFree f = h->free_list[i - 1u];
+            if (f.size < size || (f.addr & (align - 1u)) != 0u) {
+                continue;
             }
+            h->free_list[i - 1u] = h->free_list[h->free_count - 1u];
+            h->free_count--;
+            if (f.size >= size + 32u) {
+                used = (size + 7u) & ~7u;
+                if (f.size - used >= 32u) {
+                    if (qs_heap_push_free(h, f.addr + used, f.size - used) != QS_OK) {
+                        *err = QS_ERR_NOMEM;
+                        return 0u;
+                    }
+                    if (qs_heap_push_block(h, f.addr, used) != QS_OK) {
+                        *err = QS_ERR_NOMEM;
+                        return 0u;
+                    }
+                    return f.addr;
+                }
+            }
+            if (qs_heap_push_block(h, f.addr, f.size) != QS_OK) {
+                *err = QS_ERR_NOMEM;
+                return 0u;
+            }
+            return f.addr;
         }
-        if (qs_heap_push_block(h, f.addr, f.size) != QS_OK) {
+        addr = (h->next + align - 1u) & ~(align - 1u);
+        if ((uint64_t)addr + (uint64_t)size > (uint64_t)h->base + h->size) {
+            uint32_t grown = qs_heap_grow(h, size, align, err);
+            if (grown == 0u) {
+                if (!retried_compact && h->free_count > 1u) {
+                    retried_compact = 1;
+                    qs_heap_compact_free(h);
+                    h->compact_threshold = h->free_count + 65536u;
+                    *err = QS_OK;
+                    continue;
+                }
+                return 0u;
+            }
+            if (qs_heap_push_block(h, grown, size) != QS_OK) {
+                *err = QS_ERR_NOMEM;
+                return 0u;
+            }
+            h->next = grown + size;
+            return grown;
+        }
+        h->next = addr + size;
+        if (qs_heap_push_block(h, addr, size) != QS_OK) {
             *err = QS_ERR_NOMEM;
             return 0u;
         }
-        return f.addr;
+        return addr;
     }
-    addr = (h->next + align - 1u) & ~(align - 1u);
-    if ((uint64_t)addr + (uint64_t)size > (uint64_t)h->base + h->size) {
-        uint32_t grown = qs_heap_grow(h, size, align, err);
-        if (grown == 0u) {
-            return 0u;
-        }
-        if (qs_heap_push_block(h, grown, size) != QS_OK) {
-            *err = QS_ERR_NOMEM;
-            return 0u;
-        }
-        h->next = grown + size;
-        return grown;
-    }
-    h->next = addr + size;
-    if (qs_heap_push_block(h, addr, size) != QS_OK) {
-        *err = QS_ERR_NOMEM;
-        return 0u;
-    }
-    return addr;
 }
 
 int qs_heap_free(QsHeap *h, uint32_t addr) {
@@ -357,6 +410,31 @@ int qs_heap_free(QsHeap *h, uint32_t addr) {
         {
             uint32_t size = h->blocks[i].size;
             uint32_t last = h->block_count - 1u;
+            {
+                const char *pre = getenv("QS_DUMP_FREE_PREFIX");
+                if (pre != NULL && pre[0] != '\0' && size >= 65536u) {
+                    static unsigned qs_dump_count;
+                    if (qs_dump_count < 256u) {
+                        char path2[512];
+                        FILE *f;
+                        uint32_t wrote = 0u;
+                        snprintf(path2, sizeof path2, "%s_%u_%08x_%u.bin", pre, qs_dump_count, (unsigned)addr, (unsigned)size);
+                        f = fopen(path2, "wb");
+                        if (f != NULL) {
+                            while (wrote < size) {
+                                uint8_t buf[16384];
+                                uint32_t chunk = size - wrote < sizeof buf ? size - wrote : (uint32_t)sizeof buf;
+                                if (qs_mem_read(h->mem, addr + wrote, buf, chunk) != QS_OK) break;
+                                fwrite(buf, 1, chunk, f);
+                                wrote += chunk;
+                            }
+                            fclose(f);
+                            fprintf(stderr, "QS_FREE_DUMP i=%u addr=0x%08x size=%u wrote=%u path=%s\n", qs_dump_count, (unsigned)addr, (unsigned)size, (unsigned)wrote, path2);
+                            qs_dump_count++;
+                        }
+                    }
+                }
+            }
             if (i != last) {
                 uint32_t last_addr = h->blocks[last].addr;
                 qs_heap_map_remove(h, addr);
@@ -367,7 +445,23 @@ int qs_heap_free(QsHeap *h, uint32_t addr) {
             }
             h->block_count--;
             h->free_calls++;
-            return qs_heap_push_free(h, addr, size);
+            {
+                int st = qs_heap_push_free(h, addr, size);
+                if (st != QS_OK) {
+                    return st;
+                }
+                if (h->compact_threshold == 0u) {
+                    h->compact_threshold = 131072u;
+                }
+                if (h->free_count >= h->compact_threshold) {
+                    qs_heap_compact_free(h);
+                    /* Hysteresis: adjacent merging may leave the count high
+                     * when live blocks are interleaved, so wait for another
+                     * 65536 frees before the next O(n log n) sort. */
+                    h->compact_threshold = h->free_count + 65536u;
+                }
+                return QS_OK;
+            }
         }
     }
 }

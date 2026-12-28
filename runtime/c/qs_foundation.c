@@ -3,6 +3,7 @@
  * runtime FoundationRuntime and geometry/callback parts of UIKitRuntime.
  */
 #include "qs_foundation.h"
+#include "qs_threads.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -560,6 +561,15 @@ int qs_foundation_hit_test(const QsFoundation *f, uint32_t root, float x,
     return QS_OK;
 }
 
+static uint32_t uikit_touch_phase(uint32_t phase) {
+    /* Internal dispatch phases 0/1/2/3 map to UIKit's UITouchPhase values:
+     * Began=0, Moved=1, Ended=3 (Stationary=2 is skipped), Cancelled=4. */
+    if (phase <= 1u) {
+        return phase;
+    }
+    return phase == 2u ? 3u : 4u;
+}
+
 uint32_t qs_foundation_make_touch(QsFoundation *f, float x, float y,
                                   uint32_t phase, uint32_t view) {
     uint32_t obj;
@@ -580,7 +590,7 @@ uint32_t qs_foundation_make_touch(QsFoundation *f, float x, float y,
     e->touch_y = y;
     e->touch_prev_x = x;
     e->touch_prev_y = y;
-    e->touch_phase = phase;
+    e->touch_phase = uikit_touch_phase(phase);
     e->view_obj = view;
     e->scalar = phase;
     return obj;
@@ -1062,6 +1072,39 @@ static int handle_string(QsFoundation *f, QsObjcHostCall *call, int is_class) {
             }
             return ret_u32(call, make_shadow_string(f, data, len));
         }
+        if (strcmp(sel, "stringWithContentsOfFile:encoding:error:") == 0 ||
+            strcmp(sel, "stringWithContentsOfFile:usedEncoding:error:") == 0 ||
+            strcmp(sel, "stringWithContentsOfFile:") == 0) {
+            char path[QS_VFS_PATH_MAX];
+            uint8_t *fdata = NULL;
+            uint32_t fsize = 0;
+            int with_err = strcmp(sel, "stringWithContentsOfFile:") != 0;
+            if (with_err) {
+                uint32_t errp = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                   call->kind, 2);
+                if (strcmp(sel,
+                           "stringWithContentsOfFile:usedEncoding:error:") == 0) {
+                    uint32_t usedp = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                        call->kind, 1);
+                    if (usedp != 0u) {
+                        put_u32(f, usedp, 0u);
+                    }
+                }
+                if (errp != 0u) {
+                    put_u32(f, errp, 0u);
+                }
+            }
+            if (call_arg_str(f, call, 0, path, sizeof path) != NULL &&
+                path[0] != '\0' &&
+                qs_vfs_read(f->vfs, path, &fdata, &fsize) == QS_OK &&
+                fsize <= QS_STR_MAX_BYTES) {
+                uint32_t obj = make_shadow_string(f, fdata, fsize);
+                free(fdata);
+                return ret_u32(call, obj);
+            }
+            free(fdata);
+            return ret_u32(call, 0u);
+        }
         if (strcmp(sel, "pathWithComponents:") == 0) {
             uint32_t arr = qs_objc_bridge_arg(call->bridge, call->cpu,
                                               call->kind, 0);
@@ -1112,6 +1155,38 @@ static int handle_string(QsFoundation *f, QsObjcHostCall *call, int is_class) {
     if (strcmp(sel, "init") == 0) {
         return ret_u32(call, call->receiver);
     }
+    if (strcmp(sel, "initWithContentsOfFile:encoding:error:") == 0 ||
+        strcmp(sel, "initWithContentsOfFile:usedEncoding:error:") == 0 ||
+        strcmp(sel, "initWithContentsOfFile:") == 0) {
+        char path[QS_VFS_PATH_MAX];
+        uint8_t *fdata = NULL;
+        uint32_t fsize = 0;
+        if (strcmp(sel, "initWithContentsOfFile:") != 0) {
+            uint32_t errp = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                               call->kind, 2);
+            if (strcmp(sel, "initWithContentsOfFile:usedEncoding:error:") ==
+                0) {
+                uint32_t usedp = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                    call->kind, 1);
+                if (usedp != 0u) {
+                    put_u32(f, usedp, 0u);
+                }
+            }
+            if (errp != 0u) {
+                put_u32(f, errp, 0u);
+            }
+        }
+        if (call_arg_str(f, call, 0, path, sizeof path) != NULL &&
+            path[0] != '\0' &&
+            qs_vfs_read(f->vfs, path, &fdata, &fsize) == QS_OK &&
+            fsize <= QS_STR_MAX_BYTES) {
+            (void)set_object_bytes(entry, fdata, fsize);
+            free(fdata);
+            return ret_u32(call, call->receiver);
+        }
+        free(fdata);
+        return ret_u32(call, 0u);
+    }
     if (strcmp(sel, "initWithString:") == 0 ||
         strcmp(sel, "initWithUTF8String:") == 0 ||
         strcmp(sel, "initWithCString:encoding:") == 0 ||
@@ -1151,6 +1226,29 @@ static int handle_string(QsFoundation *f, QsObjcHostCall *call, int is_class) {
     }
     if (strcmp(sel, "dataUsingEncoding:") == 0) {
         return ret_u32(call, make_data(f, entry->bytes, entry->len));
+    }
+    if (strcmp(sel, "writeToFile:atomically:encoding:error:") == 0 ||
+        strcmp(sel, "writeToFile:atomically:") == 0) {
+        char path[QS_VFS_PATH_MAX];
+        uint32_t errp;
+        int st;
+        if (call_arg_str(f, call, 0, path, sizeof path) == NULL ||
+            path[0] == '\0') {
+            return ret_u32(call, 0u);
+        }
+        errp = strcmp(sel, "writeToFile:atomically:") == 0
+                   ? 0u
+                   : qs_objc_bridge_arg(call->bridge, call->cpu, call->kind,
+                                        3u);
+        st = qs_vfs_mem_write(f->vfs, path,
+                              entry->bytes != NULL
+                                  ? entry->bytes
+                                  : (const uint8_t *)"",
+                              entry->len);
+        if (errp != 0u) {
+            put_u32(f, errp, 0u);
+        }
+        return ret_u32(call, st == QS_OK ? 1u : 0u);
     }
     if (strcmp(sel, "stringByReplacingOccurrencesOfString:withString:") == 0) {
         const char *s = (const char *)(entry->bytes != NULL ? entry->bytes : (const uint8_t *)"");
@@ -1499,6 +1597,14 @@ static int handle_array(QsFoundation *f, QsObjcHostCall *call, int is_class) {
         if (state_ptr != 0u) {
             (void)qs_mem_read32(f->mem, state_ptr, &idx);
         }
+        if (getenv("QS_TRACE_TOUCH") != NULL) {
+            fprintf(stderr,
+                    "QS_ENUM recv=%08x kind=%d items=%u state=%08x idx=%u buf=%08x arg=%u\n",
+                    (unsigned)call->receiver, (int)entry->kind,
+                    (unsigned)entry->item_count, (unsigned)state_ptr,
+                    (unsigned)idx, (unsigned)stackbuf, (unsigned)count_arg);
+            fflush(stderr);
+        }
         if (stackbuf == 0u || count_arg == 0u || idx >= entry->item_count) {
             return ret_u32(call, 0u);
         }
@@ -1837,6 +1943,28 @@ static int handle_data(QsFoundation *f, QsObjcHostCall *call, int is_class) {
             free(data);
         }
         return ret_u32(call, call->receiver);
+    }
+    if (strcmp(sel, "writeToFile:atomically:") == 0 ||
+        strcmp(sel, "writeToFile:options:error:") == 0) {
+        char path[QS_VFS_PATH_MAX];
+        int st;
+        if (call_arg_str(f, call, 0, path, sizeof path) == NULL ||
+            path[0] == '\0') {
+            return ret_u32(call, 0u);
+        }
+        if (strcmp(sel, "writeToFile:options:error:") == 0) {
+            uint32_t errp = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                               call->kind, 2u);
+            if (errp != 0u) {
+                put_u32(f, errp, 0u);
+            }
+        }
+        st = qs_vfs_mem_write(f->vfs, path,
+                              entry->bytes != NULL
+                                  ? entry->bytes
+                                  : (const uint8_t *)"",
+                              entry->len);
+        return ret_u32(call, st == QS_OK ? 1u : 0u);
     }
     if (strcmp(sel, "length") == 0) {
         return ret_u32(call, entry->len);
@@ -2576,6 +2704,52 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             fflush(stderr);
         }
     }
+    if (strcmp(cls, "UIWebView") == 0 &&
+        (strcmp(sel, "stopLoading") == 0 ||
+         strcmp(sel, "loadRequest:") == 0)) {
+        call->handled = 1;
+        call->cpu->r[0] = call->receiver;
+        return QS_OK;
+    }
+    if (strcmp(sel, "performSelectorInBackground:withObject:") == 0) {
+        uint32_t target_sel = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                 call->kind, 0);
+        uint32_t target_obj = qs_objc_bridge_arg(call->bridge, call->cpu,
+                                                 call->kind, 1);
+        char target[QS_OBJC_MAX_SELECTOR];
+        int idx;
+        uint32_t imp = 0u;
+        target[0] = 0;
+        if (qs_foundation_read_string(f, target_sel, target,
+                                      sizeof target) == QS_OK &&
+            target[0] != 0) {
+            idx = class_index_for_object(f, call->receiver);
+            if (idx >= 0) {
+                imp = qs_objc_lookup_method_from_index(f->reg, idx, target, 0);
+            }
+        }
+        if (getenv("QS_TRACE_SELECTORS") != NULL) {
+            fprintf(stderr,
+                    "QS_PERFORM_SEL_BG recv=0x%08x cls=%s target=[%s] "
+                    "obj=0x%08x imp=0x%08x\n",
+                    (unsigned)call->receiver, cls, target,
+                    (unsigned)target_obj, (unsigned)imp);
+            fflush(stderr);
+        }
+        call->handled = 1;
+        if (imp != 0u) {
+            uint32_t tid = 0u;
+            int tst = qs_threads_create_dispatch(f->mem, imp & ~1u,
+                                                 call->receiver, target_sel,
+                                                 target_obj, &tid);
+            if (tst != QS_OK) {
+                fprintf(stderr, "QS_PERFORM_SEL_BG spawn failed st=%d\n", tst);
+                fflush(stderr);
+            }
+        }
+        call->cpu->r[0] = call->receiver;
+        return QS_OK;
+    }
     if (strcmp(sel, "performSelectorOnMainThread:withObject:waitUntilDone:") == 0) {
         uint32_t target_sel = qs_objc_bridge_arg(call->bridge, call->cpu,
                                                  call->kind, 0);
@@ -2815,6 +2989,31 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
          strcmp(sel, "setColor:") == 0)) {
         call->handled = 1;
         return QS_OK;
+    }
+    if (strcmp(cls, "UIPasteboard") == 0) {
+        if (is_class && strcmp(sel, "pasteboardWithName:create:") == 0) {
+            return ret_u32(call, shared_object(f, &f->pasteboard,
+                                               "UIPasteboard"));
+        }
+        if (!is_class && strcmp(sel, "string") == 0) {
+            const QsHostObject *e = qs_foundation_find_host(f, call->receiver);
+            if (e != NULL && e->bytes != NULL && e->len > 0u) {
+                return ret_u32(call, make_shadow_string(f, e->bytes, e->len));
+            }
+            return ret_string_buf(call, f, "");
+        }
+        if (!is_class && strcmp(sel, "setString:") == 0) {
+            char tmp[1025];
+            QsHostObject *e = qs_foundation_ensure_host(f, call->receiver,
+                                                        "UIPasteboard");
+            if (call_arg_str(f, call, 0, tmp, sizeof tmp) != NULL &&
+                e != NULL) {
+                (void)set_object_bytes(e, (const uint8_t *)tmp,
+                                       (uint32_t)strlen(tmp));
+            }
+            call->handled = 1;
+            return QS_OK;
+        }
     }
     if (is_class && (strcmp(sel, "canSendMail") == 0 ||
                      strcmp(sel, "canSendText") == 0)) {
@@ -3603,10 +3802,14 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             strcmp(sel, "previousLocationInView:") == 0) {
             return write_stret_point(call, f, e->touch_x, e->touch_y);
         }
-        if (strcmp(sel, "phase") == 0 || strcmp(sel, "tapCount") == 0) {
-            return ret_u32(call, strcmp(sel, "phase") == 0
-                                      ? e->touch_phase
-                                      : (e->touch_phase == 0u ? 1u : 0u));
+        if (strcmp(sel, "phase") == 0) {
+            return ret_u32(call, e->touch_phase);
+        }
+        if (strcmp(sel, "tapCount") == 0) {
+            /* A synthesized single-finger touch stays one tap through the
+             * whole began -> moved -> ended sequence (only a cancelled touch
+             * has no tap). */
+            return ret_u32(call, e->touch_phase == 4u ? 0u : 1u);
         }
         if (strcmp(sel, "view") == 0) {
             return ret_u32(call, e->view_obj);
@@ -4718,15 +4921,51 @@ int qs_foundation_deliver_touch(QsFoundation *f, QsCpu *cpu, float x, float y,
     if (root == 0u) {
         return QS_OK;
     }
-    if (qs_foundation_hit_test(f, root, x, y, &hit) != QS_OK || hit == 0u) {
+    if (qs_foundation_hit_test(f, root, x, y, &hit) != QS_OK) {
         return QS_OK;
     }
-    touch = qs_foundation_make_touch(f, x, y, phase, hit);
+    if (hit == 0u && phase != 0u && f->active_touch != 0u) {
+        /* A touch that began on a view keeps that view as its target even
+         * when the pointer moves outside the view's bounds. */
+        QsHostObject *ae = qs_foundation_ensure_host(f, f->active_touch, NULL);
+        if (ae != NULL) {
+            hit = ae->view_obj;
+        }
+    }
+    if (hit == 0u) {
+        return QS_OK;
+    }
+    if (phase == 0u || f->active_touch == 0u) {
+        touch = qs_foundation_make_touch(f, x, y, phase, hit);
+        if (phase == 0u) {
+            f->active_touch = touch;
+        }
+    } else {
+        /* UIKit reuses the same UITouch object for the whole began -> moved ->
+         * ended sequence. The game's input manager matches active touches by
+         * this identity; a fresh object on ended drops the touch-up event. */
+        QsHostObject *ae;
+        touch = f->active_touch;
+        ae = qs_foundation_ensure_host(f, touch, "UITouch");
+        if (ae != NULL) {
+            ae->touch_prev_x = ae->touch_x;
+            ae->touch_prev_y = ae->touch_y;
+            ae->touch_x = x;
+            ae->touch_y = y;
+            ae->touch_phase = uikit_touch_phase(phase);
+            ae->scalar = phase;
+            ae->view_obj = hit;
+        }
+    }
     event = qs_foundation_make_event(f, touch);
     touches = make_array(f, &touch, touch != 0u ? 1u : 0u);
     f->touches_delivered++;
     f->last_touch_target = hit;
     f->last_touch_phase = phase;
+    f->last_touch_object = touch;
+    if (phase == 2u || phase == 3u) {
+        f->active_touch = 0u;
+    }
     te = qs_foundation_ensure_host(f, hit, NULL);
     if (te != NULL) {
         te->window_obj = f->key_window;
@@ -4736,6 +4975,21 @@ int qs_foundation_deliver_touch(QsFoundation *f, QsCpu *cpu, float x, float y,
     imp = idx >= 0
               ? qs_objc_lookup_method_from_index(f->reg, idx, sel_name, 0)
               : 0u;
+    if (getenv("QS_TRACE_TOUCH") != NULL) {
+        const QsObjcClass *hc = idx >= 0
+                                    ? qs_objc_class_at(f->reg, (uint32_t)idx)
+                                    : NULL;
+        uint32_t iv_off = 0u;
+        uint8_t iv_byte = 0u;
+        (void)qs_mem_read32(f->mem, 0x00ec8dbcu, &iv_off);
+        if (iv_off < 0x10000u) (void)qs_mem_read(f->mem, hit + iv_off, &iv_byte, 1u);
+        fprintf(stderr,
+                "QS_TOUCH_DISPATCH phase=%u hit=0x%08x cls=%s sel=%s imp=0x%08x iv=%08x flg=%u\n",
+                (unsigned)phase, (unsigned)hit,
+                hc != NULL ? hc->name : "?", sel_name, (unsigned)imp,
+                (unsigned)iv_off, (unsigned)iv_byte);
+        fflush(stderr);
+    }
     if (imp == 0u) {
         return QS_OK;
     }
@@ -4966,6 +5220,11 @@ static int shim_nsclass_from_string(void *user, QsCpu *cpu,
     idx = qs_objc_find_class_by_name(f->reg, name);
     cpu->r[0] = idx >= 0 ? qs_objc_class_at(f->reg, (uint32_t)idx)->class_va
                          : 0u;
+    if (getenv("QS_TRACE_CLASS") != NULL) {
+        fprintf(stderr, "QS_CLASS name=%s -> 0x%08x\n", name,
+                (unsigned)cpu->r[0]);
+        fflush(stderr);
+    }
     return QS_OK;
 }
 

@@ -625,6 +625,13 @@ int main(void) {
     CHECK(call(&ib, &mem, &cpu, "_stat") == QS_OK && cpu.r[0] == 0u);
     CHECK(qs_mem_read32(&mem, 0x21C04u, &out) == QS_OK && out == 0100644u);
     CHECK(qs_mem_read32(&mem, 0x21C30u, &out) == QS_OK && out == 5u);
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = 0x21B00u;
+    cpu.r[1] = 0x21F00u;
+    CHECK(call(&ib, &mem, &cpu, "_statfs") == QS_OK && cpu.r[0] == 0u);
+    CHECK(qs_mem_read32(&mem, 0x21F00u, &out) == QS_OK && out == 4096u);
+    CHECK(qs_mem_read32(&mem, 0x21F18u, &out) == QS_OK && out == 0x80000u);
+    CHECK(qs_mem_read32(&mem, 0x21F1Cu, &out) == QS_OK && out == 0u);
     wstr(&mem, 0x21D00u, "/var/mobile/dirx");
     qs_cpu_reset(&cpu);
     cpu.r[0] = 0x21D00u;

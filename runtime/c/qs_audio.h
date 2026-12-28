@@ -33,6 +33,14 @@ typedef struct QsAudioUnit {
     uint32_t last_element;
     uint32_t last_data;
     uint32_t last_size;
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t bits_per_channel;
+    uint32_t bytes_per_frame;
+    uint32_t bytes_per_packet;
+    uint32_t format_flags;
+    uint32_t format_id;
+    int format_valid;
 } QsAudioUnit;
 
 typedef struct QsAudio {
@@ -42,6 +50,7 @@ typedef struct QsAudio {
     QsAudioUnit units[QS_AUDIO_MAX_UNITS];
     uint32_t render_callback;
     uint32_t render_user;
+    uint32_t active_unit;
     uint32_t interruption_callback;
     uint32_t interruption_user;
     int session_initialized;
@@ -62,6 +71,12 @@ typedef struct QsAudio {
     uint64_t rendered_audio_frames;
     uint32_t video_frames_due;
     uint32_t render_calls;
+    uint32_t preferred_sample_rate;
+    uint32_t stream_sample_rate;
+    uint32_t stream_channels;
+    uint32_t stream_bytes_per_frame;
+    uint32_t stream_bits_per_channel;
+    uint32_t stream_format_valid;
 } QsAudio;
 
 void qs_audio_init(QsAudio *a, QsGuestMemory *mem, QsHeap *heap);

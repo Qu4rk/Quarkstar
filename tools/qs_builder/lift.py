@@ -124,52 +124,125 @@ def driver_source(
     return QS_OK;
 }
 
-static void qs_write_screenshot(QsHost *h, const char *path) {
-    uint32_t sw = 0u, sh = 0u, y, x;
-    const uint8_t *pix = NULL;
-    FILE *out;
-    if (h == NULL || path == NULL || path[0] == '\0' || !h->gles_initialized) return;
+static int qs_read_fbo_pixels(QsHost *h, uint32_t fbo_name, uint32_t w,
+                              uint32_t hgt, uint8_t *out, uint32_t bytes) {
+    uint32_t dw = 0u, dh = 0u, r;
+    if (h == NULL || out == NULL || w == 0u || hgt == 0u ||
+        (uint64_t)w * hgt * 4u > (uint64_t)bytes) return 0;
+    if (h->gles.real_active) {
+        return qs_gles_readback_rgba(&h->gles, fbo_name, 0u, 0u, w, hgt, out, bytes) == QS_OK;
+    }
+    if (fbo_name == 0u) {
+        const uint8_t *dp = qs_gles_default_pixels(&h->gles, &dw, &dh);
+        if (dp == NULL || dw < w || dh < hgt) return 0;
+        for (r = 0u; r < hgt; r++)
+            memcpy(out + (size_t)r * w * 4u, dp + (size_t)r * dw * 4u, (size_t)w * 4u);
+        return 1;
+    }
     {
-        const char *fbsel = getenv("QS_HOST_SCREENSHOT_FB");
-        uint32_t want = 0u;
-        int use_default = 0;
-        if (fbsel != NULL && fbsel[0] != '\0') {
-            if (strcmp(fbsel, "default") == 0 || strcmp(fbsel, "0") == 0) use_default = 1;
-            else want = (uint32_t)strtoul(fbsel, NULL, 0);
-        } else {
-            want = h->gles.bound_framebuffer;
+        const QsGlFramebuffer *ffb = qs_gles_find_framebuffer(&h->gles, fbo_name);
+        if (ffb == NULL || ffb->color == NULL || ffb->width < w || ffb->height < hgt) return 0;
+        for (r = 0u; r < hgt; r++)
+            memcpy(out + (size_t)r * w * 4u, ffb->color + (size_t)r * ffb->width * 4u, (size_t)w * 4u);
+        return 1;
+    }
+}
+
+static void qs_write_rgba_ppm(const uint8_t *pix, uint32_t w, uint32_t hgt, const char *path) {
+    FILE *fo;
+    uint32_t yy, xx;
+    if (pix == NULL || w == 0u || hgt == 0u || path == NULL || path[0] == '\0') return;
+    fo = fopen(path, "wb");
+    if (fo == NULL) return;
+    fprintf(fo, "P6\n%u %u\n255\n", (unsigned)w, (unsigned)hgt);
+    for (yy = hgt; yy > 0u; yy--) {
+        for (xx = 0u; xx < w; xx++) {
+            const uint8_t *px = pix + ((size_t)(yy - 1u) * w + xx) * 4u;
+            fwrite(px, 1, 3, fo);
         }
-        if (!use_default && want != 0u) {
-            const QsGlFramebuffer *fb = qs_gles_find_framebuffer(&h->gles, want);
-            if (fb != NULL && fb->color != NULL && fb->width > 0u && fb->height > 0u) {
+    }
+    fclose(fo);
+}
+
+static void qs_write_fbo_ppm(QsHost *h, const QsGlFramebuffer *ffb, const char *path) {
+    uint8_t *tmp;
+    uint32_t bytes;
+    if (h == NULL || ffb == NULL || ffb->width == 0u || ffb->height == 0u ||
+        path == NULL || path[0] == '\0') return;
+    bytes = ffb->width * ffb->height * 4u;
+    tmp = (uint8_t *)malloc(bytes);
+    if (tmp == NULL) return;
+    if (qs_read_fbo_pixels(h, ffb->name, ffb->width, ffb->height, tmp, bytes)) {
+        qs_write_rgba_ppm(tmp, ffb->width, ffb->height, path);
+    }
+    free(tmp);
+}
+
+static void qs_write_screenshot(QsHost *h, const char *path) {
+    uint32_t sw = 0u, sh = 0u;
+    uint8_t *pix = NULL;
+    const char *fbsel = getenv("QS_HOST_SCREENSHOT_FB");
+    uint32_t want = 0u;
+    int use_default = 0;
+    if (h == NULL || path == NULL || path[0] == '\0' || !h->gles_initialized) return;
+    if (fbsel != NULL && fbsel[0] != '\0') {
+        if (strcmp(fbsel, "default") == 0 || strcmp(fbsel, "0") == 0) use_default = 1;
+        else want = (uint32_t)strtoul(fbsel, NULL, 0);
+    } else {
+        want = h->gles.bound_framebuffer;
+    }
+    if (!use_default && want != 0u) {
+        const QsGlFramebuffer *fb = qs_gles_find_framebuffer(&h->gles, want);
+        if (fb != NULL && fb->width > 0u && fb->height > 0u) {
+            uint32_t bytes = fb->width * fb->height * 4u;
+            uint8_t *buf = (uint8_t *)malloc(bytes);
+            if (buf != NULL && qs_read_fbo_pixels(h, fb->name, fb->width, fb->height, buf, bytes)) {
                 uint32_t bi, bnz = 0u;
                 for (bi = 0u; bi < fb->width * fb->height; bi++) {
-                    const uint8_t *bp = fb->color + (size_t)bi * 4u;
-                    if (bp[0] || bp[1] || bp[2]) { bnz++; }
+                    const uint8_t *bp = buf + (size_t)bi * 4u;
+                    if (bp[0] || bp[1] || bp[2]) bnz++;
                 }
                 if (bnz > 0u || (fbsel != NULL && fbsel[0] != '\0')) {
                     sw = fb->width;
                     sh = fb->height;
-                    pix = fb->color;
+                    pix = buf;
+                } else {
+                    free(buf);
                 }
+            } else if (buf != NULL) {
+                free(buf);
             }
         }
     }
     if (pix == NULL) {
-        pix = qs_gles_default_pixels(&h->gles, &sw, &sh);
-    }
-    if (pix == NULL || sw == 0u || sh == 0u) return;
-    out = fopen(path, "wb");
-    if (out == NULL) return;
-    fprintf(out, "P6\n%u %u\n255\n", (unsigned)sw, (unsigned)sh);
-    /* GL framebuffer rows are bottom-up; PPM rows are top-down. */
-    for (y = sh; y > 0u; y--) {
-        for (x = 0u; x < sw; x++) {
-            const uint8_t *px = pix + ((size_t)(y - 1u) * sw + x) * 4u;
-            fwrite(px, 1, 3, out);
+        if (h->gles.real_active) {
+            uint32_t dw = h->angle.width != 0u ? h->angle.width : 480u;
+            uint32_t dh = h->angle.height != 0u ? h->angle.height : 320u;
+            uint32_t bytes = dw * dh * 4u;
+            uint8_t *buf = (uint8_t *)malloc(bytes);
+            if (buf != NULL && qs_read_fbo_pixels(h, 0u, dw, dh, buf, bytes)) {
+                sw = dw;
+                sh = dh;
+                pix = buf;
+            } else {
+                free(buf);
+            }
+        } else {
+            const uint8_t *dp = qs_gles_default_pixels(&h->gles, &sw, &sh);
+            if (dp != NULL && sw > 0u && sh > 0u) {
+                uint32_t bytes = sw * sh * 4u;
+                uint8_t *buf = (uint8_t *)malloc(bytes);
+                if (buf != NULL) {
+                    memcpy(buf, dp, bytes);
+                    pix = buf;
+                }
+            }
         }
     }
-    fclose(out);
+    if (pix != NULL && sw > 0u && sh > 0u) {
+        qs_write_rgba_ppm(pix, sw, sh, path);
+    }
+    free(pix);
 }
 
 static int qs_run_host(const char *path, const char *bundle_root, const char *data_root, uint32_t max_dispatches, uint32_t frames) {
@@ -182,12 +255,23 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     uint32_t frame_calls = 0u, frame_presents = 0u, frame_callbacks = 0u;
     uint64_t now_ms = 0u;
     const char *touch_env = getenv("QS_HOST_TOUCH");
+    const char *touch_file_env = getenv("QS_HOST_TOUCH_FILE");
+    const char *touch_hold_env = getenv("QS_HOST_TOUCH_HOLD");
+    unsigned touch_hold_default = 0u;
     const char *shot_path = getenv("QS_HOST_SCREENSHOT");
     const char *shot_each = getenv("QS_HOST_SCREENSHOT_EACH");
     const char *shot_frame_env = getenv("QS_HOST_SCREENSHOT_FRAME");
     unsigned long shot_frame = 0ul;
+    const char *fbrange_env = getenv("QS_HOST_SCREENSHOT_FB_RANGE");
+    unsigned long fb_range_from = 0ul, fb_range_to = 0ul;
+    int fb_range_set = 0;
+    const char *shot_frames_env = getenv("QS_HOST_SHOT_FB_FRAMES");
+    unsigned shot_frames[64];
+    unsigned shot_frame_n = 0u;
     const char *frame_ms_env = getenv("QS_HOST_FRAME_MS");
     unsigned long frame_ms = 16ul;
+    const char *soft_from_env = getenv("QS_HOST_SOFT_GLES_FROM");
+    unsigned long soft_from = 0ul;
     int st;
     fp = fopen(path, "rb");
     if (fp == NULL) {
@@ -211,8 +295,29 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
         frame_ms = strtoul(frame_ms_env, NULL, 0);
         if (frame_ms == 0ul) frame_ms = 16ul;
     }
+    if (soft_from_env != NULL && soft_from_env[0] != '\0') {
+        soft_from = strtoul(soft_from_env, NULL, 0);
+    }
+    if (touch_hold_env != NULL && touch_hold_env[0] != '\0') {
+        touch_hold_default = (unsigned)strtoul(touch_hold_env, NULL, 0);
+    }
     if (shot_frame_env != NULL && shot_frame_env[0] != '\0') {
         shot_frame = strtoul(shot_frame_env, NULL, 0);
+    }
+    if (fbrange_env != NULL && fbrange_env[0] != '\0' &&
+        sscanf(fbrange_env, "%lu-%lu", &fb_range_from, &fb_range_to) == 2) {
+        fb_range_set = 1;
+    }
+    if (shot_frames_env != NULL && shot_frames_env[0] != '\0') {
+        const char *p = shot_frames_env;
+        while (*p != '\0' && shot_frame_n < 64u) {
+            char *endp = NULL;
+            unsigned long v = strtoul(p, &endp, 0);
+            if (endp == p) break;
+            shot_frames[shot_frame_n++] = (unsigned)v;
+            p = endp;
+            while (*p == ',' || *p == ' ') p++;
+        }
     }
     if (hp == NULL) {
         free(data);
@@ -220,6 +325,23 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     }
     h = hp;
     st = qs_host_init(h, data, (uint32_t)len, bundle_root, data_root, "gangstar4");
+    {
+        const char *angle_env = getenv("QS_HOST_ANGLE");
+        if (st == QS_OK && angle_env != NULL && angle_env[0] != '\0' && h->gles_initialized) {
+            uint32_t aw = 480u, ah = 320u;
+            (void)sscanf(angle_env, "%ux%u", &aw, &ah);
+            if (aw == 0u) aw = 480u;
+            if (ah == 0u) ah = 320u;
+            {
+                int ast = qs_host_angle_try_dynamic(h, aw, ah, "Quarkstar");
+                fprintf(stderr, "QS_HOST_ANGLE st=%d active=%d backend=%s error=%s\n",
+                        ast, h->angle.active,
+                        h->angle.backend_name[0] != '\0' ? h->angle.backend_name : "-",
+                        h->angle.error[0] != '\0' ? h->angle.error : "-");
+                fflush(stderr);
+            }
+        }
+    }
     if (st == QS_OK && getenv("QS_HOST_SOFT_GLES") != NULL && h->gles_initialized) {
         st = qs_gles_soft_init(&h->gles, 480u, 320u);
     }
@@ -236,6 +358,10 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
             fprintf(stderr, "QS_FRAME_BEGIN %u\n", (unsigned)(frame_calls + 1u));
             fflush(stderr);
         }
+        if (st == QS_OK && soft_from != 0ul && h->gles_initialized &&
+            h->gles.soft == NULL && frame_calls + 1ul >= soft_from) {
+            (void)qs_gles_soft_init(&h->gles, 480u, 320u);
+        }
         st = qs_host_frame(h, now_ms, &fs);
         if (st != QS_OK) break;
         if (getenv("QS_HOST_FRAME_LOG") != NULL) {
@@ -251,13 +377,26 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
         if (touch_env != NULL && touch_env[0] != '\0') {
             const char *p = touch_env;
             while (*p != '\0') {
-                unsigned tf = 0u;
+                unsigned tf = 0u, hold = touch_hold_default;
                 double tx = 0.0, ty = 0.0;
                 int used = 0;
                 if (sscanf(p, "%u,%lf,%lf%n", &tf, &tx, &ty, &used) == 3 && used > 0) {
+                    if (p[used] == ',') {
+                        unsigned h = 0u;
+                        int used2 = 0;
+                        if (sscanf(p + used, ",%u%n", &h, &used2) == 1 && used2 > 0) {
+                            hold = h;
+                            used += used2;
+                        }
+                    }
                     if (tf == frame_calls) {
                         st = qs_host_deliver_touch(h, (float)tx, (float)ty, 0u);
-                        if (st == QS_OK) st = qs_host_deliver_touch(h, (float)tx, (float)ty, 2u);
+                        if (st == QS_OK && hold == 0u)
+                            st = qs_host_deliver_touch(h, (float)tx, (float)ty, 2u);
+                        if (st != QS_OK) break;
+                    }
+                    if (st == QS_OK && hold > 0u && tf + hold == frame_calls) {
+                        st = qs_host_deliver_touch(h, (float)tx, (float)ty, 2u);
                         if (st != QS_OK) break;
                     }
                     p += used;
@@ -268,29 +407,61 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
             }
             if (st != QS_OK) break;
         }
+        if (st == QS_OK && touch_file_env != NULL && touch_file_env[0] != '\0') {
+            /* Lines of "frame,x,y[,hold]" appended by an external tool while
+             * the run is live; each line is delivered on its frame. */
+            FILE *tf = fopen(touch_file_env, "r");
+            if (tf != NULL) {
+                char line[256];
+                while (st == QS_OK && fgets(line, sizeof line, tf) != NULL) {
+                    unsigned tfnum = 0u, hold = touch_hold_default;
+                    double tx = 0.0, ty = 0.0;
+                    int used = 0;
+                    if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+                    if (sscanf(line, "%u,%lf,%lf%n", &tfnum, &tx, &ty, &used) == 3 && used > 0) {
+                        if (line[used] == ',') {
+                            unsigned h = 0u;
+                            int used2 = 0;
+                            if (sscanf(line + used, ",%u%n", &h, &used2) == 1 && used2 > 0) hold = h;
+                        }
+                        if (tfnum == frame_calls) {
+                            fprintf(stderr, "QS_TOUCH_FILE begin f=%u x=%.1f y=%.1f hold=%u\n",
+                                    (unsigned)frame_calls, tx, ty, hold);
+                            fflush(stderr);
+                            st = qs_host_deliver_touch(h, (float)tx, (float)ty, 0u);
+                            if (st == QS_OK && hold == 0u)
+                                st = qs_host_deliver_touch(h, (float)tx, (float)ty, 2u);
+                        }
+                        if (st == QS_OK && hold > 0u && tfnum + hold == frame_calls) {
+                            st = qs_host_deliver_touch(h, (float)tx, (float)ty, 2u);
+                        }
+                    }
+                }
+                fclose(tf);
+            }
+        }
         if (st == QS_OK && shot_each != NULL && shot_each[0] != '\0'
             && getenv("QS_HOST_SCREENSHOT_ALL_FB") != NULL) {
+            int shot_fb_want = 1;
+            unsigned sfi;
+            if (fb_range_set)
+                shot_fb_want = (frame_calls >= fb_range_from && frame_calls <= fb_range_to);
+            if (shot_frames_env != NULL && shot_frame_n > 0u) {
+                shot_fb_want = 0;
+                for (sfi = 0u; sfi < shot_frame_n; sfi++)
+                    if (shot_frames[sfi] == (unsigned)frame_calls) shot_fb_want = 1;
+            }
+            if (shot_fb_want) {
             char ppath[1024];
             uint32_t fbi;
             for (fbi = 0u; fbi < QS_GLES_MAX_FRAMEBUFFERS; fbi++) {
                 const QsGlFramebuffer *ffb = &h->gles.framebuffers[fbi];
-                if (!ffb->used || ffb->color == NULL) continue;
+                if (!ffb->used || ffb->width == 0u || ffb->height == 0u) continue;
+                if (!h->gles.real_active && ffb->color == NULL) continue;
                 snprintf(ppath, sizeof ppath, "%s_f%u_fb%u.ppm", shot_each,
                          (unsigned)frame_calls, (unsigned)ffb->name);
-                {
-                    FILE *fo = fopen(ppath, "wb");
-                    if (fo != NULL) {
-                        uint32_t yy, xx;
-                        fprintf(fo, "P6\n%u %u\n255\n", (unsigned)ffb->width, (unsigned)ffb->height);
-                        for (yy = ffb->height; yy > 0u; yy--) {
-                            for (xx = 0u; xx < ffb->width; xx++) {
-                                const uint8_t *px = ffb->color + ((size_t)(yy - 1u) * ffb->width + xx) * 4u;
-                                fwrite(px, 1, 3, fo);
-                            }
-                        }
-                        fclose(fo);
-                    }
-                }
+                qs_write_fbo_ppm(h, ffb, ppath);
+            }
             }
         }
         if (st == QS_OK && getenv("QS_HOST_FBO_EACH") != NULL) {
@@ -318,15 +489,67 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
         if (st == QS_OK && shot_path != NULL && shot_path[0] != '\0'
             && shot_frame != 0ul && shot_frame == (unsigned long)frame_calls) {
             qs_write_screenshot(h, shot_path);
+            if (getenv("QS_HOST_SCREENSHOT_ALL_FB") != NULL) {
+                uint32_t fbi;
+                for (fbi = 0u; fbi < QS_GLES_MAX_FRAMEBUFFERS; fbi++) {
+                    const QsGlFramebuffer *ffb = &h->gles.framebuffers[fbi];
+                    char ppath[1024];
+                    if (!ffb->used || ffb->width == 0u || ffb->height == 0u) continue;
+                    if (!h->gles.real_active && ffb->color == NULL) continue;
+                    snprintf(ppath, sizeof ppath, "%s_fb%u.ppm", shot_path,
+                             (unsigned)ffb->name);
+                    qs_write_fbo_ppm(h, ffb, ppath);
+                }
+            }
         }
         if (st == QS_OK && shot_each != NULL && shot_each[0] != '\0') {
             char pathbuf[1024];
             snprintf(pathbuf, sizeof pathbuf, "%s_f%u.ppm", shot_each, (unsigned)frame_calls);
             qs_write_screenshot(h, pathbuf);
         }
+        if (st == QS_OK && h->mem.pages != NULL) {
+            const char *sfr = getenv("QS_HOST_SCAN_FRAMES");
+            const char *shex = getenv("QS_HOST_SCAN_HEX");
+            if (sfr != NULL && sfr[0] != '\0' && shex != NULL && shex[0] != '\0') {
+                unsigned fa = 0u, fb = 0u;
+                if (sscanf(sfr, "%u-%u", &fa, &fb) == 2 && frame_calls >= fa && frame_calls <= fb) {
+                    size_t hl = strlen(shex), plen2 = hl / 2u, pi2;
+                    uint8_t pat2[128];
+                    if (plen2 > 0u && plen2 <= sizeof pat2) {
+                        int ok = 1;
+                        for (pi2 = 0u; pi2 < plen2; pi2++) {
+                            unsigned hv = 0u;
+                            if (sscanf(shex + pi2 * 2u, "%2x", &hv) != 1) { ok = 0; break; }
+                            pat2[pi2] = (uint8_t)hv;
+                        }
+                        if (ok) {
+                            uint32_t pg;
+                            unsigned nhits = 0u;
+                            for (pg = 0u; pg < QS_GUEST_PAGE_COUNT; pg++) {
+                                const uint8_t *page = h->mem.pages[pg];
+                                size_t off;
+                                if (page == NULL) continue;
+                                for (off = 0u; off + plen2 <= QS_GUEST_PAGE_SIZE; off++) {
+                                    if (memcmp(page + off, pat2, plen2) != 0) continue;
+                                    nhits++;
+                                    fprintf(stderr, "QS_HEX_FRAME f=%u hit=0x%08x\n", (unsigned)frame_calls, (unsigned)((pg << QS_GUEST_PAGE_SHIFT) | (uint32_t)off));
+                                }
+                            }
+                            if (nhits == 0u) fprintf(stderr, "QS_HEX_FRAME f=%u hits=0\n", (unsigned)frame_calls);
+                        }
+                    }
+                }
+            }
+        }
     }
     if (st == QS_OK && shot_path != NULL && shot_path[0] != '\0' && shot_frame == 0ul) {
         qs_write_screenshot(h, shot_path);
+    }
+    if (st == QS_OK && getenv("QS_HOST_VFS_FLUSH") != NULL && h->vfs.data_root[0] != '\0') {
+        uint32_t vexp = 0u, vskip = 0u;
+        int vst = qs_vfs_export_memory(&h->vfs, &vexp, &vskip);
+        fprintf(stderr, "QS_VFS_FLUSH st=%d exported=%u skipped=%u\n", vst, (unsigned)vexp, (unsigned)vskip);
+        fflush(stderr);
     }
     {
         const char *dm = getenv("QS_HOST_DUMP_MEM");
@@ -349,6 +572,159 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
                 }
                 dp = end;
                 while (*dp == ';' || *dp == ',' || *dp == ' ') dp++;
+            }
+        }
+    }
+    {
+        const char *te = getenv("QS_HOST_DUMP_TEX");
+        if (te != NULL && te[0] != '\0' && h->gles_initialized) {
+            uint32_t ti;
+            for (ti = 0u; ti < QS_GLES_MAX_TEXTURES; ti++) {
+                const QsGlTexture *tx = &h->gles.textures[ti];
+                char tpath[512];
+                FILE *tf;
+                uint32_t ty, tx2;
+                if (!tx->used || tx->rgba == NULL || tx->width == 0u || tx->height == 0u ||
+                    tx->rgba_len < (uint64_t)tx->width * tx->height * 4u) continue;
+                if (strcmp(te, "all") != 0) {
+                    const char *tp = te;
+                    int found = 0;
+                    while (*tp != '\0') {
+                        char *te2 = NULL;
+                        unsigned long want = strtoul(tp, &te2, 0);
+                        if (te2 == tp) break;
+                        if ((uint32_t)want == tx->name) { found = 1; break; }
+                        tp = te2;
+                        while (*tp == ';' || *tp == ',' || *tp == ' ') tp++;
+                    }
+                    if (!found) continue;
+                }
+                snprintf(tpath, sizeof tpath, "%s%u.ppm", getenv("QS_HOST_DUMP_TEX_PREFIX") != NULL ? getenv("QS_HOST_DUMP_TEX_PREFIX") : "local_run/tmp/tex_", (unsigned)tx->name);
+                tf = fopen(tpath, "wb");
+                if (tf == NULL) continue;
+                fprintf(tf, "P6\n%u %u\n255\n", (unsigned)tx->width, (unsigned)tx->height);
+                for (ty = tx->height; ty > 0u; ty--) {
+                    for (tx2 = 0u; tx2 < tx->width; tx2++) {
+                        const uint8_t *px = tx->rgba + ((size_t)(ty - 1u) * tx->width + tx2) * 4u;
+                        fwrite(px, 1, 3, tf);
+                    }
+                }
+                fclose(tf);
+                fprintf(stderr, "QS_TEX_DUMP name=%u w=%u h=%u path=%s\n", (unsigned)tx->name, (unsigned)tx->width, (unsigned)tx->height, tpath);
+            }
+        }
+    }
+    {
+        const char *he = getenv("QS_HOST_SCAN_HEX");
+        if (he != NULL && he[0] != '\0' && h->mem.pages != NULL) {
+            size_t hlen = strlen(he);
+            uint8_t pat[128];
+            size_t plen = hlen / 2u, pi;
+            if (plen > 0u && plen <= sizeof pat) {
+                for (pi = 0u; pi < plen; pi++) {
+                    unsigned hv = 0u;
+                    if (sscanf(he + pi * 2u, "%2x", &hv) != 1) { plen = 0u; break; }
+                    pat[pi] = (uint8_t)hv;
+                }
+            } else plen = 0u;
+            if (plen > 0u) {
+                uint32_t pg;
+                for (pg = 0u; pg < QS_GUEST_PAGE_COUNT; pg++) {
+                    const uint8_t *page = h->mem.pages[pg];
+                    size_t off;
+                    if (page == NULL) continue;
+                    for (off = 0u; off + plen <= QS_GUEST_PAGE_SIZE; off++) {
+                        if (memcmp(page + off, pat, plen) != 0) continue;
+                        {
+                            uint32_t hit = (pg << QS_GUEST_PAGE_SHIFT) | (uint32_t)off;
+                            const char *dp = getenv("QS_HOST_SCAN_HEX_DUMP");
+                            fprintf(stderr, "QS_HEX hit=0x%08x len=%zu\n", (unsigned)hit, plen);
+                            if (dp != NULL && dp[0] != '\0') {
+                                const char *sz = getenv("QS_HOST_SCAN_HEX_SIZE");
+                                uint32_t total = sz != NULL && sz[0] != '\0' ? (uint32_t)strtoul(sz, NULL, 0) : 524288u;
+                                const char *offe = getenv("QS_HOST_SCAN_HEX_OFF");
+                                int32_t rel = offe != NULL && offe[0] != '\0' ? (int32_t)strtol(offe, NULL, 0) : 0;
+                                uint32_t base = (uint32_t)((int64_t)hit + rel);
+                                FILE *hf = fopen(dp, "wb");
+                                if (hf != NULL) {
+                                    uint32_t wrote = 0u;
+                                    while (wrote < total) {
+                                        uint8_t buf[16384];
+                                        uint32_t chunk = total - wrote < sizeof buf ? total - wrote : (uint32_t)sizeof buf;
+                                        if (qs_mem_read(&h->mem, base + wrote, buf, chunk) != QS_OK) break;
+                                        fwrite(buf, 1, chunk, hf);
+                                        wrote += chunk;
+                                    }
+                                    fclose(hf);
+                                    fprintf(stderr, "QS_HEX_DUMP hit=0x%08x base=0x%08x wrote=%u path=%s\n", (unsigned)hit, (unsigned)base, (unsigned)wrote, dp);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    {
+        const char *pe = getenv("QS_HOST_SCAN_PTR");
+        if (pe != NULL && pe[0] != '\0' && h->mem.pages != NULL) {
+            const char *pp = pe;
+            while (*pp != '\0') {
+                char *endp = NULL;
+                unsigned long pv = strtoul(pp, &endp, 0);
+                uint32_t pg;
+                if (endp == pp) break;
+                for (pg = 0u; pg < QS_GUEST_PAGE_COUNT; pg++) {
+                    const uint8_t *page = h->mem.pages[pg];
+                    uint32_t off;
+                    if (page == NULL) continue;
+                    for (off = 0u; off + 4u <= QS_GUEST_PAGE_SIZE; off += 4u) {
+                        uint32_t wv = 0u;
+                        memcpy(&wv, page + off, 4u);
+                        if (wv == (uint32_t)pv) {
+                            uint32_t hit = (pg << QS_GUEST_PAGE_SHIFT) | off;
+                            uint32_t base = hit > 64u ? hit - 64u : 0u, a;
+                            fprintf(stderr, "QS_PTR ptr=0x%08lx hit=0x%08x base=0x%08x\n", pv, (unsigned)hit, (unsigned)base);
+                            for (a = base; a < hit + 128u; a += 4u) {
+                                uint32_t w = 0u;
+                                if (qs_mem_read32(&h->mem, a, &w) != QS_OK) break;
+                                fprintf(stderr, " %s%08x:%08x", a == base ? "" : " ", (unsigned)a, (unsigned)w);
+                            }
+                            fprintf(stderr, "\n");
+                        }
+                    }
+                }
+                pp = endp;
+                while (*pp == ';' || *pp == ',' || *pp == ' ') pp++;
+            }
+        }
+    }
+    {
+        const char *ss = getenv("QS_HOST_SCAN_STR");
+        if (ss != NULL && ss[0] != '\0' && h->mem.pages != NULL) {
+            size_t sl = strlen(ss);
+            uint32_t pg;
+            for (pg = 0u; pg < QS_GUEST_PAGE_COUNT; pg++) {
+                const uint8_t *pp = h->mem.pages[pg];
+                size_t off;
+                if (pp == NULL || sl == 0u || sl > QS_GUEST_PAGE_SIZE) continue;
+                for (off = 0u; off + sl <= QS_GUEST_PAGE_SIZE; off++) {
+                    if (memcmp(pp + off, ss, sl) != 0) continue;
+                    {
+                        uint32_t hit = (pg << QS_GUEST_PAGE_SHIFT) | (uint32_t)off;
+                        uint32_t start = hit > 512u ? hit - 512u : 0u;
+                        uint32_t end = hit + 2048u, a;
+                        fprintf(stderr, "QS_SCAN hit=0x%08x ctx_start=0x%08x\n", (unsigned)hit, (unsigned)start);
+                        for (a = start; a < end; a++) {
+                            uint32_t b = 0u;
+                            if (qs_mem_read8(&h->mem, a, &b) != QS_OK) break;
+                            if (b == 10u || b == 9u || (b >= 32u && b < 127u)) fputc((int)b, stderr);
+                            else if (b == 0u) fprintf(stderr, "\\0");
+                            else fprintf(stderr, "\\x%02x", (unsigned)b);
+                        }
+                        fprintf(stderr, "\nQS_SCAN_END hit=0x%08x\n", (unsigned)hit);
+                    }
+                }
             }
         }
     }

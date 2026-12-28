@@ -3,6 +3,7 @@
 #include "qs_gles.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures = 0;
@@ -524,6 +525,85 @@ int main(void) {
     CHECK(qs_gles_find_texture(&gles, 1u) == NULL);
     CHECK(get_int(&ib, &mem, &cpu, 0x8069u) == 0u);
 
+    /* ---- GL_LUMINANCE / GL_LUMINANCE_ALPHA uploads ------------------- */
+    {
+        static const uint8_t lum[4] = {0x10u, 0x20u, 0x30u, 0x40u};
+        static const uint8_t la[8] = {10u, 20u, 30u, 40u,
+                                      50u, 60u, 70u, 80u};
+        const QsGlTexture *t;
+        CHECK(qs_mem_write(&mem, 0x22000u, lum, sizeof lum) == QS_OK);
+        CHECK(call4(&ib, &mem, &cpu, "_glBindTexture", 0x0DE1u, 2u, 0, 0) ==
+              QS_OK);
+        stack_put32(&mem, 0u, 2u);
+        stack_put32(&mem, 4u, 0u);
+        stack_put32(&mem, 8u, 0x1909u);
+        stack_put32(&mem, 12u, 0x1401u);
+        stack_put32(&mem, 16u, 0x22000u);
+        CHECK(call4(&ib, &mem, &cpu, "_glTexImage2D", 0x0DE1u, 0u, 0x1909u,
+                    2u) == QS_OK);
+        t = qs_gles_find_texture(&gles, 2u);
+        CHECK(t != NULL && t->format == 0x1909u);
+        CHECK(t != NULL && t->rgba != NULL && t->rgba_len == 16u);
+        CHECK(t != NULL && t->rgba != NULL && t->rgba[0] == 0x10u &&
+              t->rgba[1] == 0x10u && t->rgba[2] == 0x10u && t->rgba[3] == 255u);
+        CHECK(t != NULL && t->rgba != NULL && t->rgba[12] == 0x40u &&
+              t->rgba[15] == 255u);
+        CHECK(qs_mem_write32(&mem, 0x22010u, 0x000000ABu) == QS_OK);
+        stack_put32(&mem, 0u, 1u);
+        stack_put32(&mem, 4u, 1u);
+        stack_put32(&mem, 8u, 0x1909u);
+        stack_put32(&mem, 12u, 0x1401u);
+        stack_put32(&mem, 16u, 0x22010u);
+        CHECK(call4(&ib, &mem, &cpu, "_glTexSubImage2D", 0x0DE1u, 0u, 1u, 1u) ==
+              QS_OK);
+        t = qs_gles_find_texture(&gles, 2u);
+        CHECK(t != NULL && t->rgba != NULL && t->rgba[12] == 0xABu &&
+              t->rgba[14] == 0xABu && t->rgba[15] == 255u);
+
+        CHECK(qs_mem_write(&mem, 0x22020u, la, sizeof la) == QS_OK);
+        CHECK(call4(&ib, &mem, &cpu, "_glBindTexture", 0x0DE1u, 3u, 0, 0) ==
+              QS_OK);
+        stack_put32(&mem, 0u, 2u);
+        stack_put32(&mem, 4u, 0u);
+        stack_put32(&mem, 8u, 0x190Au);
+        stack_put32(&mem, 12u, 0x1401u);
+        stack_put32(&mem, 16u, 0x22020u);
+        CHECK(call4(&ib, &mem, &cpu, "_glTexImage2D", 0x0DE1u, 0u, 0x190Au,
+                    2u) == QS_OK);
+        t = qs_gles_find_texture(&gles, 3u);
+        CHECK(t != NULL && t->rgba != NULL && t->rgba_len == 16u);
+        CHECK(t != NULL && t->rgba != NULL && t->rgba[0] == 10u &&
+              t->rgba[1] == 10u && t->rgba[2] == 10u && t->rgba[3] == 20u);
+        CHECK(t != NULL && t->rgba != NULL && t->rgba[12] == 70u &&
+              t->rgba[13] == 70u && t->rgba[14] == 70u && t->rgba[15] == 80u);
+
+        CHECK(call4(&ib, &mem, &cpu, "_glBindTexture", 0x0DE1u, 4u, 0, 0) ==
+              QS_OK);
+        stack_put32(&mem, 0u, 2u);
+        stack_put32(&mem, 4u, 0u);
+        stack_put32(&mem, 8u, 0x1909u);
+        stack_put32(&mem, 12u, 0x1401u);
+        stack_put32(&mem, 16u, 0u);
+        CHECK(call4(&ib, &mem, &cpu, "_glTexImage2D", 0x0DE1u, 0u, 0x1909u,
+                    2u) == QS_OK);
+        t = qs_gles_find_texture(&gles, 4u);
+        CHECK(t != NULL && t->rgba != NULL && t->rgba_len == 16u &&
+              t->rgba[0] == 0u && t->rgba[3] == 0u);
+        CHECK(qs_mem_write32(&mem, 0x22010u, 0x000000CDu) == QS_OK);
+        stack_put32(&mem, 0u, 1u);
+        stack_put32(&mem, 4u, 1u);
+        stack_put32(&mem, 8u, 0x1909u);
+        stack_put32(&mem, 12u, 0x1401u);
+        stack_put32(&mem, 16u, 0x22010u);
+        CHECK(call4(&ib, &mem, &cpu, "_glTexSubImage2D", 0x0DE1u, 0u, 0u, 0u) ==
+              QS_OK);
+        t = qs_gles_find_texture(&gles, 4u);
+        CHECK(t != NULL && t->rgba != NULL && t->rgba[0] == 0xCDu &&
+              t->rgba[3] == 255u);
+        CHECK(call4(&ib, &mem, &cpu, "_glBindTexture", 0x0DE1u, 0u, 0, 0) ==
+              QS_OK);
+    }
+
     /* ---- renderbuffers / framebuffers -------------------------------- */
     CHECK(call4(&ib, &mem, &cpu, "_glBindRenderbufferOES", 0x8D41u, 1u, 0,
                 0) == QS_OK);
@@ -586,6 +666,46 @@ int main(void) {
                 0) == QS_OK);
     CHECK(qs_gles_find_renderbuffer(&gles, 1u) == NULL);
     CHECK(get_int(&ib, &mem, &cpu, 0x8CA7u) == 0u);
+
+    /* ---- host framebuffer readback (software backing path) ----------- */
+    {
+        QsGlFramebuffer *hfb = qs_gles_framebuffer_mut(&gles, 3u);
+        uint8_t *rb = (uint8_t *)calloc(32u, 1u);
+        uint8_t outpx[32];
+        CHECK(hfb != NULL);
+        if (hfb != NULL && rb != NULL) {
+            uint32_t ri;
+            hfb->width = 4u;
+            hfb->height = 2u;
+            hfb->color = rb;
+            for (ri = 0u; ri < 8u; ri++) {
+                rb[ri * 4u + 0u] = (uint8_t)(ri + 1u);
+                rb[ri * 4u + 1u] = (uint8_t)(ri + 11u);
+                rb[ri * 4u + 2u] = (uint8_t)(ri + 21u);
+                rb[ri * 4u + 3u] = 255u;
+            }
+            memset(outpx, 0, sizeof outpx);
+            CHECK(qs_gles_readback_rgba(&gles, 3u, 0u, 0u, 4u, 2u, outpx,
+                                        32u) == QS_OK);
+            CHECK(outpx[0] == 1u && outpx[1] == 11u && outpx[2] == 21u);
+            CHECK(outpx[28] == 8u && outpx[29] == 18u && outpx[30] == 28u);
+            memset(outpx, 0, sizeof outpx);
+            CHECK(qs_gles_readback_rgba(&gles, 3u, 1u, 1u, 2u, 1u, outpx,
+                                        32u) == QS_OK);
+            CHECK(outpx[0] == 6u && outpx[1] == 16u && outpx[2] == 26u);
+            CHECK(outpx[4] == 7u && outpx[5] == 17u && outpx[6] == 27u);
+            CHECK(qs_gles_readback_rgba(&gles, 3u, 0u, 0u, 4u, 2u, NULL,
+                                        32u) == QS_ERR_ARG);
+            CHECK(qs_gles_readback_rgba(&gles, 3u, 0u, 0u, 8u, 8u, outpx,
+                                        32u) == QS_ERR_ARG);
+            CHECK(qs_gles_readback_rgba(&gles, 99u, 0u, 0u, 2u, 2u, outpx,
+                                        32u) == QS_ERR_NOT_FOUND);
+            CHECK(qs_gles_readback_rgba(&gles, 0u, 0u, 0u, 2u, 2u, outpx,
+                                        32u) == QS_ERR_UNSUPPORTED);
+            hfb->color = NULL;
+            free(rb);
+        }
+    }
 
     /* ---- state, draws, readback, sync -------------------------------- */
     CHECK(call4(&ib, &mem, &cpu, "_glViewport", 1u, 2u, 640u, 480u) == QS_OK);

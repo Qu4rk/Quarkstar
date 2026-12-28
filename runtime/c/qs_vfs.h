@@ -77,6 +77,12 @@ int qs_vfs_mem_stat(const QsVfs *v, const char *guest_path, uint32_t *size,
                     int *is_dir);
 int qs_vfs_mem_remove(QsVfs *v, const char *guest_path);
 
+/* Flush non-directory memory files that map to writable data-root paths into
+ * the host data root, creating parent directories as needed. Bundle-path
+ * memory files are skipped (never written under bundle_root). */
+int qs_vfs_export_memory(QsVfs *v, uint32_t *exported_out,
+                         uint32_t *skipped_out);
+
 /* Unified read/stat/list operations (memory first, then host). qs_vfs_read
  * allocates *data_out with malloc; the caller frees it. */
 int qs_vfs_read(QsVfs *v, const char *guest_path, uint8_t **data_out,

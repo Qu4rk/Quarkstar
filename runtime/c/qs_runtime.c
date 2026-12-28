@@ -13,6 +13,7 @@
 #include <string.h>
 
 static void qs_watch_store(const char *tag, uint32_t addr, uint32_t nhint, void *caller, uint32_t a, uint32_t b);
+static void qs_watch_load(const char *tag, uint32_t addr, uint32_t nhint, uint32_t val, void *caller);
 static void *qs_ret_addr(void);
 
 #define QS_FPSCR_CTRL_MASK 0x07FF9F9Fu
@@ -100,12 +101,17 @@ uint32_t qs_ld32(uint32_t addr) {
     if (qs_bound_memory != NULL) {
         uint32_t v = 0;
         if (qs_mem_read32(qs_bound_memory, addr, &v) != QS_OK) qs_fault(addr, 0);
+        qs_watch_load("ld32", addr, 4u, v, qs_ret_addr());
         return v;
     }
     if (addr > QS_ARENA_SIZE - 4u) qs_fault(addr, 0);
-    const uint8_t *p = qs_arena + addr;
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
-           ((uint32_t)p[3] << 24);
+    {
+        const uint8_t *p = qs_arena + addr;
+        uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+                     ((uint32_t)p[3] << 24);
+        qs_watch_load("ld32", addr, 4u, v, qs_ret_addr());
+        return v;
+    }
 }
 
 void qs_st32(uint32_t addr, uint32_t v) {
@@ -126,10 +132,15 @@ uint32_t qs_ld8(uint32_t addr) {
     if (qs_bound_memory != NULL) {
         uint32_t v = 0;
         if (qs_mem_read8(qs_bound_memory, addr, &v) != QS_OK) qs_fault(addr, 0);
+        qs_watch_load("ld8", addr, 1u, v, qs_ret_addr());
         return v;
     }
     if (addr >= QS_ARENA_SIZE) qs_fault(addr, 0);
-    return (uint32_t)qs_arena[addr];
+    {
+        uint32_t v = (uint32_t)qs_arena[addr];
+        qs_watch_load("ld8", addr, 1u, v, qs_ret_addr());
+        return v;
+    }
 }
 
 uint32_t qs_ld8s(uint32_t addr) {
@@ -150,10 +161,15 @@ uint32_t qs_ld16(uint32_t addr) {
     if (qs_bound_memory != NULL) {
         uint32_t v = 0;
         if (qs_mem_read16(qs_bound_memory, addr, &v) != QS_OK) qs_fault(addr, 0);
+        qs_watch_load("ld16", addr, 2u, v, qs_ret_addr());
         return v;
     }
     if (addr > QS_ARENA_SIZE - 2u) qs_fault(addr, 0);
-    return (uint32_t)qs_arena[addr] | ((uint32_t)qs_arena[addr + 1] << 8);
+    {
+        uint32_t v = (uint32_t)qs_arena[addr] | ((uint32_t)qs_arena[addr + 1] << 8);
+        qs_watch_load("ld16", addr, 2u, v, qs_ret_addr());
+        return v;
+    }
 }
 
 uint32_t qs_ld16s(uint32_t addr) {
@@ -422,9 +438,13 @@ extern QsCpu *volatile qs_diag_cpu;
 static int qs_watch_overlap(uint32_t addr, uint32_t nhint) {
     static int watch_init = 0;
     static uint32_t watch_lo = 0u, watch_hi = 0u;
+    static uint32_t watch_multi[64];
+    static int watch_multi_n = 0;
+    int wi;
     if (!watch_init) {
         const char *we = getenv("QS_WATCH_ADDR");
         const char *wl = getenv("QS_WATCH_LEN");
+        const char *wm = getenv("QS_WATCH_ADDRS");
         uint32_t len = wl != NULL && wl[0] != '\0'
                            ? (uint32_t)strtoul(wl, NULL, 0)
                            : 64u;
@@ -433,13 +453,39 @@ static int qs_watch_overlap(uint32_t addr, uint32_t nhint) {
             watch_lo = (uint32_t)strtoul(we, NULL, 0);
             watch_hi = watch_lo + (len != 0u ? len : 1u);
         }
+        if (wm != NULL && wm[0] != '\0') {
+            const char *p = wm;
+            while (*p != '\0' && watch_multi_n < 64) {
+                char *end = NULL;
+                unsigned long v = strtoul(p, &end, 16);
+                if (end == p) break;
+                if (v != 0ul) watch_multi[watch_multi_n++] = (uint32_t)v;
+                p = end;
+                while (*p == ',' || *p == ' ') p++;
+            }
+        }
     }
-    return watch_lo != 0u && addr < watch_hi && addr + nhint > watch_lo;
+    if (watch_lo != 0u && addr < watch_hi && addr + nhint > watch_lo) return 1;
+    for (wi = 0; wi < watch_multi_n; wi++) {
+        if (addr < watch_multi[wi] + 4u && addr + nhint > watch_multi[wi]) return 1;
+    }
+    return 0;
 }
 
 static void qs_watch_store(const char *tag, uint32_t addr, uint32_t nhint, void *caller, uint32_t a, uint32_t b) {
+    static int init = 0, wreg = 0;
+    static uint32_t wmax = 0u, whits = 0u;
+    if (!init) {
+        const char *wm = getenv("QS_WATCH_MAX");
+        const char *wr = getenv("QS_WREG");
+        init = 1;
+        if (wm != NULL && wm[0] != '\0') wmax = (uint32_t)strtoul(wm, NULL, 0);
+        if (wr != NULL && wr[0] != '\0') wreg = 1;
+    }
     if (qs_watch_overlap(addr, nhint)) {
         unsigned long long off = 0ull;
+        if (wmax != 0u && whits >= wmax) return;
+        whits++;
         if (caller != NULL) {
             off = (unsigned long long)((uintptr_t)caller - (uintptr_t)&qs_st32);
         }
@@ -449,6 +495,57 @@ static void qs_watch_store(const char *tag, uint32_t addr, uint32_t nhint, void 
                 qs_diag_cpu != NULL ? (unsigned)qs_diag_cpu->r[14] : 0u,
                 qs_diag_cpu != NULL ? (unsigned)qs_diag_cpu->r[4] : 0u,
                 caller, off, (unsigned)addr, (unsigned)a, (unsigned)b);
+        if (wreg && qs_diag_cpu != NULL) {
+            const QsCpu *c = qs_diag_cpu;
+            fprintf(stderr, "QS_WREG #%u pc=0x%08x r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x sp=%08x lr=%08x\n",
+                    (unsigned)whits, (unsigned)qs_diag_pc,
+                    (unsigned)c->r[0], (unsigned)c->r[1], (unsigned)c->r[2], (unsigned)c->r[3],
+                    (unsigned)c->r[4], (unsigned)c->r[5], (unsigned)c->r[6], (unsigned)c->r[7],
+                    (unsigned)c->r[8], (unsigned)c->r[9], (unsigned)c->r[10], (unsigned)c->r[11],
+                    (unsigned)c->r[12], (unsigned)c->r[13], (unsigned)c->r[14]);
+        }
+    }
+}
+
+static void qs_watch_load(const char *tag, uint32_t addr, uint32_t nhint, uint32_t val, void *caller) {
+    static int init = 0, done = 0;
+    static uint32_t wlo = 0u, whi = 0u, maxhits = 300u, hits = 0u;
+    if (!init) {
+        const char *wa = getenv("QS_RWATCH_ADDR");
+        const char *wl = getenv("QS_RWATCH_LEN");
+        const char *wm = getenv("QS_RWATCH_MAX");
+        init = 1;
+        if (wa != NULL && wa[0] != '\0') {
+            uint32_t len = (wl != NULL && wl[0] != '\0')
+                               ? (uint32_t)strtoul(wl, NULL, 0)
+                               : 1u;
+            wlo = (uint32_t)strtoul(wa, NULL, 0);
+            whi = wlo + (len != 0u ? len : 1u);
+        }
+        if (wm != NULL && wm[0] != '\0') maxhits = (uint32_t)strtoul(wm, NULL, 0);
+    }
+    if (wlo == 0u || done) return;
+    if (addr < whi && addr + nhint > wlo) {
+        if (hits >= maxhits) {
+            done = 1;
+            fprintf(stderr, "QS_RWATCH limit=%u reached last_pc=0x%08x\n",
+                    (unsigned)maxhits, (unsigned)qs_diag_pc);
+            return;
+        }
+        hits++;
+        {
+            unsigned long long off = 0ull;
+            if (caller != NULL) {
+                off = (unsigned long long)((uintptr_t)caller - (uintptr_t)&qs_ld32);
+            }
+            fprintf(stderr, "QS_RCALL tag=%s pc=0x%08x addr=0x%08x val=0x%08x n=%u off=0x%llx\n",
+                    tag, (unsigned)qs_diag_pc, (unsigned)addr, (unsigned)val,
+                    (unsigned)hits, off);
+            if (hits == maxhits) {
+                fprintf(stderr, "QS_RWATCH limit=%u reached last_pc=0x%08x\n",
+                        (unsigned)maxhits, (unsigned)qs_diag_pc);
+            }
+        }
     }
 }
 
@@ -583,12 +680,16 @@ void qs_neon_imm(QsCpu *c, uint32_t vd, uint32_t cmode, uint32_t opbit, uint32_t
 }
 
 void qs_neon_vmovl(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t nb_in, uint32_t is_unsigned) {
-    uint32_t lane, lanes = 8u / nb_in, nb_out = nb_in * 2u;
+    uint8_t src[8];
+    uint32_t lane, lanes = 8u / nb_in, nb_out = nb_in * 2u, k;
     if (vd * 8u + 16u > sizeof c->vfp || vm * 8u + 8u > sizeof c->vfp) qs_mem_fault(vd);
+    /* ARM reads the full 64-bit source before writing the 128-bit destination;
+       Vd may equal Vm or Vm+1 (source in the upper half of the destination Q). */
+    for (k = 0; k < 8u; k++) src[k] = c->vfp[vm * 8u + k];
     for (lane = 0; lane < lanes; lane++) {
-        uint32_t k, in = 0;
+        uint32_t in = 0;
         uint64_t out;
-        for (k = 0; k < nb_in; k++) in |= (uint32_t)c->vfp[vm * 8u + lane * nb_in + k] << (8u * k);
+        for (k = 0; k < nb_in; k++) in |= (uint32_t)src[lane * nb_in + k] << (8u * k);
         if (!is_unsigned && (in & (1u << (nb_in * 8u - 1u)))) {
             if (nb_in == 4u) out = (uint64_t)(int64_t)(int32_t)in;
             else out = (uint64_t)in | (~(uint64_t)0 << (nb_in * 8u));
@@ -625,7 +726,7 @@ void qs_neon_negabs(QsCpu *c, uint32_t vd, uint32_t vm, uint32_t kind, uint32_t 
     for (lane = 0; lane < lanes; lane++) {
         uint32_t k, val = 0, res;
         for (k = 0; k < width; k++) val |= (uint32_t)c->vfp[vm * 8u + lane * width + k] << (8u * k);
-        if (kind == 0u) res = val | 0x80000000u;
+        if (kind == 0u) res = val ^ 0x80000000u;
         else if (kind == 1u) res = val & 0x7fffffffu;
         else if (kind == 2u) res = (0u - val) & mask;
         else {

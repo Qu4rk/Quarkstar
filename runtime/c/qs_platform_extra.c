@@ -295,6 +295,57 @@ static int shim_kqueue(void *u, QsCpu *cpu, QsGuestMemory *mem) {
     return QS_OK;
 }
 
+static int shim_kevent(void *u, QsCpu *cpu, QsGuestMemory *mem) {
+    static unsigned long kv_calls;
+    static unsigned long kv_changes;
+    static unsigned long kv_logs;
+    static int kv_diag = -1;
+    uint32_t kq = cpu->r[0];
+    uint32_t ch = cpu->r[1];
+    int32_t nch = (int32_t)cpu->r[2];
+    uint32_t ev = cpu->r[3];
+    uint32_t nev = 0u, tmo = 0u, w0 = 0u, w1 = 0u, w2 = 0u, w3 = 0u, w4 = 0u;
+    int logit = 0;
+    (void)u;
+    kv_calls++;
+    if (kv_diag < 0) {
+        kv_diag = getenv("QS_KEVENT_DIAG") != NULL ? 1 : 0;
+    }
+    (void)qs_mem_read32(mem, cpu->r[13] + 0u, &nev);
+    (void)qs_mem_read32(mem, cpu->r[13] + 4u, &tmo);
+    if (kv_diag && nch > 0) {
+        kv_changes += (unsigned long)nch;
+        logit = kv_logs < 64ul;
+    } else if (kv_diag && kv_logs < 8ul) {
+        logit = 1;
+    }
+    if (kv_diag && logit) {
+        kv_logs++;
+        fprintf(stderr,
+                "QS_KEVENT n=%lu kq=%08x ch=%08x nch=%d ev=%08x nev=%u tmo=%08x calls=%lu changes=%lu\n",
+                kv_logs, (unsigned)kq, (unsigned)ch, (int)nch,
+                (unsigned)ev, (unsigned)nev, (unsigned)tmo,
+                kv_calls, kv_changes);
+        if (nch > 0 && ch >= 0x1000u && nch <= 4) {
+            int ci;
+            for (ci = 0; ci < nch; ci++) {
+                (void)qs_mem_read32(mem, ch + (uint32_t)ci * 20u + 0u, &w0);
+                (void)qs_mem_read32(mem, ch + (uint32_t)ci * 20u + 4u, &w1);
+                (void)qs_mem_read32(mem, ch + (uint32_t)ci * 20u + 8u, &w2);
+                (void)qs_mem_read32(mem, ch + (uint32_t)ci * 20u + 12u, &w3);
+                (void)qs_mem_read32(mem, ch + (uint32_t)ci * 20u + 16u, &w4);
+                fprintf(stderr,
+                        "QS_KCHG i=%d ident=%08x filt_flags=%08x fflags=%08x data=%08x udata=%08x\n",
+                        ci, (unsigned)w0, (unsigned)w1, (unsigned)w2,
+                        (unsigned)w3, (unsigned)w4);
+            }
+        }
+        fflush(stderr);
+    }
+    cpu->r[0] = 0u;
+    return QS_OK;
+}
+
 static int shim_pipe(void *u, QsCpu *cpu, QsGuestMemory *mem) {
     uint32_t fds[2];
     (void)u;
@@ -643,7 +694,7 @@ int qs_platform_register_extra(QsImportBridge *b, QsFoundation *f, QsLibc *lc) {
         {"_pipe", shim_pipe, NULL},
         {"_system", pe_ret_m1, NULL},
         {"_kqueue", shim_kqueue, NULL},
-        {"_kevent", pe_ret0, NULL},
+        {"_kevent", shim_kevent, NULL},
         {"_alarm", pe_ret0, NULL},
         {"_dladdr", pe_ret0, NULL},
         {"_strptime", pe_ret0, NULL},

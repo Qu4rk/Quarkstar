@@ -227,7 +227,7 @@ timers/sources), `qs_libc` (Darwin/POSIX/pthread + 15 softfp math shims),
 and `qs_host` (host loop binding every layer, M1 setup, initializer runner,
 rebase/bind resolver, import-stub/external-PC dispatch, mid-function range
 continuation, and GCD/timer pump). Lifted C emits a mid-function resume switch
-(`r15` → instruction label; out-of-range normal entry) and a natural LR return;
+(`r15` → instruction label; out-of-range normal entry) and next-sequential fall-through at the end of a lifted range (matching the interpreter for split ARM chunks);
 `qs_dispatch_register_range`/`qs_dispatch_find_containing` re-enter returned
 PCs. A Builder host-loop E2E test compiles a generated lifted shard with the
 runtime archive and runs it through `qs_host_init`/`qs_host_call` (`r0=8`,

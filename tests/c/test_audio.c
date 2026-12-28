@@ -53,6 +53,9 @@ int main(void) {
     QsImportBridge ib;
     QsCpu cpu;
     uint32_t i, v, component, unit, unit2, out_unit;
+    uint32_t w0, w1;
+    float fv;
+    double dv;
     const QsAudioUnit *rec;
 
     CHECK(qs_mem_init(&mem) == QS_OK);
@@ -182,6 +185,91 @@ int main(void) {
     CHECK(call4(&ib, &mem, &cpu, "_AudioUnitSetProperty", 0xDEADBEEFu, 9u,
                 0u, 0u) == QS_OK);
     CHECK(cpu.r[0] == 0u);
+
+    /* ---- AudioSession hardware properties ---------------------------- */
+    CHECK(audio.stream_format_valid == 0u);
+    CHECK(qs_mem_write32(&mem, 0x20210u, 8u) == QS_OK);
+    CHECK(call4(&ib, &mem, &cpu, "_AudioSessionGetProperty", 0x63687372u,
+                0x20210u, 0x20500u, 0u) == QS_OK);
+    CHECK(cpu.r[0] == 0u);
+    CHECK(qs_mem_read32(&mem, 0x20500u, &w0) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x20504u, &w1) == QS_OK);
+    {
+        uint64_t bits = (uint64_t)w0 | ((uint64_t)w1 << 32);
+        dv = 0.0;
+        memcpy(&dv, &bits, 8u);
+        CHECK(dv == 44100.0);
+    }
+    CHECK(qs_mem_write32(&mem, 0x20214u, 4u) == QS_OK);
+    CHECK(call4(&ib, &mem, &cpu, "_AudioSessionGetProperty", 0x63686264u,
+                0x20214u, 0x20508u, 0u) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x20508u, &v) == QS_OK);
+    fv = 1024.0f / 44100.0f;
+    w0 = 0u;
+    memcpy(&w0, &fv, 4u);
+    CHECK(v == w0);
+    CHECK(call4(&ib, &mem, &cpu, "_AudioSessionGetProperty", 0x63686f63u,
+                0x20214u, 0x2050cu, 0u) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x2050cu, &v) == QS_OK && v == 2u);
+    CHECK(call4(&ib, &mem, &cpu, "_AudioSessionSetProperty", 0x68777372u,
+                8u, 0x20510u, 0u) == QS_OK);
+    {
+        double rate = 48000.0;
+        uint64_t bits = 0u;
+        memcpy(&bits, &rate, 8u);
+        CHECK(qs_mem_write32(&mem, 0x20510u, (uint32_t)bits) == QS_OK);
+        CHECK(qs_mem_write32(&mem, 0x20514u, (uint32_t)(bits >> 32)) ==
+              QS_OK);
+    }
+    CHECK(call4(&ib, &mem, &cpu, "_AudioSessionSetProperty", 0x68777372u,
+                8u, 0x20510u, 0u) == QS_OK);
+    CHECK(audio.preferred_sample_rate == 48000u);
+    CHECK(call4(&ib, &mem, &cpu, "_AudioSessionGetProperty", 0x63687372u,
+                0x20210u, 0x20500u, 0u) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x20500u, &w0) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x20504u, &w1) == QS_OK);
+    {
+        uint64_t bits = (uint64_t)w0 | ((uint64_t)w1 << 32);
+        dv = 0.0;
+        memcpy(&dv, &bits, 8u);
+        CHECK(dv == 48000.0);
+    }
+
+    /* ---- ASBD stream format (44.1 kHz, 16-bit stereo LPCM) ----------- */
+    {
+        double rate = 44100.0;
+        uint64_t bits = 0u;
+        uint32_t words[10];
+        memcpy(&bits, &rate, 8u);
+        words[0] = (uint32_t)bits;
+        words[1] = (uint32_t)(bits >> 32);
+        words[2] = 0x6c70636du; /* 'lpcm' */
+        words[3] = 0x0cu;
+        words[4] = 4u;
+        words[5] = 1u;
+        words[6] = 4u;
+        words[7] = 2u;
+        words[8] = 16u;
+        words[9] = 0u;
+        for (i = 0u; i < 10u; i++) {
+            CHECK(qs_mem_write32(&mem, 0x20600u + i * 4u, words[i]) == QS_OK);
+        }
+    }
+    CHECK(qs_mem_write32(&mem, TEST_SP, 0x20600u) == QS_OK);
+    CHECK(qs_mem_write32(&mem, TEST_SP + 4u, 40u) == QS_OK);
+    CHECK(call4(&ib, &mem, &cpu, "_AudioUnitSetProperty", unit, 8u, 1u,
+                0u) == QS_OK);
+    CHECK(audio.stream_format_valid == 1u);
+    CHECK(audio.stream_sample_rate == 44100u);
+    CHECK(audio.stream_channels == 2u);
+    CHECK(audio.stream_bytes_per_frame == 4u);
+    CHECK(audio.stream_bits_per_channel == 16u);
+    rec = qs_audio_find_unit(&audio, unit);
+    CHECK(rec != NULL && rec->format_valid == 1);
+    CHECK(rec != NULL && rec->sample_rate == 44100u);
+    CHECK(rec != NULL && rec->channels == 2u);
+    CHECK(rec != NULL && rec->bytes_per_frame == 4u);
+    CHECK(rec != NULL && rec->bits_per_channel == 16u);
 
     /* ---- lifecycle --------------------------------------------------- */
     CHECK(call4(&ib, &mem, &cpu, "_AudioUnitInitialize", unit, 0u, 0u, 0u) ==

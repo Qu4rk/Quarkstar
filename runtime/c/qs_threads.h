@@ -33,6 +33,11 @@ typedef struct QsGuestThread {
 void qs_threads_reset(QsGuestMemory *mem);
 int qs_threads_create(QsGuestMemory *mem, uint32_t start, uint32_t arg,
                       uint32_t *out_tid);
+/* Start a thread directly at a guest entry with r0/r1/r2 preset (used for
+ * Objective-C performSelectorInBackground:withObject:). */
+int qs_threads_create_dispatch(QsGuestMemory *mem, uint32_t entry,
+                               uint32_t r0, uint32_t r1, uint32_t r2,
+                               uint32_t *out_tid);
 int qs_threads_active(void);
 int qs_threads_count(void);
 QsGuestThread *qs_threads_at(int index);
