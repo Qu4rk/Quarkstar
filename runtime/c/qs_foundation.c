@@ -3633,11 +3633,15 @@ static int handle_ui_callbacks(QsFoundation *f, QsObjcHostCall *call,
             strcmp(sel, "createFramebuffer") == 0) {
             return ret_u32(call, 1u);
         }
-        if (strcmp(sel, "renderbufferStorage:fromDrawable:") == 0 ||
-            strcmp(sel, "presentRenderbuffer:") == 0) {
-            if (strcmp(sel, "presentRenderbuffer:") == 0) {
-                f->present_calls++;
+        if (strcmp(sel, "renderbufferStorage:fromDrawable:") == 0) {
+            if (f->drawable_storage != NULL) {
+                (void)f->drawable_storage(f->drawable_storage_user,
+                                          call->cpu->r[2]);
             }
+            return ret_u32(call, 1u);
+        }
+        if (strcmp(sel, "presentRenderbuffer:") == 0) {
+            f->present_calls++;
             return ret_u32(call, 1u);
         }
         if (strcmp(sel, "sharegroup") == 0) {
@@ -4885,6 +4889,11 @@ int qs_foundation_pump_run_loop(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,
 
 int qs_foundation_deliver_touch(QsFoundation *f, QsCpu *cpu, float x, float y,
                                 uint32_t phase) {
+    return qs_foundation_deliver_touch_slot(f, cpu, x, y, phase, 0u);
+}
+
+int qs_foundation_deliver_touch_slot(QsFoundation *f, QsCpu *cpu, float x,
+                                     float y, uint32_t phase, uint32_t slot) {
     static const char *selectors[4] = {
         "touchesBegan:withEvent:", "touchesMoved:withEvent:",
         "touchesEnded:withEvent:", "touchesCancelled:withEvent:"
@@ -4901,6 +4910,9 @@ int qs_foundation_deliver_touch(QsFoundation *f, QsCpu *cpu, float x, float y,
     uint32_t sel_ptr;
     uint32_t i;
     if (f == NULL || cpu == NULL) {
+        return QS_ERR_ARG;
+    }
+    if (slot >= QS_FOUNDATION_MAX_TOUCHES) {
         return QS_ERR_ARG;
     }
     if (phase > 3u) {
@@ -4924,29 +4936,29 @@ int qs_foundation_deliver_touch(QsFoundation *f, QsCpu *cpu, float x, float y,
     if (qs_foundation_hit_test(f, root, x, y, &hit) != QS_OK) {
         return QS_OK;
     }
-    if (hit == 0u && phase != 0u && f->active_touch != 0u) {
+    if (hit == 0u && phase != 0u && f->touch_targets[slot] != 0u) {
         /* A touch that began on a view keeps that view as its target even
          * when the pointer moves outside the view's bounds. */
-        QsHostObject *ae = qs_foundation_ensure_host(f, f->active_touch, NULL);
-        if (ae != NULL) {
-            hit = ae->view_obj;
-        }
+        QsHostObject *ae = qs_foundation_ensure_host(f, f->active_touches[slot], NULL);
+        hit = ae != NULL ? ae->view_obj : f->touch_targets[slot];
     }
     if (hit == 0u) {
         return QS_OK;
     }
-    if (phase == 0u || f->active_touch == 0u) {
+    touch = f->active_touches[slot];
+    if (phase == 0u || touch == 0u) {
         touch = qs_foundation_make_touch(f, x, y, phase, hit);
         if (phase == 0u) {
-            f->active_touch = touch;
+            f->active_touches[slot] = touch;
+            f->touch_targets[slot] = hit;
+            f->touch_last_x[slot] = x;
+            f->touch_last_y[slot] = y;
         }
     } else {
         /* UIKit reuses the same UITouch object for the whole began -> moved ->
          * ended sequence. The game's input manager matches active touches by
          * this identity; a fresh object on ended drops the touch-up event. */
-        QsHostObject *ae;
-        touch = f->active_touch;
-        ae = qs_foundation_ensure_host(f, touch, "UITouch");
+        QsHostObject *ae = qs_foundation_ensure_host(f, touch, "UITouch");
         if (ae != NULL) {
             ae->touch_prev_x = ae->touch_x;
             ae->touch_prev_y = ae->touch_y;
@@ -4956,16 +4968,33 @@ int qs_foundation_deliver_touch(QsFoundation *f, QsCpu *cpu, float x, float y,
             ae->scalar = phase;
             ae->view_obj = hit;
         }
+        f->touch_last_x[slot] = x;
+        f->touch_last_y[slot] = y;
     }
     event = qs_foundation_make_event(f, touch);
+    {
+        QsHostObject *ev = qs_foundation_ensure_host(f, event, NULL);
+        if (ev != NULL) {
+            for (i = 0u; i < QS_FOUNDATION_MAX_TOUCHES; i++) {
+                if (i != slot && f->active_touches[i] != 0u &&
+                    f->active_touches[i] != touch) {
+                    (void)items_push(ev, f->active_touches[i]);
+                }
+            }
+        }
+    }
     touches = make_array(f, &touch, touch != 0u ? 1u : 0u);
     f->touches_delivered++;
     f->last_touch_target = hit;
     f->last_touch_phase = phase;
+    f->last_touch_x = x;
+    f->last_touch_y = y;
     f->last_touch_object = touch;
     if (phase == 2u || phase == 3u) {
-        f->active_touch = 0u;
+        f->active_touches[slot] = 0u;
+        f->touch_targets[slot] = 0u;
     }
+    f->active_touch = f->active_touches[0];
     te = qs_foundation_ensure_host(f, hit, NULL);
     if (te != NULL) {
         te->window_obj = f->key_window;
@@ -5090,6 +5119,15 @@ void qs_foundation_set_guest_call(
     }
     f->guest_call = fn;
     f->guest_call_user = user;
+}
+
+void qs_foundation_set_drawable_storage(
+    QsFoundation *f, int (*fn)(void *user, uint32_t target), void *user) {
+    if (f == NULL) {
+        return;
+    }
+    f->drawable_storage = fn;
+    f->drawable_storage_user = user;
 }
 
 /* UIApplicationMain: allocate the delegate from r3 class name, then redirect

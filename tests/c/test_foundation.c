@@ -112,6 +112,16 @@ static int read_str(QsFoundation *f, uint32_t obj, char *buf, uint32_t cap) {
     return qs_foundation_read_string(f, obj, buf, cap);
 }
 
+static int g_eagl_storage_calls = 0;
+static uint32_t g_eagl_storage_target = 0u;
+
+static int eagl_storage_hook(void *user, uint32_t target) {
+    (void)user;
+    g_eagl_storage_calls++;
+    g_eagl_storage_target = target;
+    return QS_OK;
+}
+
 static void setup(QsGuestMemory *mem, QsHeap *heap, QsObjcRegistry *reg,
                   QsObjcBridge *ob, QsImportBridge *ib, QsVfs *vfs,
                   QsFoundation *f, QsLoadedImage *img) {
@@ -892,6 +902,37 @@ int main(void) {
             }
         }
 
+        /* Multi-touch slots keep distinct UITouch identities and retire each
+         * slot independently. */
+        {
+            uint32_t touch_a, touch_b;
+            qs_cpu_reset(&cpu);
+            CHECK(qs_foundation_deliver_touch_slot(&f, &cpu, 20.0f, 20.0f, 0u,
+                                                   0u) == QS_REDIRECT);
+            touch_a = f.last_touch_object;
+            CHECK(f.active_touches[0] == touch_a &&
+                  f.active_touches[1] == 0u);
+            qs_cpu_reset(&cpu);
+            CHECK(qs_foundation_deliver_touch_slot(&f, &cpu, 25.0f, 22.0f, 0u,
+                                                   1u) == QS_REDIRECT);
+            touch_b = f.last_touch_object;
+            CHECK(touch_a != 0u && touch_b != 0u && touch_a != touch_b);
+            CHECK(f.active_touches[0] == touch_a &&
+                  f.active_touches[1] == touch_b);
+            CHECK(f.active_touch == touch_a);
+            CHECK(qs_foundation_deliver_touch_slot(&f, &cpu, 30.0f, 22.0f, 2u,
+                                                   1u) == QS_OK);
+            CHECK(f.last_touch_object == touch_b &&
+                  f.active_touches[0] == touch_a &&
+                  f.active_touches[1] == 0u);
+            CHECK(qs_foundation_deliver_touch_slot(&f, &cpu, 20.0f, 20.0f, 2u,
+                                                   0u) == QS_OK);
+            CHECK(f.last_touch_object == touch_a &&
+                  f.active_touches[0] == 0u && f.active_touch == 0u);
+            CHECK(qs_foundation_deliver_touch_slot(&f, &cpu, 20.0f, 20.0f, 0u,
+                                                   99u) == QS_ERR_ARG);
+        }
+
         /* First responder state. */
         sel_become = add_sel(&mem, 48, "becomeFirstResponder");
         sel_is_first = add_sel(&mem, 49, "isFirstResponder");
@@ -1184,6 +1225,36 @@ int main(void) {
                     add_sel(&mem, 76, "subscriberCellularProvider"),
                     QS_OBJC_MSG_SEND) == QS_OK);
         CHECK(cpu.r[0] == 0u);
+    }
+
+    /* EAGLContext: drawable storage hook and presentRenderbuffer counting. */
+    {
+        uint32_t ctx_cls, ctx, before_presents;
+        CHECK(qs_objc_ensure_host_class(&reg, &mem, &heap,
+                                        "EAGLContext") == QS_OK);
+        ctx_cls = cls_va(&reg, "EAGLContext");
+        CHECK(send0(&ob, &cpu, ctx_cls, add_sel(&mem, 78, "new"),
+                    QS_OBJC_MSG_SEND) == QS_OK);
+        ctx = cpu.r[0];
+        CHECK(ctx != 0u);
+        qs_foundation_set_drawable_storage(&f, eagl_storage_hook, NULL);
+        CHECK(send2(&ob, &cpu, ctx,
+                    add_sel(&mem, 79, "renderbufferStorage:fromDrawable:"),
+                    0x8D41u, 0x24700u) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+        CHECK(g_eagl_storage_calls == 1);
+        CHECK(g_eagl_storage_target == 0x8D41u);
+        before_presents = f.present_calls;
+        CHECK(send1(&ob, &cpu, ctx,
+                    add_sel(&mem, 80, "presentRenderbuffer:"),
+                    0x8D41u) == QS_OK);
+        CHECK(cpu.r[0] == 1u);
+        CHECK(f.present_calls == before_presents + 1u);
+        qs_foundation_set_drawable_storage(&f, NULL, NULL);
+        CHECK(send2(&ob, &cpu, ctx,
+                    add_sel(&mem, 79, "renderbufferStorage:fromDrawable:"),
+                    0x8D41u, 0x24700u) == QS_OK);
+        CHECK(g_eagl_storage_calls == 1);
     }
 
     /* No game data touched; destroy cleanly. */

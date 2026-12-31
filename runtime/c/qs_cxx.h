@@ -43,6 +43,16 @@ typedef struct QsCxxStream {
     char file_path[256];
 } QsCxxStream;
 
+/* Standard output stream global (std::cout/cerr/clog, wide wcout/wcerr/wclog):
+ * a stable guest std::ostream object with a fake vtable whose [vptr-12]
+ * virtual-base offset reaches a fake basic_ios subobject. Writes are discarded
+ * and counted. */
+#define QS_CXX_STD_STREAM_MAX 8u
+typedef struct QsCxxStdStream {
+    const char *symbol;
+    uint32_t addr;
+} QsCxxStdStream;
+
 struct QsSjLjManager;
 struct QsVfs;
 struct QsDispatch;
@@ -64,6 +74,13 @@ typedef struct QsCxx {
     uint32_t fake_sstream_vtable;
     uint32_t fake_sstream_vt_ios;    /* vbase offset -> base+QS_CXX_IOS_OFF */
     uint32_t fake_sstream_vt_ostream; /* vbase offset -8 from base+8 subobject */
+    QsCxxStdStream std_streams[QS_CXX_STD_STREAM_MAX];
+    uint32_t std_stream_count;
+    uint32_t fake_std_ostream_vtable; /* vbase offset -> base+QS_CXX_IOS_OFF */
+    uint32_t std_stream_inserts;
+    uint32_t std_stream_bytes;
+    uint32_t std_stream_puts;
+    uint32_t std_stream_flushes;
     uint32_t empty_rep_data;
     struct QsDispatch *dispatch; /* optional: registers virtual-call thunks */
     char error[128];
@@ -77,6 +94,12 @@ void qs_cxx_set_vfs(QsCxx *cx, struct QsVfs *vfs);
 /* Bind the guest dispatch so fake stream vtables can point at host vcall
  * thunks registered as guest functions. */
 void qs_cxx_set_dispatch(QsCxx *cx, struct QsDispatch *d);
+
+/* Return the stable guest std::ostream object address for one of the standard
+ * output stream globals (__ZSt4cout/cerr/clog, __ZSt5wcout/wcerr/wclog).
+ * Allocates and initializes the object on first use. Returns QS_ERR_NOT_FOUND
+ * for other symbols. */
+int qs_cxx_init_std_stream(QsCxx *cx, const char *symbol, uint32_t *addr_out);
 
 /* Register the C++/libstdc++ import shims on import bridge b. */
 int qs_cxx_register(QsImportBridge *b, QsCxx *cx);

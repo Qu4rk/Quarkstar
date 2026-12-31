@@ -128,8 +128,12 @@ int main(void) {
     const uint8_t *px;
     uint32_t w = 0u, hh = 0u, ww = 0u, wh = 0u;
     int st;
-    set_env("SDL_VIDEODRIVER", "dummy");
-    set_env("SDL_AUDIODRIVER", "dummy");
+    if (getenv("SDL_VIDEODRIVER") == NULL) {
+        set_env("SDL_VIDEODRIVER", "dummy");
+    }
+    if (getenv("SDL_AUDIODRIVER") == NULL) {
+        set_env("SDL_AUDIODRIVER", "dummy");
+    }
     if (!qs_host_sdl_available()) {
         printf("qs_host_sdl_tests: SDL2 not available; skipped\n");
         return 0;
@@ -196,6 +200,245 @@ int main(void) {
         memset(&fs, 0, sizeof fs);
         CHECK(qs_host_frame(&h, 50u, &fs) == QS_OK);
         CHECK(fs.present_backend == 1 && fs.presents == 1u);
+    }
+    /* Raw SDL2 event layout: padding bytes must not alias other events. */
+    {
+        uint8_t raw[56];
+        uint32_t fl0 = h.input.focus_losses;
+        memset(raw, 0xFF, sizeof raw);
+        put32(raw + 0, 0x200u);
+        put32(raw + 4, 0u);
+        put32(raw + 8, 0u);
+        raw[12] = 13u; /* SDL_WINDOWEVENT_FOCUS_LOST */
+        CHECK(qs_host_sdl_inject_event(&h, raw, 56u) == 1);
+        CHECK(h.input.focus_losses == fl0 + 1u);
+        raw[12] = 12u; /* SDL_WINDOWEVENT_FOCUS_GAINED */
+        CHECK(qs_host_sdl_inject_event(&h, raw, 56u) == 1);
+        CHECK(h.input.focus_losses == fl0 + 1u);
+        /* Key down/up with 0xFF padding: 'w' maps to key 'W' (87). */
+        memset(raw, 0xFF, sizeof raw);
+        put32(raw + 0, 0x300u);
+        raw[12] = 1u;
+        put32(raw + 20, 'w');
+        CHECK(qs_host_sdl_inject_event(&h, raw, 56u) == 1);
+        CHECK(h.input.keys['W'] == 1u);
+        put32(raw + 0, 0x301u);
+        raw[12] = 0u;
+        CHECK(qs_host_sdl_inject_event(&h, raw, 56u) == 1);
+        CHECK(h.input.keys['W'] == 0u);
+        /* Mouse button: button at +16, state +17, clicks +18 (padding +19). */
+        memset(raw, 0xFF, sizeof raw);
+        put32(raw + 0, 0x401u);
+        raw[16] = 1u;
+        raw[17] = 1u;
+        raw[18] = 1u;
+        put32(raw + 20, 20u);
+        put32(raw + 24, 10u);
+        CHECK(qs_host_sdl_inject_event(&h, raw, 56u) == 1);
+        CHECK(h.input.mouse_buttons[0] == 1u);
+        put32(raw + 0, 0x402u);
+        raw[17] = 0u;
+        CHECK(qs_host_sdl_inject_event(&h, raw, 56u) == 1);
+        CHECK(h.input.mouse_buttons[0] == 0u);
+    }
+    /* Pointer -> guest touch bridge (synthetic window + view). */
+    {
+        uint32_t win = qs_foundation_make_view(&h.foundation, "UIWindow", 0u,
+                                               0.0f, 0.0f, 480.0f, 320.0f);
+        uint32_t view = qs_foundation_make_view(&h.foundation, "QsGLView", win,
+                                                0.0f, 0.0f, 480.0f, 320.0f);
+        uint8_t raw[56];
+        uint32_t t0;
+        int k;
+        CHECK(win != 0u && view != 0u);
+        h.foundation.key_window = win;
+        memset(raw, 0, sizeof raw);
+        put32(raw + 0, 0x200u);
+        raw[12] = 12u; /* focus gained */
+        CHECK(qs_host_sdl_inject_event(&h, raw, 56u) == 1);
+        h.input.cursor_x = 40.0f;
+        h.input.cursor_y = 20.0f;
+        h.input.mouse_buttons[0] = 1u;
+        t0 = h.foundation.touches_delivered;
+        CHECK(qs_host_sdl_bridge_input(&h) == 1);
+        CHECK(h.foundation.touches_delivered == t0 + 1u);
+        CHECK(h.foundation.last_touch_phase == 0u);
+        CHECK(h.foundation.last_touch_target != 0u);
+        h.input.cursor_x = 50.0f;
+        CHECK(qs_host_sdl_bridge_input(&h) == 1);
+        CHECK(h.foundation.last_touch_phase == 1u);
+        CHECK(qs_host_sdl_bridge_input(&h) == 0); /* no move, no repeat */
+        h.input.mouse_buttons[0] = 0u;
+        CHECK(qs_host_sdl_bridge_input(&h) == 1);
+        CHECK(h.foundation.last_touch_phase == 2u);
+        /* Captured cursor (gameplay): keyboard move actions drive the
+         * virtual stick touch (begins at the stick base, moves with input). */
+        CHECK(qs_input_set_cursor_captured(&h.input, 1) == QS_OK);
+        h.input.mouse_buttons[0] = 1u;
+        CHECK(qs_host_sdl_bridge_input(&h) == 0);
+        h.input.mouse_buttons[0] = 0u;
+        qs_input_set_key(&h.input, 'W', 1);
+        qs_input_update(&h.input);
+        CHECK(qs_input_action_down(&h.input, QS_ACT_MOVE_FWD) == 1);
+        CHECK(qs_host_sdl_bridge_input(&h) == 2); /* began at base + moved */
+        CHECK(h.foundation.last_touch_phase == 1u);
+        CHECK(h.foundation.last_touch_target == view);
+        CHECK(qs_host_sdl_bridge_input(&h) == 0); /* held, no new move */
+        qs_input_set_key(&h.input, 'W', 0);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 1); /* ended */
+        CHECK(h.foundation.last_touch_phase == 2u);
+        /* Mouse look in captured mode drags on the right half from the look
+         * base (the first move must not jump to the clamp corner). */
+        qs_input_mouse_move(&h.input, 10.0f, 0.0f);
+        qs_input_update(&h.input);
+        CHECK(qs_input_action_axis(&h.input, QS_ACT_LOOK_X) > 0.5f);
+        CHECK(qs_host_sdl_bridge_input(&h) == 2);
+        CHECK(h.foundation.last_touch_phase == 1u);
+        CHECK(h.foundation.last_touch_target == view);
+        CHECK(h.foundation.last_touch_x > 369.0f &&
+              h.foundation.last_touch_x < 371.0f);
+        CHECK(h.foundation.last_touch_y > 159.0f &&
+              h.foundation.last_touch_y < 161.0f);
+        qs_input_update(&h.input);
+        for (k = 0; k < 5; k++) {
+            CHECK(qs_host_sdl_bridge_input(&h) == 0);
+        }
+        CHECK(qs_host_sdl_bridge_input(&h) == 1); /* look drag ended */
+        CHECK(h.foundation.last_touch_phase == 2u);
+        /* The stick touch uses its own slot and no longer interrupts an
+         * active look drag; a later look starts again from the look base. */
+        qs_input_mouse_move(&h.input, 6.0f, 0.0f);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 2); /* look began + moved */
+        CHECK(h.foundation.last_touch_phase == 1u);
+        CHECK(h.foundation.active_touches[1] != 0u);
+        qs_input_set_key(&h.input, 'W', 1);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 2); /* stick began + moved */
+        CHECK(h.foundation.last_touch_phase == 1u);
+        CHECK(h.foundation.last_touch_x > 59.0f &&
+              h.foundation.last_touch_x < 61.0f);
+        CHECK(h.foundation.last_touch_y > 236.0f &&
+              h.foundation.last_touch_y < 238.0f);
+        CHECK(h.foundation.active_touches[0] != 0u &&
+              h.foundation.active_touches[1] != 0u);
+        qs_input_set_key(&h.input, 'W', 0);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 1); /* stick ended */
+        CHECK(h.foundation.last_touch_phase == 2u);
+        CHECK(h.foundation.active_touches[0] == 0u);
+        CHECK(h.foundation.active_touches[1] != 0u);
+        for (k = 0; k < 4; k++) {
+            CHECK(qs_host_sdl_bridge_input(&h) == 0);
+        }
+        CHECK(qs_host_sdl_bridge_input(&h) == 1); /* look drag ended */
+        CHECK(h.foundation.last_touch_phase == 2u);
+        qs_input_mouse_move(&h.input, 10.0f, 0.0f);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 2); /* look begins at base */
+        CHECK(h.foundation.last_touch_x > 369.0f &&
+              h.foundation.last_touch_x < 371.0f);
+        CHECK(h.foundation.last_touch_y > 159.0f &&
+              h.foundation.last_touch_y < 161.0f);
+        qs_input_update(&h.input);
+        for (k = 0; k < 5; k++) {
+            CHECK(qs_host_sdl_bridge_input(&h) == 0);
+        }
+        CHECK(qs_host_sdl_bridge_input(&h) == 1);
+        CHECK(h.foundation.last_touch_phase == 2u);
+        /* Pause action (Esc/Start): taps the HUD pause icon, then releases
+         * cursor capture so menu clicks use the pointer. */
+        set_env("QS_SDL_PAUSE_X", "17");
+        set_env("QS_SDL_PAUSE_Y", "15");
+        qs_input_set_key(&h.input, QS_KEY_ESCAPE, 1);
+        qs_input_update(&h.input);
+        CHECK(qs_input_action_just_pressed(&h.input, QS_ACT_PAUSE) == 1);
+        CHECK(qs_host_sdl_bridge_input(&h) == 1);
+        CHECK(h.foundation.last_touch_phase == 0u);
+        CHECK(h.foundation.last_touch_x > 16.0f &&
+              h.foundation.last_touch_x < 18.0f);
+        CHECK(h.foundation.last_touch_y > 14.0f &&
+              h.foundation.last_touch_y < 16.0f);
+        CHECK(h.input.cursor_captured == 0);
+        qs_input_set_key(&h.input, QS_KEY_ESCAPE, 0);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 1);
+        CHECK(h.foundation.last_touch_phase == 2u);
+        CHECK(h.foundation.last_touch_x > 16.0f &&
+              h.foundation.last_touch_x < 18.0f);
+        CHECK(qs_host_sdl_bridge_input(&h) == 0);
+        CHECK(qs_input_set_cursor_captured(&h.input, 1) == QS_OK);
+        /* Fire/attack action: left mouse (and RT) holds a touch at the
+         * configured HUD button, and releases it when the button is up. */
+        set_env("QS_SDL_FIRE_X", "430");
+        set_env("QS_SDL_FIRE_Y", "280");
+        qs_input_set_mouse_button(&h.input, 0u, 1);
+        qs_input_update(&h.input);
+        CHECK(qs_input_action_down(&h.input, QS_ACT_FIRE) == 1);
+        CHECK(qs_host_sdl_bridge_input(&h) == 1);
+        CHECK(h.foundation.last_touch_phase == 0u);
+        CHECK(h.foundation.last_touch_x > 429.0f &&
+              h.foundation.last_touch_x < 431.0f);
+        CHECK(h.foundation.last_touch_y > 279.0f &&
+              h.foundation.last_touch_y < 281.0f);
+        CHECK(qs_host_sdl_bridge_input(&h) == 0);
+        qs_input_set_mouse_button(&h.input, 0u, 0);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 1);
+        CHECK(h.foundation.last_touch_phase == 2u);
+        /* Simultaneous move (steer) + fire (gas pedal) hold two distinct
+         * touch slots and deliver together. */
+        qs_input_set_key(&h.input, 'D', 1);
+        qs_input_set_mouse_button(&h.input, 0u, 1);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 3); /* stick x2 + action */
+        CHECK(h.foundation.active_touches[0] != 0u);
+        CHECK(h.foundation.active_touches[2] != 0u);
+        CHECK(h.foundation.last_touch_phase == 0u);
+        CHECK(h.foundation.last_touch_x > 429.0f &&
+              h.foundation.last_touch_x < 431.0f);
+        CHECK(h.foundation.last_touch_y > 279.0f &&
+              h.foundation.last_touch_y < 281.0f);
+        CHECK(qs_host_sdl_bridge_input(&h) == 0);
+        qs_input_set_key(&h.input, 'D', 0);
+        qs_input_set_mouse_button(&h.input, 0u, 0);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 2); /* stick + action ended */
+        CHECK(h.foundation.active_touches[0] == 0u);
+        CHECK(h.foundation.active_touches[2] == 0u);
+        set_env("QS_SDL_FIRE_X", "");
+        set_env("QS_SDL_FIRE_Y", "");
+        /* Gamepad left stick drives the same move actions and stick touch. */
+        qs_input_set_gamepad_connected(&h.input, 1);
+        qs_input_set_gamepad_axis(&h.input, QS_PAD_AXIS_LX, 1.0f);
+        qs_input_update(&h.input);
+        CHECK(qs_input_action_down(&h.input, QS_ACT_MOVE_RIGHT) == 1);
+        CHECK(qs_host_sdl_bridge_input(&h) == 2);
+        CHECK(h.foundation.last_touch_phase == 1u);
+        qs_input_set_gamepad_axis(&h.input, QS_PAD_AXIS_LX, 0.0f);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 1);
+        qs_input_set_gamepad_connected(&h.input, 0);
+        qs_input_update(&h.input);
+        CHECK(qs_input_set_cursor_captured(&h.input, 0) == QS_OK);
+        h.foundation.key_window = 0u;
+    }
+    /* Synthetic SDL2 event push helpers (needs SDL_PushEvent). */
+    {
+        uint32_t ev0 = qs_host_sdl_event_count(&h);
+        int pushed = qs_host_sdl_push_mouse_motion(&h, 10, 10, 0, 0, 0u);
+        pushed += qs_host_sdl_push_mouse_button(&h, 10, 10, 1u, 1);
+        pushed += qs_host_sdl_push_mouse_button(&h, 10, 10, 1u, 0);
+        pushed += qs_host_sdl_push_key(&h, 'w', 1);
+        pushed += qs_host_sdl_push_key(&h, 'w', 0);
+        pushed += qs_host_sdl_push_focus(&h, 1);
+        if (pushed > 0) {
+            CHECK(qs_host_sdl_pump(&h) == 1);
+            CHECK(qs_host_sdl_event_count(&h) >= ev0 + (uint32_t)pushed);
+        } else {
+            printf("qs_host_sdl_tests: SDL_PushEvent unavailable; push skipped\n");
+        }
     }
     /* Audio: when the dummy device opens, pump refills the queue/clock. */
     if (qs_host_sdl_audio_active(&h)) {

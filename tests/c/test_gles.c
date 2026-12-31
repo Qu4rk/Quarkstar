@@ -643,6 +643,23 @@ int main(void) {
     CHECK(qs_gles_find_renderbuffer(&gles, 1u)->width == 100u);
     CHECK(qs_gles_find_renderbuffer(&gles, 1u)->height == 50u);
     CHECK(qs_gles_find_renderbuffer(&gles, 1u)->format == 0x8056u);
+    /* EAGL drawable storage: the bound renderbuffer gets RGBA8 drawable size. */
+    CHECK(qs_gles_drawable_storage(&gles, 0x8D41u, 480u, 320u) == QS_OK);
+    CHECK(qs_gles_find_renderbuffer(&gles, 1u)->width == 480u);
+    CHECK(qs_gles_find_renderbuffer(&gles, 1u)->height == 320u);
+    CHECK(qs_gles_find_renderbuffer(&gles, 1u)->format == 0x8058u);
+    CHECK(call4(&ib, &mem, &cpu, "_glGetRenderbufferParameterivOES", 0x8D41u,
+                0x8D42u, 0x21000u, 0) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x21000u, &v) == QS_OK && v == 480u);
+    CHECK(call4(&ib, &mem, &cpu, "_glGetRenderbufferParameterivOES", 0x8D41u,
+                0x8D43u, 0x21000u, 0) == QS_OK);
+    CHECK(qs_mem_read32(&mem, 0x21000u, &v) == QS_OK && v == 320u);
+    CHECK(qs_gles_drawable_storage(NULL, 0x8D41u, 480u, 320u) == QS_ERR_ARG);
+    CHECK(qs_gles_drawable_storage(&gles, 0x8D41u, 0u, 320u) == QS_ERR_ARG);
+    CHECK(call4(&ib, &mem, &cpu, "_glBindRenderbufferOES", 0x8D41u, 0u, 0,
+                0) == QS_OK);
+    CHECK(qs_gles_drawable_storage(&gles, 0x8D41u, 480u, 320u) ==
+          QS_ERR_NOT_FOUND);
     CHECK(call4(&ib, &mem, &cpu, "_glBindFramebuffer", 0x8D40u, 3u, 0, 0) ==
           QS_OK);
     CHECK(get_int(&ib, &mem, &cpu, 0x8CA6u) == 3u);

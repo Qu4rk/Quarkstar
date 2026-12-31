@@ -652,6 +652,38 @@ static void host_watch_tick(uint32_t pc) {
     }
 }
 
+static void host_fault_dump_words(QsHost *h, const char *name,
+                                  uint32_t addr, uint32_t words) {
+    uint32_t i;
+    if (addr >= 0x1000u && addr < 0xF0000000u) {
+        fprintf(stderr, "QS_FAULT_MEM %s base=0x%08x\n", name, (unsigned)addr);
+        for (i = 0u; i < words; i++) {
+            uint32_t w = 0u;
+            if (qs_mem_read32(&h->mem, addr + i * 4u, &w) != QS_OK) {
+                break;
+            }
+            fprintf(stderr, "QS_FAULT_MEM %s +%03x: 0x%08x\n", name,
+                    (unsigned)(i * 4u), (unsigned)w);
+        }
+    }
+}
+
+static void host_fault_dump_regions(QsHost *h) {
+    uint32_t r0 = h->cpu.r[0], r5 = h->cpu.r[5], r6 = h->cpu.r[6];
+    uint32_t r10 = h->cpu.r[10], r11 = h->cpu.r[11];
+    if (r6 >= 32u) host_fault_dump_words(h, "r6", r6 - 32u, 40u);
+    if (r5 >= 32u) host_fault_dump_words(h, "r5", r5 - 32u, 40u);
+    if (r0 >= 32u) host_fault_dump_words(h, "r0", r0 - 32u, 24u);
+    if (r10 >= 32u) host_fault_dump_words(h, "r10", r10 - 32u, 32u);
+    if (r11 >= 32u) host_fault_dump_words(h, "r11", r11 - 32u, 24u);
+    host_fault_dump_words(h, "sp", h->cpu.r[13], 48u);
+    host_fault_dump_words(h, "fp", h->cpu.r[7], 48u);
+    fprintf(stderr, "QS_FAULT_MEM heap_live=%u allocs=%u frees=%u grows=%u\n",
+            (unsigned)qs_heap_live_bytes(&h->heap),
+            (unsigned)h->heap.alloc_calls, (unsigned)h->heap.free_calls,
+            (unsigned)h->heap.grow_calls);
+}
+
 static void host_fault(void *user, uint32_t addr, int is_write) {
     QsHost *h = (QsHost *)user;
     uint32_t i;
@@ -685,6 +717,9 @@ static void host_fault(void *user, uint32_t addr, int is_write) {
     {
         uint32_t fp = h->cpu.r[7];
         uint32_t depth;
+        if (getenv("QS_FAULT_DUMP_MEM") != NULL) {
+            host_fault_dump_regions(h);
+        }
         fprintf(stderr, "QS_HOST_CALLSTACK r7=0x%08x lr=0x%08x sp=0x%08x\n",
                 (unsigned)h->cpu.r[7], (unsigned)h->cpu.r[14],
                 (unsigned)h->cpu.r[13]);
@@ -755,6 +790,8 @@ static int host_is_data_symbol(const char *symbol) {
         "__objc_empty_cache", "__objc_empty_vtable", "___stdinp",
         "___stdoutp", "___stderrp", "__dispatch_main_q",
         "___CFConstantStringClassReference",
+        "__ZSt4cout", "__ZSt4cerr", "__ZSt4clog",
+        "__ZSt5wcout", "__ZSt5wcerr", "__ZSt5wclog",
     };
     size_t i;
     if (symbol == NULL) {
@@ -784,6 +821,12 @@ static int host_bind_cached_cell(QsHost *h, const char *symbol,
         if (strcmp(h->bind_cells[i].symbol, symbol) == 0) {
             *value_out = h->bind_cells[i].addr;
             return QS_OK;
+        }
+    }
+    if (strncmp(symbol, "__ZSt", 5u) == 0) {
+        int cst = qs_cxx_init_std_stream(&h->cxx, symbol, &cell);
+        if (cst == QS_OK && cell != 0u) {
+            goto cache_cell;
         }
     }
     if (strcmp(symbol, "__DefaultRuneLocale") == 0) {
@@ -954,6 +997,22 @@ static int host_bind_data_symbol(QsHost *h, const char *symbol,
     }
     return host_bind_cached_cell(h, symbol, value_out);
 }
+/* EAGL -[EAGLContext renderbufferStorage:fromDrawable:]: give the bound
+ * renderbuffer real drawable-sized storage so the guest's screen FBO is
+ * complete under the real GLES backend (mirrors EAGL's internal storage). */
+static int host_drawable_storage(void *user, uint32_t target) {
+    QsHost *h = (QsHost *)user;
+    uint32_t w = 480u, ht = 320u;
+    if (h == NULL || !h->gles_initialized) {
+        return QS_ERR_ARG;
+    }
+    if (h->angle.active && h->angle.width != 0u && h->angle.height != 0u) {
+        w = h->angle.width;
+        ht = h->angle.height;
+    }
+    return qs_gles_drawable_storage(&h->gles, target, w, ht);
+}
+
 static int host_guest_call(void *user, uint32_t entry, const uint32_t *args,
                            uint32_t nargs, uint32_t *result) {
     QsHost *h = (QsHost *)user;
@@ -1260,6 +1319,8 @@ int qs_host_init(QsHost *h, const uint8_t *data, uint32_t size,
     h->gles_initialized = 1;
     qs_angle_init(&h->angle, 1280u, 720u);
     h->angle_initialized = 1;
+    qs_foundation_set_drawable_storage(&h->foundation,
+                                       host_drawable_storage, h);
     qs_hooks_init(&h->hooks,
                   "071dc23adfa06b55371dd689da74a6f5b80279e0dbc4b32cf985e732c4ef9d50");
     h->hooks_initialized = 1;
@@ -3263,6 +3324,18 @@ int qs_host_run(QsHost *h, uint32_t max_dispatches, uint32_t *steps_out) {
                         (unsigned)h->cpu.r[10], (unsigned)h->cpu.r[11],
                         (unsigned)h->cpu.r[12]);
             }
+            if (getenv("QS_TRACE_R0DUMP") != NULL &&
+                h->cpu.r[0] >= 0x10000u && h->cpu.r[0] < 0xf0000000u &&
+                (h->cpu.r[0] & 3u) == 0u) {
+                uint32_t di;
+                fprintf(stderr, "QS_TR0");
+                for (di = 0u; di < 24u; di++) {
+                    uint32_t dv = 0u;
+                    if (qs_mem_read32(&h->mem, h->cpu.r[0] + di * 4u, &dv) != QS_OK) dv = 0xdeadbeefu;
+                    fprintf(stderr, " %08x", (unsigned)dv);
+                }
+                fprintf(stderr, "\n");
+            }
             if (getenv("QS_TRACE_VEC") != NULL) {
                 uint32_t f0 = 0u, vd = 0u, vc = 0u, vcap = 0u, f16 = 0u;
                 uint32_t r0w[3] = {0u, 0u, 0u}, r1w[3] = {0u, 0u, 0u};
@@ -3910,17 +3983,23 @@ static int host_run_callback(QsHost *h) {
 }
 
 int qs_host_deliver_touch(QsHost *h, float x, float y, uint32_t phase) {
+    return qs_host_deliver_touch_slot(h, 0u, x, y, phase);
+}
+
+int qs_host_deliver_touch_slot(QsHost *h, uint32_t slot, float x, float y,
+                               uint32_t phase) {
     int st;
     int trace = getenv("QS_TRACE_TOUCH") != NULL;
     if (h == NULL || !h->foundation_initialized) {
         return QS_ERR_ARG;
     }
     h->stage = "touch";
-    st = qs_foundation_deliver_touch(&h->foundation, &h->cpu, x, y, phase);
+    st = qs_foundation_deliver_touch_slot(&h->foundation, &h->cpu, x, y, phase,
+                                          slot);
     if (trace) {
         fprintf(stderr,
-                "QS_TOUCH phase=%u x=%.1f y=%.1f target=0x%08x st=%d\n",
-                (unsigned)phase, (double)x, (double)y,
+                "QS_TOUCH slot=%u phase=%u x=%.1f y=%.1f target=0x%08x st=%d\n",
+                (unsigned)slot, (unsigned)phase, (double)x, (double)y,
                 (unsigned)h->foundation.last_touch_target, st);
         fflush(stderr);
     }
@@ -4321,6 +4400,49 @@ static int host_pump_audio_callback(QsHost *h, uint64_t step_us) {
                     (unsigned)bdata, h->last_error);
             fflush(stderr);
         }
+        if ((st == QS_OK || st == QS_YIELD) && h->audio_cb_data != 0u) {
+            /* Capture the PCM the guest render callback wrote into the
+             * AudioBufferList so qs_audio_render can feed the host audio
+             * device (SDL/WASAPI queue) with real game audio. */
+            uint32_t nbuf = 0u, bch = 0u, bsz = 0u, bdata = 0u;
+            (void)qs_mem_read32(&h->mem, list + 0u, &nbuf);
+            (void)qs_mem_read32(&h->mem, list + 4u, &bch);
+            (void)qs_mem_read32(&h->mem, list + 8u, &bsz);
+            (void)qs_mem_read32(&h->mem, list + 12u, &bdata);
+            if (bdata == 0u) {
+                bdata = data;
+            }
+            if (bsz == 0u || bsz > frames * bpf) {
+                bsz = frames * bpf;
+            }
+            if (nbuf > 0u && bch >= 1u && bch <= 8u && bsz >= bpf) {
+                uint8_t *raw = (uint8_t *)malloc(bsz);
+                if (raw != NULL) {
+                    if (qs_mem_read(&h->mem, bdata, raw, bsz) == QS_OK) {
+                        uint32_t bits = h->audio.stream_bits_per_channel != 0u
+                                            ? h->audio.stream_bits_per_channel
+                                            : 16u;
+                        int qst = qs_audio_guest_push(&h->audio, raw,
+                                                      bsz / bpf, bpf, bch,
+                                                      bits,
+                                                      h->audio.stream_format_flags);
+                        if (trace) {
+                            fprintf(stderr,
+                                    "QS_AUDIO_CB_PCM call=%u bytes=%u frames=%u ch=%u bits=%u flags=0x%x st=%d pushed=%llu dropped=%llu\n",
+                                    (unsigned)h->audio_cb_calls, (unsigned)bsz,
+                                    (unsigned)(bsz / bpf), (unsigned)bch,
+                                    (unsigned)bits,
+                                    (unsigned)h->audio.stream_format_flags,
+                                    qst,
+                                    (unsigned long long)h->audio.guest_frames_pushed,
+                                    (unsigned long long)h->audio.guest_frames_dropped);
+                            fflush(stderr);
+                        }
+                    }
+                    free(raw);
+                }
+            }
+        }
         h->cpu = saved;
         h->stage = saved_stage;
         h->returned = saved_returned;
@@ -4407,11 +4529,54 @@ int qs_host_frame(QsHost *h, uint64_t now_ms, QsHostFrameStats *stats_out) {
     s.timers_ran = ran + life_ran;
     host_pump_guest_threads(h, now_ms);
     if (ft_on) ft3 = host_time_ms();
-    (void)host_pump_audio_callback(h, audio_step_us);
-    if (h->audio_device_initialized && h->audio_device.opened &&
+    if (!(h->audio_initialized && h->audio.clock_paused)) {
+        /* Do not push guest audio while the audio clock is paused (for
+         * example on SDL focus-loss auto-pause); it would only fill the
+         * guest ring and drop frames. */
+        (void)host_pump_audio_callback(h, audio_step_us);
+    }
+    if (getenv("QS_AUDIO_NULL_DRAIN") != NULL) {
+        /* Simulated-time audio sink for soak validation: discard exactly the
+         * guest audio produced for this host frame step from the guest ring
+         * instead of a device queue, so fast simulated-time frames do not
+         * back-pressure the ring. This does not touch the mixer or advance
+         * the audio/video clock (those belong to device rendering). */
+        uint32_t rate = h->audio.stream_sample_rate;
+        uint32_t want;
+        if (rate < 8000u || rate > 192000u) {
+            rate = 44100u;
+        }
+        want = (uint32_t)((audio_step_us * (uint64_t)rate + 999999u) / 1000000u);
+        if (h->audio.guest_ring_cap > 0u && h->audio.guest_ring_count > 0u) {
+            uint32_t take = want < h->audio.guest_ring_count
+                                ? want
+                                : h->audio.guest_ring_count;
+            h->audio.guest_ring_head =
+                (h->audio.guest_ring_head + take) % h->audio.guest_ring_cap;
+            h->audio.guest_ring_count -= take;
+            h->audio.guest_frames_rendered += take;
+        }
+    } else if (h->audio_device_initialized && h->audio_device.opened &&
         h->audio_initialized) {
         uint32_t chunks = 0u;
-        st = qs_audio_device_pump(&h->audio_device, &h->audio, 4u, &chunks);
+        uint32_t pump_max = 4u;
+        uint32_t queue_target = 2u;
+        const char *pump_env = getenv("QS_AUDIO_PUMP_CHUNKS");
+        const char *queue_env = getenv("QS_AUDIO_QUEUE_CHUNKS");
+        if (pump_env != NULL && pump_env[0] != '\0') {
+            unsigned long pv = strtoul(pump_env, NULL, 0);
+            if (pv > 0ul && pv <= 256ul) {
+                pump_max = (uint32_t)pv;
+            }
+        }
+        if (queue_env != NULL && queue_env[0] != '\0') {
+            unsigned long qv = strtoul(queue_env, NULL, 0);
+            if (qv > 0ul && qv <= 256ul) {
+                queue_target = (uint32_t)qv;
+            }
+        }
+        st = qs_audio_device_pump_to(&h->audio_device, &h->audio, pump_max,
+                                     queue_target, &chunks);
         if (st != QS_OK && st != QS_ERR_NOT_FOUND) {
             if (stats_out != NULL) {
                 *stats_out = s;

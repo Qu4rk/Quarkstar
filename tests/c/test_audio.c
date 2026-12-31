@@ -2,7 +2,9 @@
  * host shims (qs_audio). No game data: hand-built guest memory only. */
 #include "qs_audio.h"
 
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures = 0;
@@ -283,6 +285,75 @@ int main(void) {
     CHECK(audio.started == 1);
     CHECK(audio.output_starts == 1u);
     CHECK(rec != NULL && rec->started == 1);
+
+    /* ---- guest render-callback PCM capture and playback --------------- */
+    CHECK(audio.stream_format_flags == 0x0cu);
+    {
+        float out[8];
+        uint32_t due = 0u;
+        int16_t s16[4] = {16384, -16384, 8192, -8192};
+        float f32[4] = {0.25f, -0.25f, 0.5f, -0.5f};
+        int16_t mono[2] = {32767, -32768};
+        uint8_t be[4] = {0x40u, 0x00u, 0xC0u, 0x00u};
+        CHECK(qs_audio_guest_push(&audio, s16, 2u, 4u, 2u, 16u, 0x0cu) ==
+              QS_OK);
+        CHECK(audio.guest_frames_pushed == 2u);
+        CHECK(qs_audio_guest_push(&audio, f32, 2u, 8u, 2u, 32u, 0x09u) ==
+              QS_OK);
+        CHECK(qs_audio_guest_push(&audio, mono, 2u, 2u, 1u, 16u, 0x0cu) ==
+              QS_OK);
+        CHECK(qs_audio_guest_push(&audio, be, 1u, 4u, 2u, 16u, 0x0eu) ==
+              QS_OK);
+        CHECK(audio.guest_frames_pushed == 7u);
+        CHECK(audio.guest_ring_count == 7u);
+        {
+            uint32_t rc0 = audio.render_calls;
+            CHECK(qs_audio_render(&audio, out, 4u, &due) == QS_OK);
+            CHECK(audio.render_calls == rc0 + 1u);
+            CHECK(fabsf(out[0] - 0.5f) < 1e-6f &&
+                  fabsf(out[1] + 0.5f) < 1e-6f);
+            CHECK(fabsf(out[2] - 0.25f) < 1e-6f &&
+                  fabsf(out[3] + 0.25f) < 1e-6f);
+            CHECK(fabsf(out[4] - 0.25f) < 1e-6f &&
+                  fabsf(out[5] + 0.25f) < 1e-6f);
+            CHECK(fabsf(out[6] - 0.5f) < 1e-6f &&
+                  fabsf(out[7] + 0.5f) < 1e-6f);
+            CHECK(qs_audio_render(&audio, out, 4u, &due) == QS_OK);
+            CHECK(fabsf(out[0] - 0.99997f) < 1e-4f &&
+                  fabsf(out[1] - 0.99997f) < 1e-4f);
+            CHECK(fabsf(out[2] + 1.0f) < 1e-6f &&
+                  fabsf(out[3] + 1.0f) < 1e-6f);
+            CHECK(fabsf(out[4] - 0.5f) < 1e-6f &&
+                  fabsf(out[5] + 0.5f) < 1e-6f);
+            CHECK(out[6] == 0.0f && out[7] == 0.0f);
+            CHECK(audio.guest_frames_rendered == 7u);
+            CHECK(audio.guest_ring_count == 0u);
+            /* Underrun: no guest frames and no mixer -> silence. */
+            CHECK(qs_audio_render(&audio, out, 2u, &due) == QS_OK);
+            CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f &&
+                  out[3] == 0.0f);
+        }
+        /* Bounded ring drops the oldest frames when full. */
+        {
+            int16_t *bulk = (int16_t *)calloc(131072u * 2u, sizeof(int16_t));
+            CHECK(bulk != NULL);
+            if (bulk != NULL) {
+                uint64_t dropped0 = audio.guest_frames_dropped;
+                CHECK(qs_audio_guest_push(&audio, bulk, 131072u, 4u, 2u, 16u,
+                                          0x0cu) == QS_OK);
+                CHECK(audio.guest_ring_count == 131072u);
+                CHECK(qs_audio_guest_push(&audio, bulk, 100u, 4u, 2u, 16u,
+                                          0x0cu) == QS_OK);
+                CHECK(audio.guest_ring_count == 131072u);
+                CHECK(audio.guest_frames_dropped == dropped0 + 100u);
+                free(bulk);
+            }
+            qs_audio_guest_clear(&audio);
+            CHECK(audio.guest_ring_count == 0u);
+            CHECK(qs_audio_guest_push(&audio, NULL, 1u, 4u, 2u, 16u, 0x0cu) ==
+                  QS_ERR_ARG);
+        }
+    }
     CHECK(call4(&ib, &mem, &cpu, "_AudioOutputUnitStop", unit, 0u, 0u, 0u) ==
           QS_OK);
     rec = qs_audio_find_unit(&audio, unit);

@@ -86,6 +86,7 @@ typedef struct QsDefaultsEntry {
 } QsDefaultsEntry;
 
 #define QS_FOUNDATION_MAX_SOURCES 16u
+#define QS_FOUNDATION_MAX_TOUCHES 8u
 
 typedef struct QsRunLoopSource {
     int used;
@@ -155,7 +156,13 @@ typedef struct QsFoundation {
     uint32_t touches_delivered;
     uint32_t last_touch_target;
     uint32_t last_touch_phase;
+    float last_touch_x;
+    float last_touch_y;
     uint32_t active_touch;
+    uint32_t active_touches[QS_FOUNDATION_MAX_TOUCHES];
+    uint32_t touch_targets[QS_FOUNDATION_MAX_TOUCHES];
+    float touch_last_x[QS_FOUNDATION_MAX_TOUCHES];
+    float touch_last_y[QS_FOUNDATION_MAX_TOUCHES];
     uint32_t last_touch_object;
     uint32_t timer_fires;
     int became_active;
@@ -172,6 +179,9 @@ typedef struct QsFoundation {
     int (*guest_call)(void *user, uint32_t entry, const uint32_t *args,
                       uint32_t nargs, uint32_t *result);
     void *guest_call_user;
+    /* Optional EAGL drawable hook for renderbufferStorage:fromDrawable:. */
+    int (*drawable_storage)(void *user, uint32_t target);
+    void *drawable_storage_user;
     char last_missing[QS_OBJC_MAX_NAME + QS_OBJC_MAX_SELECTOR + 4];
     char last_log[256];
 } QsFoundation;
@@ -188,6 +198,12 @@ void qs_foundation_set_guest_call(QsFoundation *f, int (*fn)(void *user,
                                                              uint32_t nargs,
                                                              uint32_t *result),
                                   void *user);
+/* Optional EAGL drawable hook: called for -[EAGLContext
+ * renderbufferStorage:fromDrawable:] with the bound renderbuffer target so the
+ * host can allocate drawable-sized storage for the bound renderbuffer. */
+void qs_foundation_set_drawable_storage(QsFoundation *f,
+                                        int (*fn)(void *user, uint32_t target),
+                                        void *user);
 
 /* Register the Foundation/CoreFoundation (47) and UIKit geometry (14) import
  * names on bridge b. */
@@ -225,6 +241,10 @@ uint32_t qs_foundation_make_event(QsFoundation *f, uint32_t touch);
  * IMP handles the touch; otherwise records the delivery and returns QS_OK. */
 int qs_foundation_deliver_touch(QsFoundation *f, QsCpu *cpu, float x, float y,
                                 uint32_t phase);
+/* Same, for a fixed touch slot 0..QS_FOUNDATION_MAX_TOUCHES-1 so several
+ * simultaneous touches (e.g. virtual stick + action button) stay distinct. */
+int qs_foundation_deliver_touch_slot(QsFoundation *f, QsCpu *cpu, float x,
+                                     float y, uint32_t phase, uint32_t slot);
 /* Fire due host NSTimer/CADisplayLink objects up to max_fires; returns
  * QS_REDIRECT with cpu registers set when a guest target handles a timer. */
 int qs_foundation_pump_timers(QsFoundation *f, QsCpu *cpu, uint64_t now_ms,

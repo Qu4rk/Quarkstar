@@ -358,6 +358,27 @@ static void test_heap(void) {
         CHECK(qs_heap_free(&h2, big) == QS_OK);
         qs_heap_destroy(&h2);
     }
+    /* Large allocations use a reusable arena separate from the small-object
+     * heap, so freed multi-hundred-KiB buffers are reused rather than
+     * consuming fresh grow chunks. */
+    {
+        QsHeap h3;
+        uint32_t la, lb, lc;
+        int err3 = 1;
+        CHECK(qs_heap_init(&h3, &mem, 0x600000u, 0x10000u) == QS_OK);
+        la = qs_heap_alloc(&h3, 0x40000u, 8u, &err3);
+        CHECK(la == QS_HEAP_LARGE_BASE && err3 == QS_OK);
+        lb = qs_heap_alloc(&h3, 0x40000u, 8u, &err3);
+        CHECK(lb > la && err3 == QS_OK);
+        CHECK(qs_heap_live_bytes(&h3) == 0x80000u);
+        CHECK(qs_heap_free(&h3, la) == QS_OK);
+        lc = qs_heap_alloc(&h3, 0x40000u, 8u, &err3);
+        CHECK(lc == la && err3 == QS_OK);
+        CHECK(qs_heap_free(&h3, lb) == QS_OK);
+        CHECK(qs_heap_free(&h3, lc) == QS_OK);
+        CHECK(qs_heap_live_bytes(&h3) == 0u);
+        qs_heap_destroy(&h3);
+    }
     qs_heap_destroy(NULL);
     qs_guest_unbind_memory();
     qs_mem_destroy(&mem);
@@ -2007,7 +2028,9 @@ static void test_cxx_shims(void) {
           QS_OK);
     CHECK(strstr(cx.error, "stack read fault") != NULL);
 
-    /* _Rep::_S_create allocates; _M_destroy frees unique reps only. */
+    /* _Rep::_S_create allocates; _M_destroy always deallocates when called.
+     * Inline _M_dispose() leaves a unique rep at refcount -1 (NPOS) before
+     * calling _M_destroy(), so NPOS must not suppress the free. */
     live = qs_heap_live_bytes(&heap);
     qs_cpu_reset(&cpu);
     cpu.r[0] = 16u;
@@ -2024,12 +2047,6 @@ static void test_cxx_shims(void) {
     live2 = qs_heap_live_bytes(&heap);
     CHECK(live2 >= live + 29u);
     w32(&mem, base + 8u, QS_CXX_NPOS);
-    qs_cpu_reset(&cpu);
-    cpu.r[0] = base;
-    CHECK(qs_import_call(&br, &mem, &cpu, "__ZNSs4_Rep10_M_destroyERKSaIcE",
-                         0u) == QS_OK);
-    CHECK(qs_heap_live_bytes(&heap) == live2);
-    w32(&mem, base + 8u, 0u);
     qs_cpu_reset(&cpu);
     cpu.r[0] = base;
     CHECK(qs_import_call(&br, &mem, &cpu, "__ZNSs4_Rep10_M_destroyERKSaIcE",
@@ -2529,6 +2546,149 @@ static void test_cxx_stream_vtable(void) {
     qs_mem_destroy(&mem);
 }
 
+/* U-29: standard output stream globals bind to valid guest std::ostream
+ * objects: vptr with [vptr-12] virtual-base offset to a fake basic_ios
+ * subobject; widen/insert/put/flush/state shims succeed without faulting. */
+static void test_cxx_std_streams(void) {
+    QsGuestMemory mem;
+    QsHeap heap;
+    QsCxx cx;
+    QsImportBridge br;
+    QsDispatch disp;
+    QsCpu cpu;
+    uint32_t cout_addr = 0u, cerr_addr = 0u, clog_addr = 0u, wcout_addr = 0u;
+    uint32_t v = 0u, vt = 0u, off = 0u, ios = 0u, bad = 0u;
+
+    CHECK(qs_mem_init(&mem) == QS_OK);
+    CHECK(qs_mem_map(&mem, 0x20000u, 0x20000u, NULL, 0u,
+                     QS_PROT_READ | QS_PROT_WRITE, "stdstream") == QS_OK);
+    CHECK(qs_heap_init(&heap, &mem, 0x60000000u, 0x100000u) == QS_OK);
+    qs_cxx_init(&cx, &mem, &heap);
+    CHECK(qs_import_init(&br) == QS_OK);
+    CHECK(qs_dispatch_init(&disp) == QS_OK);
+    qs_cxx_set_dispatch(&cx, &disp);
+    CHECK(qs_cxx_register(&br, &cx) == QS_OK);
+    wstr(&mem, 0x21800u, "log line");
+
+    CHECK(qs_cxx_init_std_stream(&cx, "__ZSt4cout", &cout_addr) == QS_OK &&
+          cout_addr != 0u);
+    CHECK(qs_cxx_init_std_stream(&cx, "__ZSt4cout", &v) == QS_OK &&
+          v == cout_addr);
+    CHECK(qs_cxx_init_std_stream(&cx, "__ZSt4cerr", &cerr_addr) == QS_OK &&
+          cerr_addr != 0u && cerr_addr != cout_addr);
+    CHECK(qs_cxx_init_std_stream(&cx, "__ZSt4clog", &clog_addr) == QS_OK &&
+          clog_addr != 0u && clog_addr != cout_addr && clog_addr != cerr_addr);
+    CHECK(qs_cxx_init_std_stream(&cx, "__ZSt5wcout", &wcout_addr) == QS_OK &&
+          wcout_addr != 0u && wcout_addr != cout_addr);
+    CHECK(cx.std_stream_count == 4u);
+    CHECK(qs_cxx_init_std_stream(&cx, "__ZNSsC1EPKcRKSaIcE", &bad) ==
+          QS_ERR_NOT_FOUND);
+    CHECK(qs_cxx_init_std_stream(&cx, NULL, &bad) == QS_ERR_ARG);
+    CHECK(qs_cxx_init_std_stream(&cx, "__ZSt4cout", NULL) == QS_ERR_ARG);
+
+    /* [cout] is a vptr and [vptr-12] is the virtual-base offset +0x80. */
+    CHECK(qs_mem_read32(&mem, cout_addr, &vt) == QS_OK && vt != 0u);
+    CHECK(qs_mem_read32(&mem, vt - 12u, &off) == QS_OK && off == 0x80u);
+    ios = cout_addr + off;
+    CHECK(qs_mem_read32(&mem, ios, &v) == QS_OK && v == vt);
+    CHECK(qs_mem_read32(&mem, ios + 0x0cu, &v) == QS_OK && v == 0x1002u);
+    CHECK(qs_mem_read8(&mem, ios + 0x14u, &v) == QS_OK && v == 0u);
+    CHECK(qs_mem_read32(&mem, vt + 48u, &v) == QS_OK && v != 0u);
+    CHECK(qs_dispatch_find(&disp, v) != NULL);
+
+    /* widen returns the char unchanged (low byte). */
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNKSt9basic_iosIcSt11char_traitsIcEE5widenEc", ios, 8u, 0u,
+                 0u) == 8u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNKSt9basic_iosIcSt11char_traitsIcEE5widenEc", ios, 0x1FFu,
+                 0u, 0u) == 0xFFu);
+
+    /* ostream insert/put/write on cout/cerr/clog discard bytes via counters. */
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_i",
+                 cout_addr, 0x21800u, 8u, 0u) == cout_addr);
+    CHECK(cx.std_stream_inserts == 1u && cx.std_stream_bytes == 8u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_i",
+                 ios, 0x21800u, 3u, 0u) == ios);
+    CHECK(cx.std_stream_inserts == 2u && cx.std_stream_bytes == 11u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_i",
+                 cerr_addr, 0x21800u, 2u, 0u) == cerr_addr);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_i",
+                 clog_addr, 0x21800u, 1u, 0u) == clog_addr);
+    CHECK(cx.std_stream_inserts == 4u && cx.std_stream_bytes == 14u);
+    CHECK(cxx_r0(&br, &mem, &cpu, "__ZNSo3putEc", cout_addr, (uint32_t)'x',
+                 0u, 0u) == cout_addr);
+    CHECK(cx.std_stream_puts == 1u && cx.std_stream_bytes == 15u);
+    CHECK(cxx_r0(&br, &mem, &cpu, "__ZNSo5writeEPKci", cout_addr, 0x21800u,
+                 4u, 0u) == cout_addr);
+    CHECK(cx.std_stream_inserts == 5u && cx.std_stream_bytes == 19u);
+    CHECK(cxx_r0(&br, &mem, &cpu, "__ZNSolsEi", cout_addr, 42u, 0u, 0u) ==
+          cout_addr);
+    CHECK(cx.std_stream_bytes == 21u);
+    CHECK(cxx_r0(&br, &mem, &cpu, "__ZNSo5flushEv", cout_addr, 0u, 0u, 0u) ==
+          cout_addr);
+    CHECK(cx.std_stream_flushes == 1u);
+
+    /* basic_ios state: clear sets iostate; good/fail/bad/eof read it. */
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNKSt9basic_iosIcSt11char_traitsIcEE4goodEv", ios, 0u, 0u,
+                 0u) == 1u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNKSt9basic_iosIcSt11char_traitsIcEE4failEv", ios, 0u, 0u,
+                 0u) == 0u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate",
+                 ios, 4u, 0u, 0u) == ios);
+    CHECK(qs_mem_read8(&mem, ios + 0x14u, &v) == QS_OK && v == 4u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNKSt9basic_iosIcSt11char_traitsIcEE4goodEv", ios, 0u, 0u,
+                 0u) == 0u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNKSt9basic_iosIcSt11char_traitsIcEE3badEv", ios, 0u, 0u,
+                 0u) == 1u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNKSt9basic_iosIcSt11char_traitsIcEE4failEv", ios, 0u, 0u,
+                 0u) == 1u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate",
+                 ios, 2u, 0u, 0u) == ios);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNKSt9basic_iosIcSt11char_traitsIcEE3eofEv", ios, 0u, 0u,
+                 0u) == 1u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNKSt9basic_iosIcSt11char_traitsIcEE3badEv", ios, 0u, 0u,
+                 0u) == 0u);
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate",
+                 ios, 0u, 0u, 0u) == ios);
+    CHECK(qs_mem_read8(&mem, ios + 0x14u, &v) == QS_OK && v == 0u);
+
+    /* Error paths: null source/zero count are accepted and do not count;
+     * an oversized guest source returns an error. */
+    CHECK(cxx_r0(&br, &mem, &cpu,
+                 "__ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_i",
+                 cout_addr, 0u, 4u, 0u) == cout_addr);
+    CHECK(cx.std_stream_bytes == 21u);
+    qs_cpu_reset(&cpu);
+    cpu.r[0] = cout_addr;
+    cpu.r[1] = 0x21800u;
+    cpu.r[2] = 0x2000000u; /* over the libstdc++ string size limit */
+    CHECK(qs_import_call(&br, &mem, &cpu,
+                         "__ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_i",
+                         0u) != QS_OK);
+    CHECK(cx.std_stream_bytes == 21u);
+
+    qs_dispatch_destroy(&disp);
+    qs_cxx_destroy(&cx);
+    qs_import_destroy(&br);
+    qs_heap_destroy(&heap);
+    qs_mem_destroy(&mem);
+}
+
 /* ---- LSDA parsing + guest SjLj unwind -------------------------------- */
 
 static void test_lsda_and_guest_sjlj(void) {
@@ -2727,6 +2887,7 @@ static void test_lsda_and_guest_sjlj(void) {
 int main(void) {
     test_cxx_shims();
     test_cxx_stream_vtable();
+    test_cxx_std_streams();
     test_fpscr_and_guest_memory();
     test_sjlj();
     test_lsda_and_guest_sjlj();

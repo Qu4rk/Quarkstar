@@ -49,4 +49,25 @@ uint32_t qs_host_sdl_present_count(const QsHost *h);
 void qs_host_sdl_window_size(const QsHost *h, uint32_t *width,
                              uint32_t *height);
 
+/* Deliver absolute pointer input (left mouse button and motion) as guest
+ * touches while the pointer is not captured: press/move/release become
+ * touch phases 0/1/2 at the mapped logical view coordinates. Call once per
+ * host frame after qs_host_sdl_pump. Returns the number of guest touch
+ * events generated. */
+int qs_host_sdl_bridge_input(QsHost *h);
+
+/* Push synthetic SDL2 input events through the loaded SDL2 library (tests
+ * and scripted runs): mouse motion/button, key and focus events. Return 1
+ * when SDL accepted the event. */
+int qs_host_sdl_push_mouse_motion(QsHost *h, int32_t x, int32_t y,
+                                  int32_t xrel, int32_t yrel,
+                                  uint32_t buttons);
+int qs_host_sdl_push_mouse_button(QsHost *h, int32_t x, int32_t y,
+                                  uint32_t button, int down);
+int qs_host_sdl_push_key(QsHost *h, uint32_t sym, int down);
+int qs_host_sdl_push_focus(QsHost *h, int gained);
+/* Feed one raw 56-byte SDL2 event through the same handler as polled events
+ * (synthetic regression tests for the event layout). */
+int qs_host_sdl_inject_event(QsHost *h, const void *raw, uint32_t len);
+
 #endif

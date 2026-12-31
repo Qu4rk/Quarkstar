@@ -127,20 +127,15 @@ RUNTIME_CFLAGS = [
 ]
 INCLUDE_FLAG = "-I" + str(REPO_ROOT / "runtime" / "c")
 EXE_NAME = "QuarkstarFixture.exe" if os.name == "nt" else "QuarkstarFixture"
-LARGE_SHARD_SOURCE_BYTES = 1024 * 1024
-
-
 def compile_flags_for_source(source: str) -> list[str]:
-    """Use -O2 for ordinary shards and -O0 for very large generated shards.
+    """Always compile shards at -O2 (strict FP flags included).
 
-    Huge lifted functions make the optimizer superlinear; -O0 keeps the
-    strict-FP lowering and the cache key deterministic while compiling in
-    seconds instead of many minutes.
+    A handful of giant lifted functions make the optimizer superlinear; the
+    shard emitter marks those functions with `#pragma clang optimize off`, so
+    shards compile in seconds and the rest of the game runs at -O2 speed.
     """
-    flags = list(CFLAGS)
-    if len(source.encode("utf-8")) >= LARGE_SHARD_SOURCE_BYTES:
-        flags[flags.index("-O2")] = "-O0"
-    return flags
+    del source
+    return list(CFLAGS)
 
 
 def find_compiler(explicit: str | None = None) -> str | None:

@@ -265,5 +265,10 @@ const QsGlFramebuffer *qs_gles_find_framebuffer(const QsGles *g,
 int qs_gles_readback_rgba(QsGles *g, uint32_t fbo_name, uint32_t x,
                           uint32_t y, uint32_t width, uint32_t height,
                           uint8_t *out, uint32_t out_size);
+/* EAGL drawable backing: give the bound renderbuffer RGBA8 storage at the
+ * drawable size (called from the EAGLContext renderbufferStorage:fromDrawable:
+ * shim, which on iOS allocates storage for the bound renderbuffer). */
+int qs_gles_drawable_storage(QsGles *g, uint32_t target, uint32_t width,
+                             uint32_t height);
 
 #endif

@@ -115,6 +115,12 @@ int qs_audio_device_set_paused(QsAudioDevice *dev, int paused) {
 
 int qs_audio_device_pump(QsAudioDevice *dev, QsAudio *audio,
                          uint32_t max_chunks, uint32_t *chunks_out) {
+    return qs_audio_device_pump_to(dev, audio, max_chunks, 2u, chunks_out);
+}
+
+int qs_audio_device_pump_to(QsAudioDevice *dev, QsAudio *audio,
+                            uint32_t max_chunks, uint32_t target_chunks,
+                            uint32_t *chunks_out) {
     uint32_t chunks = 0u;
     uint32_t chunk_bytes;
     uint32_t target;
@@ -135,7 +141,10 @@ int qs_audio_device_pump(QsAudioDevice *dev, QsAudio *audio,
     }
     dev->pump_calls++;
     chunk_bytes = dev->frames_per_chunk * dev->channels * 2u;
-    target = chunk_bytes * 2u;
+    if (target_chunks == 0u) {
+        target_chunks = 2u;
+    }
+    target = chunk_bytes * target_chunks;
     while (chunks < max_chunks) {
         uint32_t queued = 0u;
         uint32_t due = 0u;

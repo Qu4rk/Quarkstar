@@ -1480,6 +1480,12 @@ static void test_audio_device(void) {
     mo.fail_queue = 0;
     CHECK(qs_audio_device_pump(&dev, &au, 4u, &chunks) == QS_OK);
     CHECK(chunks == 2u && dev.frames_queued == 1024u);
+    mo.queued = 0u;
+    chunks = 0u;
+    CHECK(qs_audio_device_pump_to(&dev, &au, 6u, 5u, &chunks) == QS_OK);
+    CHECK(chunks == 5u && dev.frames_queued == 1024u + 5u * 256u);
+    CHECK(mo.queued == 5u * 1024u);
+    CHECK(qs_audio_device_pump_to(&dev, &au, 4u, 2u, NULL) == QS_ERR_ARG);
     qs_audio_device_close(&dev);
     CHECK(dev.opened == 0 && mo.close_calls == 1u && mo.opened == 0);
     CHECK(qs_audio_device_pump(&dev, &au, 4u, &chunks) == QS_ERR_NOT_FOUND);
