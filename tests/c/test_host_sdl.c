@@ -329,10 +329,14 @@ int main(void) {
         CHECK(h.foundation.last_touch_phase == 2u);
         CHECK(h.foundation.active_touches[0] == 0u);
         CHECK(h.foundation.active_touches[1] != 0u);
-        for (k = 0; k < 4; k++) {
+        /* The W key-down and key-up bridge calls above already counted as
+         * look-drag idle frames 1 and 2. Frames 3-5 return 0; frame 6 ends
+         * the touch. */
+        for (k = 0; k < 3; k++) {
             CHECK(qs_host_sdl_bridge_input(&h) == 0);
         }
-        CHECK(qs_host_sdl_bridge_input(&h) == 1); /* look drag ended */
+        CHECK(h.foundation.active_touches[1] != 0u);
+        CHECK(qs_host_sdl_bridge_input(&h) == 1); /* look drag ended on frame 6 */
         CHECK(h.foundation.last_touch_phase == 2u);
         qs_input_mouse_move(&h.input, 10.0f, 0.0f);
         qs_input_update(&h.input);
@@ -367,6 +371,35 @@ int main(void) {
         CHECK(h.foundation.last_touch_phase == 2u);
         CHECK(h.foundation.last_touch_x > 16.0f &&
               h.foundation.last_touch_x < 18.0f);
+        CHECK(qs_host_sdl_bridge_input(&h) == 0);
+        CHECK(qs_input_set_cursor_captured(&h.input, 1) == QS_OK);
+        /* Pausing while movement and camera touches are active ends both
+         * touches before cursor capture is released. */
+        qs_input_set_key(&h.input, 'W', 1);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 2); /* stick began + moved */
+        qs_input_mouse_move(&h.input, 6.0f, 0.0f);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 2); /* look began + moved */
+        CHECK(h.foundation.active_touches[0] != 0u);
+        CHECK(h.foundation.active_touches[1] != 0u);
+        qs_input_set_key(&h.input, QS_KEY_ESCAPE, 1);
+        qs_input_update(&h.input);
+        CHECK(qs_input_action_just_pressed(&h.input, QS_ACT_PAUSE) == 1);
+        CHECK(qs_host_sdl_bridge_input(&h) == 3); /* stick end + look end + pause */
+        CHECK(h.foundation.active_touches[0] == 0u);
+        CHECK(h.foundation.active_touches[1] == 0u);
+        CHECK(h.foundation.last_touch_phase == 0u);
+        CHECK(h.foundation.last_touch_x > 16.0f &&
+              h.foundation.last_touch_x < 18.0f);
+        CHECK(h.foundation.last_touch_y > 14.0f &&
+              h.foundation.last_touch_y < 16.0f);
+        CHECK(h.input.cursor_captured == 0);
+        qs_input_set_key(&h.input, 'W', 0);
+        qs_input_set_key(&h.input, QS_KEY_ESCAPE, 0);
+        qs_input_update(&h.input);
+        CHECK(qs_host_sdl_bridge_input(&h) == 1); /* pause tap ended */
+        CHECK(h.foundation.last_touch_phase == 2u);
         CHECK(qs_host_sdl_bridge_input(&h) == 0);
         CHECK(qs_input_set_cursor_captured(&h.input, 1) == QS_OK);
         /* Fire/attack action: left mouse (and RT) holds a touch at the

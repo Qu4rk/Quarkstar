@@ -999,10 +999,29 @@ int qs_host_sdl_bridge_input(QsHost *h) {
     }
     if (h->input.cursor_captured &&
         qs_input_action_just_pressed(&h->input, QS_ACT_PAUSE)) {
-        /* Pause/Start taps the observed HUD pause icon and releases cursor
-         * capture so the menu uses pointer clicks. */
+        /* Pause/Start ends any active gameplay touches, taps the observed
+         * HUD pause icon and releases cursor capture so the menu uses
+         * pointer clicks. The uncaptured path does not end stick or look
+         * touches, so release them before capture is switched off. */
         float px = sdl_env_coord("QS_SDL_PAUSE_X", QS_SDL_PAUSE_X);
         float py = sdl_env_coord("QS_SDL_PAUSE_Y", QS_SDL_PAUSE_Y);
+        if (s->stick_active) {
+            st = qs_host_deliver_touch_slot(h, QS_SDL_TOUCH_STICK,
+                                            s->stick_x, s->stick_y, 2u);
+            if (st == QS_OK) {
+                delivered++;
+            }
+            s->stick_active = 0;
+        }
+        if (s->look_active) {
+            st = qs_host_deliver_touch_slot(h, QS_SDL_TOUCH_LOOK,
+                                            s->look_x, s->look_y, 2u);
+            if (st == QS_OK) {
+                delivered++;
+            }
+            s->look_active = 0;
+            s->look_idle = 0;
+        }
         if (s->action_active) {
             st = qs_host_deliver_touch_slot(h, QS_SDL_TOUCH_ACTION,
                                             s->action_x, s->action_y, 2u);
