@@ -702,6 +702,33 @@ int qs_gles_readback_rgba(QsGles *g, uint32_t fbo_name, uint32_t x,
     return QS_ERR_UNSUPPORTED;
 }
 
+int qs_gles_drawable_storage(QsGles *g, uint32_t target, uint32_t width,
+                             uint32_t height) {
+    QsGlRenderbuffer *r;
+    uint32_t rbtarget = target != 0u ? target : 0x8D41u;
+    if (g == NULL || width == 0u || height == 0u) {
+        return QS_ERR_ARG;
+    }
+    r = ensure_renderbuffer(g, g->bound_renderbuffer);
+    if (r == NULL) {
+        return QS_ERR_NOT_FOUND;
+    }
+    r->width = width;
+    r->height = height;
+    r->format = 0x8058u; /* GL_RGBA8_OES drawable color buffer */
+    if (g->real_active && g->real.renderbuffer_storage != NULL) {
+        uint32_t rr = real_ensure_renderbuffer(g, g->bound_renderbuffer);
+        if (rr != 0u) {
+            if (g->real.bind_renderbuffer != NULL) {
+                g->real.bind_renderbuffer(rbtarget, rr);
+            }
+            g->real.renderbuffer_storage(rbtarget, 0x8058u, (int)width,
+                                         (int)height);
+        }
+    }
+    return QS_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* No-op state shims (still counted)                                   */
 /* ------------------------------------------------------------------ */
@@ -3544,6 +3571,15 @@ static uint32_t draw_elements_max_index(QsGles *g, QsGuestMemory *mem,
     return max_index;
 }
 
+static int gles_no_draw(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("QS_GL_NO_DRAW");
+        cached = (v != NULL && v[0] != '\0' && v[0] != '0') ? 1 : 0;
+    }
+    return cached;
+}
+
 static int gles_trace_name_wanted(uint32_t name) {
     const char *tn = getenv("QS_TRACE_DRAW_NAME");
     if (tn == NULL || tn[0] == '\0') {
@@ -3589,7 +3625,9 @@ static int gles_draw_arrays(void *user, QsCpu *cpu, QsGuestMemory *mem) {
     }
     gl_ring("DrawArrays", cpu->r[0], cpu->r[1], cpu->r[2],
             g->current_program, cpu->r[14]);
-    if (g->real_active && g->real.draw_arrays != NULL) {
+    if (gles_no_draw()) {
+        /* Diagnostic logic replay: skip rasterization. */
+    } else if (g->real_active && g->real.draw_arrays != NULL) {
         int32_t first = (int32_t)cpu->r[1];
         int32_t count = (int32_t)cpu->r[2];
         if (first >= 0 && count > 0) {
@@ -3789,7 +3827,9 @@ static int gles_draw_elements(void *user, QsCpu *cpu, QsGuestMemory *mem) {
                 (int)(g->clear_color[2] * 255.0f), (int)(g->clear_color[3] * 255.0f));
         fflush(stderr);
     }
-    if (g->real_active && g->real.draw_elements != NULL) {
+    if (gles_no_draw()) {
+        /* Diagnostic logic replay: skip rasterization. */
+    } else if (g->real_active && g->real.draw_elements != NULL) {
         int32_t count = (int32_t)cpu->r[1];
         uint32_t type = cpu->r[2];
         uint32_t indices = cpu->r[3];

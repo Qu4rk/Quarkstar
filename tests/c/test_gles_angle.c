@@ -62,6 +62,13 @@ typedef struct FakeGl {
     int last_tex_param;
     int last_uniform1i_loc;
     int last_uniform1i_val;
+    int bind_renderbuffer_calls;
+    int renderbuffer_storage_calls;
+    unsigned int bound_rb;
+    unsigned int last_rb_format;
+    int last_rb_w;
+    int last_rb_h;
+    unsigned int gen_rb_next;
 } FakeGl;
 
 static FakeGl *g_fake;
@@ -385,6 +392,29 @@ static unsigned int f_check_framebuffer_status(unsigned int target) {
     return 0x8CD5u; /* GL_FRAMEBUFFER_COMPLETE */
 }
 
+static void f_gen_renderbuffers(int n, unsigned int *renderbuffers) {
+    int i;
+    for (i = 0; i < n; i++) {
+        renderbuffers[i] = g_fake->gen_rb_next++;
+    }
+}
+
+static void f_bind_renderbuffer(unsigned int target, unsigned int rb) {
+    (void)target;
+    g_fake->bind_renderbuffer_calls++;
+    g_fake->bound_rb = rb;
+}
+
+static void f_renderbuffer_storage(unsigned int target,
+                                   unsigned int internalformat, int width,
+                                   int height) {
+    (void)target;
+    g_fake->renderbuffer_storage_calls++;
+    g_fake->last_rb_format = internalformat;
+    g_fake->last_rb_w = width;
+    g_fake->last_rb_h = height;
+}
+
 static void stack_put32(QsGuestMemory *mem, uint32_t off, uint32_t v) {
     (void)qs_mem_write32(mem, TEST_SP + off, v);
 }
@@ -464,6 +494,7 @@ int main(void) {
     memset(&fake, 0, sizeof fake);
     fake.gen_tex_next = 300u;
     fake.gen_buf_next = 400u;
+    fake.gen_rb_next = 500u;
     g_fake = &fake;
 
     CHECK(qs_mem_init(&mem) == QS_OK);
@@ -515,6 +546,9 @@ int main(void) {
     api.get_error = f_get_error;
     api.get_integerv = f_get_integerv;
     api.check_framebuffer_status = f_check_framebuffer_status;
+    api.gen_renderbuffers = f_gen_renderbuffers;
+    api.bind_renderbuffer = f_bind_renderbuffer;
+    api.renderbuffer_storage = f_renderbuffer_storage;
 
     CHECK(qs_gles_real_attach_api(&gles, &api) == QS_OK);
     CHECK(qs_gles_real_active(&gles) == 1);
@@ -725,6 +759,26 @@ int main(void) {
     CHECK(call4(&ib, &mem, &cpu, "_glDeleteProgram", prog, 0, 0, 0) ==
           QS_OK);
     CHECK(fake.delete_program_calls == 1);
+
+    /* EAGL drawable storage: the bound renderbuffer gets real RGBA8 storage. */
+    {
+        uint32_t rbname = 0u;
+        CHECK(call4(&ib, &mem, &cpu, "_glGenRenderbuffersOES", 1u, out, 0,
+                    0) == QS_OK);
+        CHECK(qs_mem_read32(&mem, out, &rbname) == QS_OK);
+        CHECK(rbname != 0u);
+        CHECK(call4(&ib, &mem, &cpu, "_glBindRenderbufferOES", 0x8D41u,
+                    rbname, 0, 0) == QS_OK);
+        CHECK(qs_gles_drawable_storage(&gles, 0x8D41u, 480u, 320u) == QS_OK);
+        CHECK(fake.renderbuffer_storage_calls == 1);
+        CHECK(fake.bound_rb == 500u);
+        CHECK(fake.last_rb_format == 0x8058u && fake.last_rb_w == 480 &&
+              fake.last_rb_h == 320);
+        CHECK(qs_gles_find_renderbuffer(&gles, rbname) != NULL);
+        CHECK(qs_gles_find_renderbuffer(&gles, rbname)->real_name == 500u);
+        CHECK(qs_gles_find_renderbuffer(&gles, rbname)->width == 480u);
+        CHECK(qs_gles_find_renderbuffer(&gles, rbname)->height == 320u);
+    }
 
     /* Detach restores shim-only behavior. */
     qs_gles_real_detach(&gles);

@@ -1155,11 +1155,11 @@ def emit_fn(instrs: list[dict]) -> str:
             stmts = [
                 pre + "{ uint32_t target = "
                 f"{i['addr']}u + 4u + ((uint32_t){table} << 1); "
-                "cpu->r[15] = target;"
+                "cpu->r[15] = target; switch (target) {"
             ]
             for label in sorted(labels):
-                stmts.append(f"if (target == {label}u) goto L_{label};")
-            stmts.append("return; }")
+                stmts.append(f"case {label}u: goto L_{label};")
+            stmts.append("default: return; } }")
         else:
             stmts = [_emit_instr(i)]
         arm_cc = i.get("cc")

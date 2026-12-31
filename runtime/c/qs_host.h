@@ -188,5 +188,9 @@ int qs_host_frame(QsHost *h, uint64_t now_ms, QsHostFrameStats *stats_out);
 /* Deliver one synthetic touch at guest logical coordinates. Returns QS_OK
  * after any resulting responder callback returns, or a host status code. */
 int qs_host_deliver_touch(QsHost *h, float x, float y, uint32_t phase);
+/* Deliver a touch in slot 0..QS_FOUNDATION_MAX_TOUCHES-1 so several
+ * simultaneous touches stay distinct. */
+int qs_host_deliver_touch_slot(QsHost *h, uint32_t slot, float x, float y,
+                               uint32_t phase);
 
 #endif

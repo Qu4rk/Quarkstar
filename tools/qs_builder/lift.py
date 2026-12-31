@@ -13,8 +13,11 @@ from pathlib import Path
 
 from lifter import arm, emit_c, thumb
 
-LIFTER_VERSION = "qs-lift-p3-1"
+LIFTER_VERSION = "qs-lift-p3-3"
 DEFAULT_SHARD_SIZE = 200
+# Functions above this size compile quickly only at -O0; shards otherwise
+# compile at -O2 so the lifted game runs at a usable speed.
+BIG_FUNCTION_INSTRUCTIONS = 4000
 
 
 def fn_symbol(va: int) -> str:
@@ -66,12 +69,21 @@ def shard_source(name: str, functions: list[dict]) -> str:
     ]
     for fn in functions:
         instrs = decode_function(fn)
+        big = len(instrs) > BIG_FUNCTION_INSTRUCTIONS
         lines.append(
             f"/* shard {name} VA 0x{fn['va']:08x} size {fn['size']} */"
         )
+        if big:
+            lines.append("#if defined(__clang__)")
+            lines.append("#pragma clang optimize off")
+            lines.append("#endif")
         lines.append(f"void {fn_symbol(fn['va'])}(QsCpu *cpu) {{")
         lines.append(emit_c.emit_fn(instrs))
         lines.append("}")
+        if big:
+            lines.append("#if defined(__clang__)")
+            lines.append("#pragma clang optimize on")
+            lines.append("#endif")
         lines.append("")
     return "\n".join(lines)
 
@@ -98,6 +110,7 @@ def driver_source(
         '#include "qs_crash.h"',
         '#include "qs_exec.h"',
         '#include "qs_host.h"',
+        '#include "qs_host_sdl.h"',
         "#if defined(_WIN32)",
         "#include <windows.h>",
         "#endif",
@@ -327,6 +340,11 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     unsigned long frame_ms = 16ul;
     const char *soft_from_env = getenv("QS_HOST_SOFT_GLES_FROM");
     unsigned long soft_from = 0ul;
+    const char *sdl_env = getenv("QS_HOST_SDL");
+    const char *sdl_ev_env = getenv("QS_HOST_SDL_EVENTS");
+    unsigned sdl_w = 480u, sdl_h = 320u;
+    int sdl_active = 0;
+    int sdl_capture_done = 0;
     int st;
 #if defined(_WIN32)
     if (getenv("QS_CRASH_DUMP") != NULL) {
@@ -361,6 +379,12 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     }
     if (soft_from_env != NULL && soft_from_env[0] != '\0') {
         soft_from = strtoul(soft_from_env, NULL, 0);
+    }
+    if (sdl_env != NULL && sdl_env[0] != '\0') {
+        if (sscanf(sdl_env, "%ux%u", &sdl_w, &sdl_h) != 2 || sdl_w == 0u || sdl_h == 0u) {
+            sdl_w = 480u;
+            sdl_h = 320u;
+        }
     }
     if (touch_hold_env != NULL && touch_hold_env[0] != '\0') {
         touch_hold_default = (unsigned)strtoul(touch_hold_env, NULL, 0);
@@ -409,6 +433,15 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
     if (st == QS_OK && getenv("QS_HOST_SOFT_GLES") != NULL && h->gles_initialized) {
         st = qs_gles_soft_init(&h->gles, 480u, 320u);
     }
+    if (st == QS_OK && sdl_env != NULL && sdl_env[0] != '\0') {
+        int sst = qs_host_sdl_init(h, sdl_w, sdl_h, "Quarkstar");
+        fprintf(stderr, "QS_HOST_SDL st=%d active=%d soft=%d error=%s\n",
+                sst, h->sdl != NULL ? 1 : 0,
+                (h->gles_initialized && h->gles.soft != NULL) ? 1 : 0,
+                h->sdl != NULL ? qs_host_sdl_last_error(h) : "-");
+        fflush(stderr);
+        if (sst == QS_OK) sdl_active = 1;
+    }
     if (st == QS_OK) {
         st = qs_register_functions(&h->dispatch);
         if (st == QS_OK) st = qs_host_run_initializers(h, 0u, &ran);
@@ -446,6 +479,97 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
         frame_calls++;
         frame_presents += fs.presents;
         frame_callbacks += fs.timers_ran;
+        if (st == QS_OK && sdl_active) {
+            const char *cap_env = getenv("QS_HOST_SDL_CAPTURE_FROM");
+            if (cap_env != NULL && cap_env[0] != '\0') {
+                unsigned long cf = strtoul(cap_env, NULL, 0);
+                if (!sdl_capture_done && cf != 0ul && (unsigned long)frame_calls >= cf &&
+                    !h->input.cursor_captured) {
+                    (void)qs_input_set_cursor_captured(&h->input, 1);
+                    if (h->adapt_initialized) qs_adapt_set_gameplay(&h->adapt, 1);
+                    sdl_capture_done = 1;
+                    fprintf(stderr, "QS_HOST_SDL_CAPTURE f=%u\n", (unsigned)frame_calls);
+                    fflush(stderr);
+                }
+            }
+            if (sdl_ev_env != NULL && sdl_ev_env[0] != '\0') {
+                FILE *ef = fopen(sdl_ev_env, "r");
+                if (ef != NULL) {
+                    char eline[256];
+                    while (fgets(eline, sizeof eline, ef) != NULL) {
+                        unsigned efnum = 0u;
+                        char ekind[16];
+                        int ea = 0, eb = 0, ec = 0, ed = 0;
+                        if (eline[0] == '#' || eline[0] == '\n' || eline[0] == '\r') continue;
+                        ekind[0] = '\0';
+                        if (sscanf(eline, "%u,%15[a-z_],%d,%d,%d,%d", &efnum, ekind, &ea, &eb, &ec, &ed) < 3) continue;
+                        if (efnum != (unsigned)frame_calls) continue;
+                        {
+                            int pr = 1;
+                            if (strcmp(ekind, "frame_ms") == 0) {
+                                if (ea > 0) frame_ms = (unsigned long)ea;
+                            } else if (strcmp(ekind, "down") == 0) {
+                                (void)qs_host_sdl_push_mouse_motion(h, ea, eb, 0, 0, 0u);
+                                pr = qs_host_sdl_push_mouse_button(h, ea, eb, 1u, 1);
+                            } else if (strcmp(ekind, "up") == 0) {
+                                (void)qs_host_sdl_push_mouse_motion(h, ea, eb, 0, 0, 1u);
+                                pr = qs_host_sdl_push_mouse_button(h, ea, eb, 1u, 0);
+                            } else if (strcmp(ekind, "move") == 0) {
+                                pr = qs_host_sdl_push_mouse_motion(h, ea, eb, ec, ed, 1u);
+                            } else if (strcmp(ekind, "key") == 0) {
+                                pr = qs_host_sdl_push_key(h, (uint32_t)ea, eb);
+                            } else if (strcmp(ekind, "focus") == 0) {
+                                pr = qs_host_sdl_push_focus(h, ea);
+                            } else if (strcmp(ekind, "padaxis") == 0) {
+                                qs_input_set_gamepad_connected(&h->input, 1);
+                                qs_input_set_gamepad_axis(&h->input, (uint32_t)ea,
+                                                          (float)eb / 1000.0f);
+                            } else if (strcmp(ekind, "padbutton") == 0) {
+                                qs_input_set_gamepad_connected(&h->input, 1);
+                                qs_input_set_gamepad_button(&h->input, (uint32_t)ea, eb);
+                            } else if (strcmp(ekind, "capture") == 0) {
+                                (void)qs_input_set_cursor_captured(&h->input, ea);
+                                if (h->adapt_initialized) qs_adapt_set_gameplay(&h->adapt, ea);
+                            }
+                            if (getenv("QS_TRACE_TOUCH") != NULL) {
+                                fprintf(stderr, "QS_HOST_SDL_EVENT f=%u %s %d %d push=%d\n",
+                                        (unsigned)frame_calls, ekind, ea, eb, pr);
+                                fflush(stderr);
+                            }
+                        }
+                    }
+                    fclose(ef);
+                }
+            }
+            if (!qs_host_sdl_pump(h)) {
+                fprintf(stderr, "QS_HOST_SDL_QUIT f=%u\n", (unsigned)frame_calls);
+                fflush(stderr);
+                break;
+            }
+            {
+                int bt = qs_host_sdl_bridge_input(h);
+                if (bt > 0 && getenv("QS_TRACE_TOUCH") != NULL) {
+                    fprintf(stderr, "QS_HOST_SDL_BRIDGE f=%u touches=%d delivered=%u\n",
+                            (unsigned)frame_calls, bt,
+                            (unsigned)h->foundation.touches_delivered);
+                    fflush(stderr);
+                }
+            }
+        }
+        {
+            const char *vfe = getenv("QS_HOST_VFS_FLUSH_EVERY");
+            if (vfe != NULL && h->vfs.data_root[0] != '\0') {
+                unsigned long vn = strtoul(vfe, NULL, 0);
+                if (vn == 0ul) vn = 1ul;
+                if ((unsigned long)frame_calls % vn == 0ul) {
+                    uint32_t vexp = 0u, vskip = 0u;
+                    int vst = qs_vfs_export_memory(&h->vfs, &vexp, &vskip);
+                    fprintf(stderr, "QS_VFS_FLUSH_EACH f=%u st=%d exported=%u skipped=%u\n",
+                            (unsigned)frame_calls, vst, (unsigned)vexp, (unsigned)vskip);
+                    fflush(stderr);
+                }
+            }
+        }
         if (touch_env != NULL && touch_env[0] != '\0') {
             const char *p = touch_env;
             while (*p != '\0') {
@@ -486,7 +610,7 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
             if (tf != NULL) {
                 char line[256];
                 while (st == QS_OK && fgets(line, sizeof line, tf) != NULL) {
-                    unsigned tfnum = 0u, hold = touch_hold_default;
+                    unsigned tfnum = 0u, hold = touch_hold_default, slot = 0u;
                     double tx = 0.0, ty = 0.0;
                     int used = 0;
                     if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
@@ -494,18 +618,26 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
                         if (line[used] == ',') {
                             unsigned h = 0u;
                             int used2 = 0;
-                            if (sscanf(line + used, ",%u%n", &h, &used2) == 1 && used2 > 0) hold = h;
+                            if (sscanf(line + used, ",%u%n", &h, &used2) == 1 && used2 > 0) {
+                                hold = h;
+                                used += used2;
+                                if (line[used] == ',') {
+                                    unsigned sl = 0u;
+                                    int used3 = 0;
+                                    if (sscanf(line + used, ",%u%n", &sl, &used3) == 1 && used3 > 0) slot = sl;
+                                }
+                            }
                         }
                         if (tfnum == frame_calls) {
-                            fprintf(stderr, "QS_TOUCH_FILE begin f=%u x=%.1f y=%.1f hold=%u\n",
-                                    (unsigned)frame_calls, tx, ty, hold);
+                            fprintf(stderr, "QS_TOUCH_FILE begin f=%u x=%.1f y=%.1f hold=%u slot=%u\n",
+                                    (unsigned)frame_calls, tx, ty, hold, slot);
                             fflush(stderr);
-                            st = qs_host_deliver_touch(h, (float)tx, (float)ty, 0u);
+                            st = qs_host_deliver_touch_slot(h, slot, (float)tx, (float)ty, 0u);
                             if (st == QS_OK && hold == 0u)
-                                st = qs_host_deliver_touch(h, (float)tx, (float)ty, 2u);
+                                st = qs_host_deliver_touch_slot(h, slot, (float)tx, (float)ty, 2u);
                         }
                         if (st == QS_OK && hold > 0u && tfnum + hold == frame_calls) {
-                            st = qs_host_deliver_touch(h, (float)tx, (float)ty, 2u);
+                            st = qs_host_deliver_touch_slot(h, slot, (float)tx, (float)ty, 2u);
                         }
                     }
                 }
@@ -901,6 +1033,15 @@ static int qs_run_host(const char *path, const char *bundle_root, const char *da
         for (di = 0u; di < h->vfs.file_count && di < 64u; di++) {
             fprintf(stderr, "QS_VFS_FILE path=%s size=%u dir=%d\n", h->vfs.files[di].path, h->vfs.files[di].size, h->vfs.files[di].is_dir);
         }
+    }
+    if (sdl_active) {
+        printf("host_sdl active=1 events=%u presents=%u audio=%d audio_cb_calls=%u guest_frames_pushed=%llu guest_frames_rendered=%llu\n",
+               (unsigned)qs_host_sdl_event_count(h),
+               (unsigned)qs_host_sdl_present_count(h),
+               qs_host_sdl_audio_active(h),
+               (unsigned)h->audio_cb_calls,
+               (unsigned long long)h->audio.guest_frames_pushed,
+               (unsigned long long)h->audio.guest_frames_rendered);
     }
     printf("host status=%d returned=%d initializers=%u steps=%u dispatch_steps=%u stub_calls=%u redirects=%u unresolved_binds=%u import_missing_calls=%u import_missing=%s dispatch_missing_calls=%u last_missing_va=0x%08x foundation_missing=%u foundation_missing_name=%s gles_draws=%u gles_shaders=%u gles_programs=%u gles_links=%u present_calls=%u frames=%u frame_presents=%u frame_callbacks=%u host_objects=%u ui_delegate=0x%08x key_window=0x%08x root_vc=0x%08x became_active=%d layout_count=%u touches_delivered=%u last_touch_target=0x%08x last_pc=0x%08x stage=%s init=%u last_error=%s\n",
            st, st == QS_OK ? h->returned : 0, ran, steps, h->dispatch_steps, h->stub_calls, h->redirects, h->unresolved_binds, h->imports.missing_calls, h->imports.missing, h->dispatch.missing_calls, h->dispatch.last_missing_va, h->foundation.missing_selectors, h->foundation.last_missing, h->gles.draw_calls, h->gles.shader_creates, h->gles.program_creates, h->gles.program_links, h->foundation.present_calls, frame_calls, frame_presents, frame_callbacks, h->foundation.object_count, h->foundation.ui_delegate, h->foundation.key_window, h->foundation.root_vc, h->foundation.became_active, h->foundation.layout_count, h->foundation.touches_delivered, h->foundation.last_touch_target, (unsigned)h->cpu.r[15], h->stage != NULL ? h->stage : "?", (unsigned)h->initializer_index, h->last_error);

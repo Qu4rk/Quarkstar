@@ -77,6 +77,17 @@ typedef struct QsAudio {
     uint32_t stream_bytes_per_frame;
     uint32_t stream_bits_per_channel;
     uint32_t stream_format_valid;
+    uint32_t stream_format_flags;
+    /* Guest AudioUnit render callback PCM ring (interleaved stereo float).
+     * host_pump_audio_callback pushes the PCM the guest callback wrote and
+     * qs_audio_render drains it to the host audio device. */
+    float *guest_ring;
+    uint32_t guest_ring_cap;
+    uint32_t guest_ring_head;
+    uint32_t guest_ring_count;
+    uint64_t guest_frames_pushed;
+    uint64_t guest_frames_dropped;
+    uint64_t guest_frames_rendered;
 } QsAudio;
 
 void qs_audio_init(QsAudio *a, QsGuestMemory *mem, QsHeap *heap);
@@ -100,5 +111,15 @@ void qs_audio_set_paused(QsAudio *a, int paused);
 int qs_audio_render(QsAudio *a, float *out, uint32_t frames,
                     uint32_t *video_due_out);
 uint64_t qs_audio_clock_frames(const QsAudio *a);
+
+/* Queue PCM written by the guest AudioUnit render callback (Phase 6). Accepts
+ * interleaved linear PCM: 8/16/24/32-bit integer (two's complement, little or
+ * big endian per CoreAudio flags bit 1) or 32/64-bit float (flags bit 0);
+ * mono is duplicated to stereo and channels above two are dropped. The ring
+ * is bounded; when full, the oldest frames drop (counted). */
+int qs_audio_guest_push(QsAudio *a, const void *pcm, uint32_t frames,
+                        uint32_t bytes_per_frame, uint32_t channels,
+                        uint32_t bits_per_channel, uint32_t format_flags);
+void qs_audio_guest_clear(QsAudio *a);
 
 #endif

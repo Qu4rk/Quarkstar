@@ -5,6 +5,86 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+/* Opt-in (QS_TIME_DISPATCH) per-function dispatch timing diagnostics. */
+#define QS_DT_MAX 65536u
+static uint64_t qs_dt_ticks[QS_DT_MAX];
+static uint32_t qs_dt_calls[QS_DT_MAX];
+static uint32_t qs_dt_va[QS_DT_MAX];
+
+static int qs_dt_enabled(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = getenv("QS_TIME_DISPATCH") != NULL ? 1 : 0;
+    }
+    return on;
+}
+
+static uint64_t qs_dt_now(void) {
+#if defined(_WIN32)
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (uint64_t)t.QuadPart;
+#else
+    return (uint64_t)clock();
+#endif
+}
+
+static uint64_t qs_dt_freq(void) {
+#if defined(_WIN32)
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return (uint64_t)f.QuadPart;
+#else
+    return (uint64_t)CLOCKS_PER_SEC;
+#endif
+}
+
+static uint64_t qs_dt_total;
+static uint64_t qs_dt_null;
+
+static void qs_dt_report(const QsDispatch *d) {
+    int rank, i;
+    uint64_t freq = qs_dt_freq();
+    uint64_t printed = 0u;
+    if (!qs_dt_enabled() || freq == 0u) {
+        return;
+    }
+    fprintf(stderr,
+            "QS_DTIME report freq=%llu sorted=%d count=%u calls=%u timed=%llu null=%llu\n",
+            (unsigned long long)freq, d != NULL ? d->sorted : -1,
+            d != NULL ? (unsigned)d->count : 0u,
+            d != NULL ? (unsigned)d->calls : 0u,
+            (unsigned long long)qs_dt_total, (unsigned long long)qs_dt_null);
+    for (rank = 0; rank < 25; rank++) {
+        uint32_t best = 0u;
+        uint64_t bestt = 0u;
+        for (i = 0; i < (int)QS_DT_MAX; i++) {
+            if (qs_dt_ticks[i] > bestt) {
+                bestt = qs_dt_ticks[i];
+                best = (uint32_t)i;
+            }
+        }
+        if (bestt == 0u) {
+            break;
+        }
+        fprintf(stderr,
+                "QS_DTIME rank=%d va=0x%08x ms=%.1f calls=%u ticks=%llu\n",
+                rank, (unsigned)qs_dt_va[best],
+                (double)bestt * 1000.0 / (double)freq,
+                (unsigned)qs_dt_calls[best],
+                (unsigned long long)bestt);
+        qs_dt_ticks[best] = 0u;
+        printed++;
+    }
+    fflush(stderr);
+    (void)printed;
+}
 
 /* ---- dispatch ---------------------------------------------------------- */
 
@@ -39,6 +119,7 @@ void qs_dispatch_destroy(QsDispatch *d) {
     if (d == NULL) {
         return;
     }
+    qs_dt_report(d);
     free(d->entries);
     memset(d, 0, sizeof *d);
 }
@@ -64,25 +145,45 @@ int qs_dispatch_register_range(QsDispatch *d, uint32_t va, uint32_t size,
     if (qs_dispatch_find(d, target) != NULL) {
         return QS_ERR_ARG;
     }
-    if (d->count > 0u && d->entries[d->count - 1u].va > target) {
-        d->sorted = 0;
-    }
-    if (d->count == d->cap) {
-        uint32_t cap = d->cap == 0u ? 64u : d->cap * 2u;
-        if (cap < d->cap) {
-            return QS_ERR_TOO_MANY;
+    {
+        uint32_t pos = d->count;
+        /* Keep the table sorted when a late registration (for example a C++
+         * vcall thunk) lands below the last entry. An unsorted table makes
+         * every dispatch a linear scan over tens of thousands of entries. */
+        if (d->count > 0u && d->entries[d->count - 1u].va > target) {
+            uint32_t lo = 0u, hi = d->count;
+            while (lo < hi) {
+                uint32_t mid = lo + (hi - lo) / 2u;
+                if (d->entries[mid].va < target) {
+                    lo = mid + 1u;
+                } else {
+                    hi = mid;
+                }
+            }
+            pos = lo;
         }
-        p = (QsDispatchEntry *)realloc(d->entries, (size_t)cap * sizeof *p);
-        if (p == NULL) {
-            return QS_ERR_NOMEM;
+        if (d->count == d->cap) {
+            uint32_t cap = d->cap == 0u ? 64u : d->cap * 2u;
+            if (cap < d->cap) {
+                return QS_ERR_TOO_MANY;
+            }
+            p = (QsDispatchEntry *)realloc(d->entries,
+                                           (size_t)cap * sizeof *p);
+            if (p == NULL) {
+                return QS_ERR_NOMEM;
+            }
+            d->entries = p;
+            d->cap = cap;
         }
-        d->entries = p;
-        d->cap = cap;
+        if (pos < d->count) {
+            memmove(&d->entries[pos + 1u], &d->entries[pos],
+                    (size_t)(d->count - pos) * sizeof *p);
+        }
+        d->entries[pos].va = target;
+        d->entries[pos].end_va = end;
+        d->entries[pos].fn = fn;
+        d->count++;
     }
-    d->entries[d->count].va = target;
-    d->entries[d->count].end_va = end;
-    d->entries[d->count].fn = fn;
-    d->count++;
     return QS_OK;
 }
 
@@ -205,10 +306,12 @@ int qs_dispatch_call(QsDispatch *d, QsCpu *cpu, uint32_t va) {
             }
         }
     }
+    const QsDispatchEntry *found = NULL;
     if (d->sorted) {
         const QsDispatchEntry *e = dispatch_find_exact_sorted(d, target);
         if (e != NULL) {
             fn = e->fn;
+            found = e;
         }
     } else {
         for (i = 0; i < d->count; i++) {
@@ -224,11 +327,68 @@ int qs_dispatch_call(QsDispatch *d, QsCpu *cpu, uint32_t va) {
             QS_OK) {
             /* Preserve the continuation PC in r[15] for the entry switch. */
             cpu->r[15] = target;
+            if (d->sorted) {
+                found = dispatch_find_exact_sorted(d, entry_va);
+            }
         }
     }
     if (fn != NULL) {
+        /* Compatibility guard: the cutscene evaluator calls this virtual
+         * method with a null secondary node during cutscene teardown; the
+         * guest callee dereferences it immediately. Skip that one call. */
+        if (target == 0x00a946fcu) {
+            static int guard_on = -1;
+            if (guard_on < 0) {
+                const char *g = getenv("QS_GUARD_A946FC");
+                guard_on = (g == NULL || strcmp(g, "0") != 0) ? 1 : 0;
+            }
+            if (guard_on) {
+                uint32_t pair = cpu->r[1];
+                if (pair >= 0x10000u && pair < 0xf0000000u &&
+                    (pair & 3u) == 0u) {
+                    uint32_t second = qs_ld32(pair + 4u);
+                    if (second == 0u) {
+                        static unsigned guard_hits;
+                        static int guard_log = -1;
+                        if (guard_log < 0) {
+                            guard_log = getenv("QS_GUARD_A946FC_LOG") != NULL ? 1 : 0;
+                        }
+                        if (guard_log && guard_hits < 64u) {
+                            fprintf(stderr, "QS_GUARD_A946FC skip=%u pair=0x%08x\n",
+                                    (unsigned)guard_hits, (unsigned)pair);
+                            fflush(stderr);
+                        }
+                        guard_hits++;
+                        /* The callee never ran: simulate its void return. */
+                        cpu->r[15] = cpu->r[14] & ~1u;
+                        d->calls++;
+                        return QS_OK;
+                    }
+                }
+            }
+        }
+        int dt = qs_dt_enabled();
+        uint64_t t0 = dt ? qs_dt_now() : 0u;
+        uint32_t slot = QS_DT_MAX;
+        if (dt && found != NULL) {
+            uintptr_t si = (uintptr_t)(found - d->entries);
+            if (si < (uintptr_t)QS_DT_MAX) {
+                slot = (uint32_t)si;
+            }
+        }
+        if (dt) {
+            qs_dt_total++;
+            if (slot >= QS_DT_MAX) {
+                qs_dt_null++;
+            }
+        }
         d->calls++;
         fn(cpu);
+        if (dt && slot < QS_DT_MAX) {
+            qs_dt_ticks[slot] += qs_dt_now() - t0;
+            qs_dt_calls[slot]++;
+            qs_dt_va[slot] = found->va;
+        }
         return QS_OK;
     }
     d->missing_calls++;

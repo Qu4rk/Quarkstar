@@ -19,6 +19,7 @@
 #define QS_AUDIO_DEFAULT_RATE 44100u
 #define QS_AUDIO_DEFAULT_CHANNELS 2u
 #define QS_AUDIO_DEFAULT_BITS 16u
+#define QS_AUDIO_GUEST_RING_FRAMES 131072u /* stereo float frames (~3 s @44.1k) */
 
 static int audio_trace_on(void) {
     const char *e = getenv("QS_TRACE_AUDIO_IMPORTS");
@@ -177,8 +178,25 @@ int qs_audio_render(QsAudio *a, float *out, uint32_t frames,
     if (!a->started || a->clock_paused) {
         return QS_OK;
     }
-    if (a->mixer != NULL) {
-        qs_mixer_render(a->mixer, out, frames);
+    if (a->guest_ring_count > 0u) {
+        uint32_t take = frames < a->guest_ring_count ? frames : a->guest_ring_count;
+        uint32_t i;
+        for (i = 0u; i < take; i++) {
+            uint32_t idx = (a->guest_ring_head + i) % a->guest_ring_cap;
+            out[i * 2u] = a->guest_ring[idx * 2u];
+            out[i * 2u + 1u] = a->guest_ring[idx * 2u + 1u];
+        }
+        a->guest_ring_head = (a->guest_ring_head + take) % a->guest_ring_cap;
+        a->guest_ring_count -= take;
+        a->guest_frames_rendered += take;
+        if (take < frames) {
+            memset(out + take * 2u, 0, (size_t)(frames - take) * 2u * sizeof(float));
+        }
+    } else {
+        memset(out, 0, (size_t)frames * 2u * sizeof(float));
+        if (a->mixer != NULL) {
+            qs_mixer_render(a->mixer, out, frames);
+        }
     }
     {
         uint32_t due = qs_avclock_advance(&a->clock, frames, &next_ms);
@@ -196,7 +214,127 @@ void qs_audio_destroy(QsAudio *a) {
     if (a == NULL) {
         return;
     }
+    free(a->guest_ring);
     memset(a, 0, sizeof *a);
+}
+
+void qs_audio_guest_clear(QsAudio *a) {
+    if (a == NULL) {
+        return;
+    }
+    a->guest_ring_head = 0u;
+    a->guest_ring_count = 0u;
+}
+
+static float guest_decode_sample(const uint8_t *p, uint32_t bits, int is_float,
+                                 int be) {
+    if (is_float) {
+        if (bits == 32u) {
+            uint32_t u = be ? ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+                                  ((uint32_t)p[2] << 8) | (uint32_t)p[3]
+                            : (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                                  ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+            float f = 0.0f;
+            memcpy(&f, &u, 4u);
+            return f;
+        }
+        if (bits == 64u) {
+            uint64_t u = 0u;
+            double d = 0.0;
+            int k;
+            for (k = 0; k < 8; k++) {
+                uint32_t byte = be ? p[k] : p[7 - k];
+                u = (u << 8) | (uint64_t)byte;
+            }
+            memcpy(&d, &u, 8u);
+            return (float)d;
+        }
+        return 0.0f;
+    }
+    switch (bits) {
+    case 8u:
+        return (float)(int8_t)p[0] / 128.0f;
+    case 16u: {
+        int16_t s = (int16_t)(be ? ((uint16_t)p[0] << 8) | p[1]
+                                 : (uint16_t)p[0] | ((uint16_t)p[1] << 8));
+        return (float)s / 32768.0f;
+    }
+    case 24u: {
+        uint32_t u = be ? ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]
+                        : (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                              ((uint32_t)p[2] << 16);
+        int32_t s = (u & 0x800000u) != 0u ? (int32_t)(u | 0xFF000000u)
+                                          : (int32_t)u;
+        return (float)s / 8388608.0f;
+    }
+    case 32u: {
+        uint32_t u = be ? ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+                              ((uint32_t)p[2] << 8) | (uint32_t)p[3]
+                        : (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                              ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+        int32_t s = 0;
+        memcpy(&s, &u, 4u);
+        return (float)((double)s / 2147483648.0);
+    }
+    default:
+        return 0.0f;
+    }
+}
+
+int qs_audio_guest_push(QsAudio *a, const void *pcm, uint32_t frames,
+                        uint32_t bytes_per_frame, uint32_t channels,
+                        uint32_t bits_per_channel, uint32_t format_flags) {
+    const uint8_t *in = (const uint8_t *)pcm;
+    uint32_t sample_bytes, i, drop;
+    int is_float, be;
+    if (a == NULL || pcm == NULL || frames == 0u || channels == 0u ||
+        bytes_per_frame < channels || bits_per_channel == 0u) {
+        return QS_ERR_ARG;
+    }
+    sample_bytes = bits_per_channel / 8u;
+    if (sample_bytes == 0u || channels * sample_bytes > bytes_per_frame) {
+        return QS_ERR_ARG;
+    }
+    if (a->guest_ring == NULL) {
+        a->guest_ring = (float *)malloc((size_t)QS_AUDIO_GUEST_RING_FRAMES * 2u *
+                                       sizeof(float));
+        if (a->guest_ring == NULL) {
+            return QS_ERR_NOMEM;
+        }
+        a->guest_ring_cap = QS_AUDIO_GUEST_RING_FRAMES;
+        a->guest_ring_head = 0u;
+        a->guest_ring_count = 0u;
+    }
+    is_float = (format_flags & 1u) != 0u;
+    be = (format_flags & 2u) != 0u;
+    if (frames >= a->guest_ring_cap) {
+        uint32_t skip = frames - a->guest_ring_cap;
+        in += (size_t)skip * bytes_per_frame;
+        frames = a->guest_ring_cap;
+        a->guest_frames_dropped += a->guest_ring_count + skip;
+        a->guest_ring_head = 0u;
+        a->guest_ring_count = 0u;
+    } else if (a->guest_ring_count + frames > a->guest_ring_cap) {
+        drop = a->guest_ring_count + frames - a->guest_ring_cap;
+        a->guest_ring_head = (a->guest_ring_head + drop) % a->guest_ring_cap;
+        a->guest_ring_count -= drop;
+        a->guest_frames_dropped += drop;
+    }
+    for (i = 0u; i < frames; i++) {
+        const uint8_t *fr = in + (size_t)i * bytes_per_frame;
+        float l = guest_decode_sample(fr, bits_per_channel, is_float, be);
+        float r = channels > 1u
+                      ? guest_decode_sample(fr + sample_bytes, bits_per_channel,
+                                            is_float, be)
+                      : l;
+        uint32_t idx = (a->guest_ring_head + a->guest_ring_count + i) %
+                       a->guest_ring_cap;
+        a->guest_ring[idx * 2u] = l;
+        a->guest_ring[idx * 2u + 1u] = r;
+    }
+    a->guest_ring_count += frames;
+    a->guest_frames_pushed += frames;
+    return QS_OK;
 }
 
 const QsAudioUnit *qs_audio_find_unit(const QsAudio *a, uint32_t handle) {
@@ -440,6 +578,7 @@ static int audio_unit_set_property(void *user, QsCpu *cpu, QsGuestMemory *mem) {
             a->stream_bytes_per_frame = w[6];
             a->stream_bits_per_channel = w[8] & 0xFFu;
             a->stream_format_valid = 1u;
+            a->stream_format_flags = w[3];
         }
         if (u != NULL) {
             u->format_id = w[2];
@@ -500,6 +639,7 @@ static int audio_output_unit_start(void *user, QsCpu *cpu, QsGuestMemory *mem) {
             a->stream_bytes_per_frame = u->bytes_per_frame;
             a->stream_bits_per_channel = u->bits_per_channel;
             a->stream_format_valid = 1u;
+            a->stream_format_flags = u->format_flags;
         }
         if (u->render_callback != 0u) {
             a->render_callback = u->render_callback;

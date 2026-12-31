@@ -16,6 +16,12 @@
 #define QS_HEAP_DEFAULT_GROW_BASE 0x19000000u
 #define QS_HEAP_DEFAULT_GROW_LIMIT 0x7f000000u
 #define QS_HEAP_DEFAULT_GROW_CHUNK 0x04000000u
+/* Large objects (>= 256 KiB) use a dedicated arena so churn of multi-megabyte
+   buffers does not fragment the small-object heap's bump space. The arena is
+   below 0x80000000 like the rest of the guest heap. */
+#define QS_HEAP_LARGE_BASE 0x40000000u
+#define QS_HEAP_LARGE_SIZE 0x2f000000u
+#define QS_HEAP_LARGE_MIN 0x00040000u
 
 typedef struct QsHeapBlock {
     uint32_t addr;
@@ -49,6 +55,12 @@ typedef struct QsHeap {
     uint32_t free_calls;
     uint32_t grow_calls;
     uint32_t compact_threshold;
+    QsHeapFree *large_free;
+    uint32_t large_free_count;
+    uint32_t large_free_cap;
+    uint32_t large_base;
+    uint32_t large_size;
+    uint32_t large_next;
 } QsHeap;
 
 /* Map the initial heap region [base, base+size) with read/write access. */

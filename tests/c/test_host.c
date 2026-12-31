@@ -221,14 +221,18 @@ static int host_mock_audio_queue(void *user, const void *data, uint32_t bytes) {
 }
 
 static void build_macho(uint8_t *buf, size_t size) {
+    static const uint8_t bind_stream[] = {
+        0x11, 0x51, 0x72, 0x10, 0x40, '_', '_', 'Z', 'S', 't', '4',
+        'c', 'o', 'u', 't', 0x00, 0x90, 0x00
+    };
     uint8_t *p;
     memset(buf, 0, size);
     put32(buf + 0, 0xFEEDFACEu);
     put32(buf + 4, 12u);
     put32(buf + 8, 9u);
     put32(buf + 12, 2u);
-    put32(buf + 16, 7u);
-    put32(buf + 20, 536u);
+    put32(buf + 16, 8u);
+    put32(buf + 20, 584u);
     put32(buf + 24, 0u);
 
     p = buf + 28;
@@ -268,6 +272,12 @@ static void build_macho(uint8_t *buf, size_t size) {
     put32(p - 80 + 56, 0x540u);
     put32(p - 80 + 60, 1u);
 
+    /* LC_DYLD_INFO_ONLY: bind __ZSt4cout into a __DATA pointer slot. */
+    p = lcmdp(p, 0x80000022u, 48u, 0);
+    put32(p - 48 + 16, 0x280u); /* bind_off */
+    put32(p - 48 + 20, (uint32_t)sizeof bind_stream); /* bind_size */
+    memcpy(buf + 0x280, bind_stream, sizeof bind_stream);
+
     /* Initializer pointer (Thumb bit set). */
     put32(buf + 0x400, 0x1121u);
     /* nlist: strx=1, N_UNDF|N_EXT */
@@ -305,6 +315,20 @@ int main(void) {
     CHECK(h.image_loaded && h.imports_registered && h.foundation_initialized);
     CHECK(h.image.stub_count == 1u);
     CHECK(h.cpu.r[15] == 0x1134u);
+    /* __ZSt4cout bind -> valid guest std::ostream object with [vptr-12]
+     * virtual-base offset to the fake basic_ios subobject (U-29). */
+    {
+        uint32_t obj = 0u, vptr = 0u, off = 0u, ios_vptr = 0u;
+        CHECK(qs_mem_read32(&h.mem, 0x3010u, &obj) == QS_OK && obj != 0u);
+        CHECK(qs_mem_read32(&h.mem, obj, &vptr) == QS_OK && vptr != 0u);
+        CHECK(qs_mem_read32(&h.mem, vptr - 12u, &off) == QS_OK &&
+              off == 0x80u);
+        CHECK(qs_mem_read32(&h.mem, obj + off, &ios_vptr) == QS_OK &&
+              ios_vptr == vptr);
+        CHECK(qs_mem_read32(&h.mem, obj + off + 0x0cu, &vptr) == QS_OK &&
+              vptr == 0x1002u);
+        CHECK(h.cxx.std_stream_count == 1u);
+    }
     CHECK(h.gles_initialized && h.gles.texture_cache.initialized);
     CHECK(h.angle_initialized && !h.angle.active);
     CHECK(h.hooks_initialized && h.hooks.fingerprint_supported);

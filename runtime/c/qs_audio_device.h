@@ -56,5 +56,11 @@ int qs_audio_device_set_paused(QsAudioDevice *dev, int paused);
  * counted and recorded); returns QS_ERR_ARG/NOT_FOUND for invalid state. */
 int qs_audio_device_pump(QsAudioDevice *dev, QsAudio *audio,
                          uint32_t max_chunks, uint32_t *chunks_out);
+/* Same as qs_audio_device_pump, but fills the backend queue up to
+ * target_chunks chunks (target_chunks 0 means the default two chunks). Used
+ * to drain a guest PCM backlog produced during a large frame step. */
+int qs_audio_device_pump_to(QsAudioDevice *dev, QsAudio *audio,
+                            uint32_t max_chunks, uint32_t target_chunks,
+                            uint32_t *chunks_out);
 
 #endif
