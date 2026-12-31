@@ -7,6 +7,8 @@
 
 ## Context
 
+The [Quarkstar 1.0 roadmap](../dev/ROADMAP_TO_1_0.md) governs the work order and release acceptance. This ADR governs adaptation behavior. Dated updates below retain the observations from those runs.
+
 The PC build must replace 2014-era mobile services and touch-only controls with
 offline, PC-appropriate behavior — without changing gameplay, missions, AI,
 physics, or economy (D-009, §5.15 non-goals). Phase 1 mapped the service and
@@ -26,25 +28,24 @@ only written after static evidence or a runtime trace confirms its VA.
 
 | ID | Area | Policy |
 |---|---|---|
-| A1 | IAP | No store/payment UI; non-consumable content shipped in 1.6.1 treated as owned; no fabricated consumable currency. StoreKit is linked-but-unused; purchases go through the custom IGP layer (U-11) → disable that flow. |
+| A1 | IAP | No paid offers, payment UI, or premium currency flows. Preserve authorized content already available offline and normal earned unlocks. An asset's presence in the IPA does not grant ownership. Omit restricted content rather than altering entitlements. |
 | A2 | Game Center | No sign-in/overlays; local offline profile; leaderboards/achievements hidden or local. `GKLocalPlayer` is the only dynamic GameKit use (U-12). |
 | A3 | Ads/analytics/social | No ad requests/tracking/prompts. Flurry/Tapjoy/AdColony/Chartboost + Gaia/GLOT are no-ops; banner views zero-size. Facebook/Kakao social SDKs neutralized. |
 | A4 | Dead online services | Immediate async offline failures; startup never blocks on network. Reachability returns false; URL/socket shims fail fast. |
-| A5 | Controls/HUD | Keyboard+mouse and gamepad; semantic input hook preferred at the engine layer; touch injection fallback; touch HUD hidden in gameplay, kept in menus. |
+| A5 | Controls/HUD | Keyboard, mouse, and gamepad. Prefer verified semantic input, with internal translation only if needed. Ship desktop menus without player-facing touch controls. Keep gameplay HUD information. |
 | A6 | Display/lifecycle | Landscape default, resizable + fullscreen/borderless, no safe-area insets, auto-pause on focus loss. |
 | A7 | Text input | Native text-entry overlay with IME/paste; original language packs; bundled fallback font. |
 | A8 | Saves | Per-profile PC dirs, atomic writes, rotating backups, import/export/reset; original save format preserved byte-for-byte. |
 | A9 | Device identity/time | Stable synthetic device profile; real local time; no hardware IDs. |
 | A10 | External links/notifications | No push, no rate/review popups, no external app launches by default. |
 | A11 | Timing/physics | Preserve original cadence; clean pause/resume; no unlocked FPS without a timestep audit. |
-| A12 | Touch tutorials | Tutorials completable with PC controls; key-hint overlay deferred to Phase 8 (no texture edits). |
+| A12 | Tutorials | Supported tutorials use PC input and show the active bindings rather than touch instructions. Use original overlay assets. |
 
 ### 3. Input architecture (provisional)
 
 - Host: SDL keyboard/mouse/gamepad, raw mouse, cursor capture/release, text input,
   focus loss, controller hot-plug.
-- Guest: prefer the semantic input path (`GameDelegate buttonEventGet:` `0x10e40`,
-  Phase 1) over synthesizing `UITouch` events; menus use pointer→touch mapping.
+- Guest: verify the semantic input path before relying on it. Internal event translation can bridge a tested action, but it must not require a player to interact with mobile UI.
 - GameController framework is weak/0-call (only `@"GCController"` string, U-12) —
   do **not** build a native GC shim; use synthesized input.
 - Provisional default bindings in §5.15 remain provisional until the Phase 6

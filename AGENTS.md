@@ -1,7 +1,9 @@
 # Quarkstar — Master Plan & Living Progress Ledger
 
 > **READ THIS FILE COMPLETELY BEFORE DOING ANYTHING.**
-> This is the single source of truth for the Quarkstar project: binding clean-room rules, locked decisions, verified evidence, the full engineering plan, and the running progress log. Every agent must update it after any meaningful work, decision, failure, or newly discovered unknown.
+> This ledger owns the clean-room rules, locked decisions, verified evidence, and running progress log. Update it after meaningful work, a decision, a failure, or a newly discovered unknown.
+>
+> **Before picking up any work after Phase 6, read and follow the [Quarkstar 1.0 roadmap](docs/dev/ROADMAP_TO_1_0.md).** It governs the remaining work order, release scope, and acceptance criteria where the older plan disagrees. Start with **NA-15 / roadmap 7.1–7.2**: reproduce the native Windows build, then finish the first mission and verify its checkpoint after a fresh process restart. Rule Zero and the locked architecture still apply.
 
 | Field | Value |
 |---|---|
@@ -9,7 +11,7 @@
 | Current phase | **2026-12-31 (Phase 6 exit-criteria review):** Phase 6 exit criteria (§5.10) met on `builder_real_fix2`. M6–M8 pass (M8 complete: character, camera, vehicles and world streaming observed in `live1`–`live4` and `live25`; `live25`: 8,918 frames, clean exit `LIVE25_RC=0`, `status=0`, 0 faults, 325 shaders, 219 programs, `QS_VFS_FLUSH exported=11`, `profile0.gs4` 12,520 -> 12,536 B). Executed shaders compile (`compile_fail=0` in `live1`–`live4`), executed textures decode (`tex_decode` 0 failures), mouse/keyboard/gamepad control path observed, 10-minute audio soak clean (600 s synthetic + 1200 s live simulated-time, 0 dropped), saves roundtrip across restarts (`soft13`/`soft14`, `live4`/`reload2`, `live25` CONTINUE reload + exit flush), A1–A12 checks pass where implemented (12 checks in `qs_phase6_tests`), builder builds and launches the playable exe. M9 (mission finish/cutscene/checkpoint save) is a Phase 7 gate (main phase 7), not Phase 6; Phase 7 not started. Not Phase 6 gates: audible real-device output in lifted runs, physical gamepad hardware, A1–A12 guest-VA hooks (none implemented; `qs_hooks` has no preloaded VAs, Rule Zero). Details: §3.4, §11 2026-12-31 entries, U-34. |
 | Current milestone | M0–M8 complete (**M6/M7 complete 2026-12-30; M8 complete 2026-12-31 exit-criteria review**: character, camera, vehicles, world streaming observed in `live1`–`live4` and `live25`); **M9 in progress (Phase 7 gate, main phase 7)** (save reload, mission start, failure and restart loops observed; mission finish and post-mission checkpoint save not observed). Evidence: live1–live4, reload2, live25 real-game runs plus synthetic tests (section 11 2026-12-30 and 2026-12-31). |
 | Overall status | **2026-12-31:** previous green checks unchanged since no C/runtime source changed this session: dev CTest **18/18**, `qs_host_sdl_tests` **130/0** (real SDL2 DLL), `qs_phase6_tests` **723/0**, builder pytest 17 passed, clean-room re-run after docs edits. Real lifted exe `builder_real_fix2` (175,254,016 B): `live1` 800, `live2` 1200, `live3` 1500, `live4` 1200, `reload2` 530, `live25` 8918 frames (clean exit, `status=0`, 0 faults, 325 shaders, 219 programs/links, 11 VFS files exported; `compile_fail=0` and `tex_decode` 0 failures were logged in `live1`–`live4`). Observed in `live25`: multi-touch slot delivery; pause resumed by a long press on (17,15) (short taps failed); MAIN MENU (380,291) -> YES (293,188) -> CONTINUE (55,221) reloaded the save into cutscene/intro/car tutorial; car driving with gas mouse hold and keyboard steering; mission chase "BUSTING THROUGH / Vera" with warning "Follow Vera's escape path!", 15 s countdown, MISSION FAILED screen and RESTART at (417,300); best target distance ~30 m. Not Phase 6 exit gates / not observed: mission completion/cutscene/next checkpoint and mission save writes (`QS_VFS_WRITE` count 0 in `live25`; M9 -> Phase 7), audible real-device output in lifted runs (null-drain soak clean; native WASAPI playback validated separately), physical gamepad hardware (gamepad input path observed via host input state), A1-A12 guest-VA hooks (none implemented; checks pass where implemented), Phase 7. |
-| Repository state | Local git repository on branch `main`; working tree clean after the 2026-12-31 commit on top of `origin/main` (`e7998db`; Phase 6 runtime/tooling/test changes and context docs). The push to `origin/main` failed with GitHub 403: the stored credential is account `GenQu4rk`, which has no write access to `Qu4rk/Quarkstar`; local `main` is ahead by 1. Ignored authorized IPA (`cryptid == 0`), toolchain and `local_run/` artifacts remain untracked/ignored. |
+| Repository baseline | Phase 6 landed on `main` in [PR #2](https://github.com/Qu4rk/Quarkstar/pull/2), merge commit `2344a79`. Follow the [1.0 roadmap](docs/dev/ROADMAP_TO_1_0.md) for work beyond this baseline. Developer IPAs, toolchains, and generated `local_run/` artifacts stay local and ignored. |
 
 ---
 
@@ -37,7 +39,7 @@
 
 ### 1.1 Start-of-session checklist
 
-1. Read this entire file.
+1. Read this entire file. For post-Phase 6 work, read the [1.0 roadmap](docs/dev/ROADMAP_TO_1_0.md) before choosing a task.
 2. Check §12 (Active Work) and §14 (Unknowns); do not touch files claimed by another agent.
 3. Choose one unchecked item from §13 (Next Actions). If none fits, add a proposed next action to this file before starting.
 4. Record your claim in §12: agent/session, scope, files, start time.
@@ -96,7 +98,7 @@ Each meaningful progress entry should state:
 | D-006 | **C++/exceptions:** implement observed SJLJ guest exception ABI and required `libstdc++.6`/`__cxa_*` bridges; no host exceptions across guest frames | **Locked** | SJLJ imports verified; design in ADR-0003 |
 | D-007 | **Graphics:** ANGLE → Direct3D 11 primary on Windows; host window/input via SDL; software decode/transcode for unsupported mobile texture formats | **Locked** | ADR-0004 accepted for graphics; Spike 4 passed 2026-12-19 (ANGLE D3D11 WARP, GLES2 shader, PVRTC1 4bpp software decode→FBO/default framebuffer); HW GPU + HWND swapchain revalidation in Phase 6 |
 | D-008 | **Builder stack:** Tauri + Rust backend + React/TypeScript frontend, offline-only, bundled LLVM/Clang+LLD+MinGW-w64-UCRT toolchain | **Locked** | ADR-0002 accepted; Spike 5 passed on clean Windows 11 VM 2026-12-19 (toolchain pinned: llvm-mingw 20261215 ucrt x86_64; x64 toolchain+exe run under Windows x64 emulation on Arm64 VM; native x64 re-check remains Phase 9 gate) |
-| D-009 | **PC Adaptation Layer** (IDs A1–A12): offline services, no IAP store, no ads/telemetry, PC controls, local saves, window/display/input adaptations; no unprompted gameplay balance changes | **Locked scope** | Details in §5.7 |
+| D-009 | **PC Adaptation Layer** (IDs A1–A12): desktop controls and menus without required touch input, offline progression without monetization or ads, local saves, and graphics settings. Preserve ordinary earned progression and the core gameplay. | **Locked scope** | See §5.15 and the [1.0 roadmap](docs/dev/ROADMAP_TO_1_0.md). |
 | D-010 | **Fingerprint registry:** every supported executable build has a fingerprint + adaptation/hook manifest; unknown builds are rejected in normal mode | **Locked** | Hooks depend on exact VAs/layout |
 | D-011 | **Verification backends:** shared ISA semantics → (a) C lifter, (b) slow reference interpreter; Unicorn/QEMU used as independent oracles; no original iOS device available | **Locked** | Catch lifter bugs via first-divergence reports |
 | D-012 | **Audio/video backend:** direct Windows WASAPI shared playback (`qs_wasapi.[ch]`) + custom float mixer + audio-driven A/V clock; MP3 and video/audio decode via Media Foundation Source Reader (H.264/AAC MP4→RGB32/PCM16, MP3); miniaudio 0.11.26 was not vendored because its single header exceeds the 1 MiB clean-room cap (owner direction: use direct OS backends) | **Locked (updated 2026-12-21)** | ADR-0004 Spike 6 passed 2026-12-19 on clean Windows VM; native direct WASAPI/MF implementation validated by `qs_media_win_tests` 143 checks |
@@ -549,6 +551,8 @@ qs-run --data-dir local_run/dev --milestone m8 --trace gl,shader,audio,input,sav
 
 ### 5.11 Phase 7 — Verification, Differential Debugging & QA
 
+> **Execution order:** Follow the [1.0 roadmap, Phase 7](docs/dev/ROADMAP_TO_1_0.md#phase-7-prove-the-baseline). The harness commands below are part of the original plan, not a runnable handoff. Start from the commands in `docs/dev/BUILD.md`.
+
 **Differential harness**
 
 - Deterministic mode: virtual monotonic clock, fixed date, seeded RNG, scripted input, recorded import responses, optional serialized scheduling.
@@ -592,7 +596,7 @@ ctest --test-dir build/dev-win-x64 --output-on-failure
 
 ### 5.12 Phase 8 — Post-Parity Enhancements (Feature-Flagged Only)
 
-All default-off and independently tested; full parity suite must pass with flags off.
+> **Original feature list.** The [1.0 roadmap](docs/dev/ROADMAP_TO_1_0.md) defines Phase 8A–8C. Desktop controls, menus, tutorial prompts, offline progression, and stable graphics settings are 1.0 requirements, not default-off extras. Keep the original developer baseline independently testable. Optional effects and unverified high-refresh modes stay out of the required scope.
 
 - Internal resolution scale, anisotropic filtering, optional AA, crisp HUD/UI scaling.
 - Widescreen/ultrawide: aspect-correct projection/FOV, HUD anchors, off-screen culling fixes; each fix flag-guarded.
@@ -605,6 +609,8 @@ All default-off and independently tested; full parity suite must pass with flags
 ---
 
 ### 5.13 Phase 9 — Packaging, Documentation & Release Readiness
+
+> **Release gates:** Follow the [1.0 roadmap, Phase 9](docs/dev/ROADMAP_TO_1_0.md#phase-9-ship-and-verify-the-player-workflow) for the downloadable Builder and end-to-end Windows checks.
 
 1. Windows x64 Builder installer/portable package containing only original runtime/tooling, toolchain, notices; no game assets, no lifted code, no prebuilt game exe.
 2. Code-sign Builder exe/installer if certificates available; publish unsigned-dev instructions clearly. Locally generated game exe is unsigned and built on the player's machine.
@@ -628,7 +634,7 @@ python3 scripts/check_clean_room.py --release dist/Quarkstar-Builder-win64.zip -
 
 ### 5.14 Quarkstar Builder — Product Specification
 
-**Purpose:** premium, seamless desktop app taking a player from own IPA to playable local exe, with truthful progress and recoverable failures.
+**Purpose:** a Windows desktop converter downloaded from GitHub Releases. Players choose or drop their own compatible IPA, see truthful progress through the local build, and launch the generated game. The IPA is never uploaded. See the [Builder experience in the 1.0 roadmap](docs/dev/ROADMAP_TO_1_0.md#builder-experience-a-desktop-converter-not-a-web-upload).
 
 **Stack (candidate ADR-0002):** Tauri (Rust backend + system WebView2) + React/TypeScript frontend, offline-only, bundled fonts, no telemetry.
 
@@ -646,7 +652,7 @@ python3 scripts/check_clean_room.py --release dist/Quarkstar-Builder-win64.zip -
 
 **Error taxonomy:** unreadable/invalid archive; wrong bundle/version; encrypted executable; unsupported slice; unknown fingerprint; insufficient disk; lift failure at VA/opcode; compiler failure (shard + log); linker failure; antivirus/permission failure; missing/corrupt cached tool. Each shows title, cause, remedy, Copy diagnostics, Retry.
 
-**Visual system:** original "Night Garage" theme — graphite/near-black, ivory text, signal amber accent, tail-light red errors, muted green success. Geist + Geist Mono bundled. Nested machined-shell/double-bezel panels, fine hairlines, fixed low-opacity grain, deep spacing, spring-like stage transitions (transform/opacity only), button-in-button arrow affordance. No game logos, icons, or extracted art. Respect OS reduced motion.
+**Visual direction, not locked:** "Night Garage" is an early concept, not the approved design. Prototype the full flow with original UI assets, real progress states, and reduced-motion support. Let the owner choose the visual style before production UI work.
 
 **Accessibility:** full keyboard operation, visible focus, AA contrast, ARIA live progress without spam, color not sole status, 125–200% scaling, usable at narrow window sizes.
 
@@ -670,20 +676,20 @@ python3 scripts/check_clean_room.py --release dist/Quarkstar-Builder-win64.zip -
 
 | ID | Area | Default PC behavior | Mechanism / evidence needed |
 |---|---|---|---|
-| A1 | In-app purchases | No store/payment UI. All non-consumable content shipped in 1.6.1 treated as owned. No fabricated consumable currency | StoreKit shim + skip/hide store flows; audit product IDs/gating from Phase 1/6 traces |
+| A1 | In-app purchases | Remove payment UI, offers, and premium currency flows. Keep normally available offline content and earned progression. | Verify reachable menus and ordinary unlocks. Do not fake purchases, grant ownership, or bypass entitlements. |
 | A2 | Game Center / accounts | No sign-in prompts/overlays; local offline profile; leaderboards/achievements hidden or local later | GameKit shim + hooks for auth/UI presentation |
 | A3 | Ads/analytics/social/permissions | No ad requests/banners/tracking; no contact/location/photo prompts; dead ad slots collapse cleanly | iAd/AdSupport/analytics no-ops; banner view zero size; permission shims |
-| A4 | Dead online services | Immediate async offline failures; startup never blocks on network | Reachability false, URL/socket shims fail fast, examined offline-login bypass hook if required |
-| A5 | Controls/HUD | Mouse+keyboard and controller; touch HUD controls hidden in gameplay while HUD stays; menus via pointer/touch | Prefer semantic input hook at engine input layer; touch injection fallback; trace HUD-visibility flags/state |
+| A4 | Dead online services | Immediate async offline failures; startup never blocks on network | Report the actual offline state and finish callbacks. No successful sign-in or ownership state is fabricated. |
+| A5 | Controls/HUD | Mouse, keyboard, and controller; desktop menus and no player-facing touch controls. Preserve gameplay HUD information. | Prefer verified semantic actions. Allow internal event translation only where required and tested. |
 | A6 | Display/window/lifecycle | Landscape default, resizable + fullscreen/borderless, no safe-area insets, auto-pause on focus loss, suppress call/notification interruptions | UIKit/screen/orientation shims + host loop |
 | A7 | Text input/localization | Native text-entry overlay with IME/paste; original language packs; bundled fallback font | UITextField/UIKeyboard shim, locale/font handling |
 | A8 | Saves/profile | Per-profile PC dir, multiple slots, atomic writes, rotating backups, import/export/reset, no cloud | Guest VFS + atomic file shim; original save format preserved |
 | A9 | Device identity/time | Stable synthetic device profile; real local time; no hardware IDs | sysctl/UIDevice shims; deterministic clock only in tests |
 | A10 | External links/notifications | No push, no rate/review popups, no external app launches by default | UIApplication/NSURL shims + targeted hooks |
 | A11 | Timing/physics | Preserve original simulation cadence; clean pause/resume; no unlocked FPS without timestep audit | Host scheduler matching original display-link/tick behavior |
-| A12 | Touch tutorials/prompts | Tutorials completable with PC controls; optional unobtrusive key-hint overlay later | Input mapping first; overlay in Phase 8; no texture edits |
+| A12 | Tutorials/prompts | Tutorials completable with PC controls; show current key bindings or controller glyphs instead of touch prompts. | Verify the supported tutorial routes without mobile controls or instructions. Use original overlay assets. |
 
-**A1 ordering:** inventory StoreKit call sites + product IDs/entitlement checks → disable purchase UI/payment callbacks → grant non-consumable ownership offline → do not mint premium consumable currency → hide or explicitly replace dead ad-reward entries.
+**A1 ordering:** Audit the reachable purchase-facing UI. Remove paid entries and dead ad rewards. Verify that ordinary authorized unlocks and supported offline progression still work. Record unsupported content rather than changing entitlements.
 
 **Default control scheme (provisional until actual action inventory is traced):**
 
@@ -700,7 +706,7 @@ python3 scripts/check_clean_room.py --release dist/Quarkstar-Builder-win64.zip -
 | Map / pause / back | `M` / `Esc` | Start / Back |
 | Camera / horn / extra vehicle | `C` / `H` etc. | D-pad / face buttons |
 
-Rules: gameplay captures cursor; `Esc` releases; click recaptures; menus use absolute cursor→touch; controller hot-plug; configurable sensitivity/Y-invert/deadzone; GameController framework used natively if Phase 1 confirms it is functional. Provisional bindings must be revalidated against every real action mapped in Phase 1/6.
+Rules: gameplay captures the cursor; menus use desktop focus and pointer behavior. Test capture/release, controller hot-plug, configurable sensitivity, invert Y, and deadzone. Revalidate provisional bindings against every required action. The [1.0 roadmap](docs/dev/ROADMAP_TO_1_0.md) defines the player-facing acceptance checks.
 
 **Explicit non-goals:** no balance retuning, mission edits, AI changes, physics rewrites, map changes, or blanket cheat modes unless required by a documented PC blocker.
 
@@ -1861,6 +1867,13 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 
 ---
 
+### 2026-12-31 - Roadmap to 1.0 and Phase 7 handoff
+
+- **Result:** Added the [1.0 roadmap](docs/dev/ROADMAP_TO_1_0.md) on the merged Phase 6 baseline. The roadmap defines required desktop controls and menus, offline progression, graphics and performance checks, and the downloadable Builder. This is a documentation change, not new gameplay evidence.
+- **Next:** Start NA-15 on native Windows x64. M9 stays open until the mission finish and fresh-process checkpoint restore are observed.
+
+---
+
 ## 12. Active Work / Claims
 
 > Before starting, add a row. Clear it when done or abandoned. Do not edit files claimed by another active agent without coordination.
@@ -1996,6 +2009,8 @@ No generated lifted code in Rust; no direct host C++ ABI across guest code.
 - [x] **NA-14 — Refresh the GitHub README and visual hierarchy.** Preserved the original logo, clarified release and Windows validation status, and checked desktop and mobile previews. See the README refresh entry in §11.
   - **Native task 4 real-boot progress (2026-12-22):** lifted real-game C boot now runs 3 frames with `status=0`, `gles_draws=4`, `present_calls=2`, `foundation_missing=0`, `import_missing_calls=0`, and no guest fault after the host-loop no-progress fix and Foundation selector shims; save/hook C tests pass (`qs_phase6_tests` 700 checks, including save restart/backup and verified-hook registry tests). Real save-format/hook VA activation, gameplay input/audio/network coverage, and M6-M9 remain open.
   - **Interactive real-game progression (2026-12-28):** live touch injection dismissed the gyro prompt and started new-game; real save writes (`profile0.gs4` 12,400 B) flushed at normal exit; 3D intro cutscene f205–f384; fade-out and second loading spinner f388–f400. Structured 750-frame continuation run `audp9` started 01:01:36 (background). See §11 2026-12-28 entry.
+
+- [ ] **NA-15 — Establish the Phase 7 Windows baseline and close M9.** Follow [roadmap 7.1–7.2](docs/dev/ROADMAP_TO_1_0.md#phase-7-prove-the-baseline). Record the native Windows runner command and run evidence. Mark M9 complete only after observing the first mission finish and a fresh process restoring its correct checkpoint, objective, HUD, and controls.
 
 ---
 
