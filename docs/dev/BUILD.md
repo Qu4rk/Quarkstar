@@ -3,6 +3,8 @@
 Quarkstar builds strict-FP C runtime code with CMake and the Rust tooling with
 Cargo. All tests use synthetic fixtures only (Rule Zero, `AGENTS.md` §0).
 
+For post-Phase 6 work, follow the [1.0 roadmap](ROADMAP_TO_1_0.md). Start with 7.1–7.2 on native Windows x64. Use this guide for build commands and dated run evidence, not for task ordering.
+
 ## Current Windows Phase 6 status (2026-12-31)
 
 - Run `live25` (real ANGLE 480x320 + SDL 480x320, `builder_real_fix2`, 175,254,016 B, copy of the `a325` save, `QS_HOST_VFS_FLUSH=1`, `QS_TRACE_TOUCH=1`): 8918 frames, clean exit via `taskkill /PID <pid>` without `/F` (`QS_HOST_SDL_QUIT f=8918`, `QS_VFS_FLUSH st=0 exported=11 skipped=2`, `host status=0 returned=1`, `LIVE25_RC=0`); `profile0.gs4` 12,520 -> 12,536 B. Multi-touch slots, pause long-press resume at (17,15) (quick taps failed), MAIN MENU (380,291) -> YES (293,188) -> CONTINUE (55,221) save reload, car tutorial and the mission chase "BUSTING THROUGH / Vera" (11 RESTART attempts; warning/countdown/MISSION FAILED/RESTART viewed; best ~30 m; mission not completed). M6–M8 complete; Phase 6 exit criteria met after the 2026-12-31 exit-criteria review (M8: character, camera, vehicle driving and world streaming observed; `AGENTS.md` section 11 entries 2026-12-31); M9 (mission finish/checkpoint save) is a Phase 7 gate and is not started. Script `local_run/tmp/vis/run_live25.sh` (ignored); details `AGENTS.md` section 11 2026-12-31 and U-34.

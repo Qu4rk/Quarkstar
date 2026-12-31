@@ -53,6 +53,7 @@ The CI runner builds the C runtime, runs the C, Python, and Rust tests, and scan
 
 ## Project docs
 
+- [Quarkstar 1.0 roadmap](docs/dev/ROADMAP_TO_1_0.md) defines remaining work and release gates.
 - [Engineering ledger](AGENTS.md) records milestones, evidence, and outstanding work.
 - [Architecture decisions](docs/ADR/) cover the lifter, Builder, runtime, and PC adaptations.
 - [Phase 1 findings](docs/PHASE1_FINDINGS.md) and the [stub registry](docs/STUB_REGISTRY.md) document the compatibility surface.
